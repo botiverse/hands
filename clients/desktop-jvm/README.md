@@ -6,8 +6,8 @@ files downloaded from Hands, and swaps it in after the app exits, rolling back
 when the new version does not confirm its launch. Server contract:
 [Ship a desktop app](../../docs/public/desktop-apps.md).
 
-- Artifact: `build.hands:hands-desktop-updater` (not published yet; build
-  from this directory)
+- Artifact: `build.hands:hands-desktop-updater`, published to
+  `https://maven.artifacts.botiverse.dev` (also GitHub Packages)
 - JDK 17 or newer. Uses `java.net.http.HttpClient`, so a jlinked runtime
   needs the `java.net.http` module.
 - One dependency: `org.jetbrains.kotlinx:kotlinx-serialization-json` (JSON

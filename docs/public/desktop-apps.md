@@ -249,11 +249,17 @@ A client typically:
 
 ## Kotlin client
 
-`build.hands:hands-desktop-updater` (source in `clients/desktop-jvm`, first
-release pending) implements the steps above for a JVM app, such as a Compose
-Desktop app packaged with jpackage, on macOS and Linux. It needs JDK 17+
-(with the `java.net.http` module in a jlinked runtime) and depends only on
+`build.hands:hands-desktop-updater` (source in `clients/desktop-jvm`,
+published to the Maven repository `https://maven.artifacts.botiverse.dev`)
+implements the steps above for a JVM app, such as a Compose Desktop app
+packaged with jpackage, on macOS, Linux and Windows. It needs JDK 17+ (with the
+`java.net.http` module in a jlinked runtime) and depends only on
 `kotlinx-serialization-json`.
+
+```kotlin
+repositories { maven("https://maven.artifacts.botiverse.dev") }
+dependencies { implementation("build.hands:hands-desktop-updater:<version>") }
+```
 
 ```kotlin
 import build.hands.desktop.*

@@ -176,7 +176,12 @@ GET /public/v2/apps/:slug/files/:sha256
 
 ## Kotlin 客户端 {#kotlin-client}
 
-`build.hands:hands-desktop-updater`（源码在 `clients/desktop-jvm`，尚未发布首个版本）为 JVM 应用（例如用 jpackage 打包的 Compose Desktop 应用）在 macOS 和 Linux 上实现了上述步骤。它需要 JDK 17+（jlink 生成的运行时需包含 `java.net.http` 模块），只依赖 `kotlinx-serialization-json`。
+`build.hands:hands-desktop-updater`（源码在 `clients/desktop-jvm`，已发布到 Maven 仓库 `https://maven.artifacts.botiverse.dev`）为 JVM 应用（例如用 jpackage 打包的 Compose Desktop 应用）在 macOS、Linux 和 Windows 上实现了上述步骤。它需要 JDK 17+（jlink 生成的运行时需包含 `java.net.http` 模块），只依赖 `kotlinx-serialization-json`。
+
+```kotlin
+repositories { maven("https://maven.artifacts.botiverse.dev") }
+dependencies { implementation("build.hands:hands-desktop-updater:<version>") }
+```
 
 ```kotlin
 import build.hands.desktop.*
