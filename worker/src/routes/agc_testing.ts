@@ -504,6 +504,20 @@ export async function handleSubmitAgcInvitationTest(c: AdminContext) {
     }
   }
 
+  try {
+    return await submitInvitationTest(c, sub, requestedGroupIds);
+  } catch (error) {
+    // Huawei's own message (and code) is what the caller needs to act on; the
+    // submission stays `ready`, so the request can be repeated once fixed.
+    // Anything else (e.g. a D1 failure after Huawei accepted) keeps the
+    // logged 500, which does not claim Huawei rejected the submit.
+    if (!(error instanceof AgcApiError)) throw error;
+    return agcError(c, error, "AppGallery invitation-test submission failed");
+  }
+}
+
+async function submitInvitationTest(c: AdminContext, sub: Submission, requestedGroupIds: string[]) {
+  const id = sub.id; const appId = sub.app_id;
   const agcAuth = await resolveAgcAuth(c);
   let effectiveGroupIds = requestedGroupIds;
   if (effectiveGroupIds.length === 0) {
