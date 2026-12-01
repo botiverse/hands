@@ -1642,14 +1642,18 @@ bindAdmin("post", "/api/apps/:appId/agc-test-groups/:groupId/testers", requireAp
 bindAdmin("post", "/api/apps/:appId/agc-test-groups/:groupId/testers/remove", requireAppRole("admin"), handleRemoveAgcTesters);
 bindAdmin("post", "/api/apps/:appId/builds/:buildId/agc-market-package", requireAppRole("admin"), handleUploadAgcMarketPackage);
 bindAdmin("get", "/api/apps/:appId/builds/:buildId/agc-market-package", requireAppRole("admin"), handleGetAgcMarketPackage);
-bindAdmin("get", "/api/apps/:appId/builds/:buildId/agc-invitation-test", requireAppRole("admin"), handleGetAgcBuildSubmission);
-bindAdmin("post", "/api/apps/:appId/builds/:buildId/agc-invitation-test", requireAppRole("admin"), handleStartAgcInvitationTest);
+// AppGallery invitation test from CI: upload, status, copy-to-test and submit
+// are publishing actions on your own app, like testflight-upload/-publish, so a
+// publisher deploy token (OIDC trusted publisher) can drive them. Test groups,
+// testers, listing edits, credentials and formal packages stay admin.
+bindAdmin("get", "/api/apps/:appId/builds/:buildId/agc-invitation-test", requireAppRole("publisher"), handleGetAgcBuildSubmission);
+bindAdmin("post", "/api/apps/:appId/builds/:buildId/agc-invitation-test", requireAppRole("publisher"), handleStartAgcInvitationTest);
 bindAdmin("get", "/api/apps/:appId/agc-public-test", requireAppRole("admin"), handleGetAgcPublicTest);
 bindAdmin("put", "/api/apps/:appId/agc-public-test", requireAppRole("admin"), handleUpdateAgcPublicTest);
 bindAdmin("post", "/api/apps/:appId/builds/:buildId/agc-public-test", requireAppRole("admin"), handleBindAgcPublicTestBuild);
-bindAdmin("get", "/api/apps/:appId/agc-submissions/:submissionId", requireAppRole("admin"), handleGetAgcSubmission);
-bindAdmin("post", "/api/apps/:appId/agc-submissions/:submissionId/submit", requireAppRole("admin"), handleSubmitAgcInvitationTest);
-bindAdmin("post", "/api/apps/:appId/agc-submissions/:submissionId/copy-listing", requireAppRole("admin"), handleCopyAgcListingToTest);
+bindAdmin("get", "/api/apps/:appId/agc-submissions/:submissionId", requireAppRole("publisher"), handleGetAgcSubmission);
+bindAdmin("post", "/api/apps/:appId/agc-submissions/:submissionId/submit", requireAppRole("publisher"), handleSubmitAgcInvitationTest);
+bindAdmin("post", "/api/apps/:appId/agc-submissions/:submissionId/copy-listing", requireAppRole("publisher"), handleCopyAgcListingToTest);
 bindAdmin("post", "/api/apps/:appId/builds/:buildId/generate-delta-patches",
   requireAppRole("publisher"),
   handleGenerateDeltaPatches,

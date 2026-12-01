@@ -1177,7 +1177,10 @@ submission and phased release are not automated yet; do those in AppGallery
 Connect. The app needs AGC Service Account credentials (Settings → AppGallery)
 and the channel `bundle_id` set to the HarmonyOS package name.
 
-CLI (0.5.30+, app admin role):
+CLI (0.5.30+, app admin role). `agc upload`, `agc status`, `agc listing
+copy-to-test` and `agc submit` also accept the publisher role, so a CI deploy
+token (for example a GitHub OIDC trusted publisher) can run them; groups,
+testers and listing edits stay admin:
 
 ```bash
 hands agc groups raft-ohos
