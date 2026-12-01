@@ -1230,6 +1230,19 @@ use a 1024×1024 icon. Each command
 prints what AppGallery holds for that language afterwards; `hands agc app-info`
 shows the full listing.
 
+App-level store information (developer and contacts, filing, distribution
+countries, encryption and AI declarations, categories) goes into the draft with
+`listing info` (CLI 0.5.96+). `--from` copies identity, contact, filing and
+distribution fields from another app you administer; `--set` sets any supported
+field, with JSON values where they parse. The review test account is not
+handled by Hands.
+
+```bash
+hands agc listing info raft-deck-ohos --from raft-ohos --dry-run   # list the fields only
+hands agc listing info raft-deck-ohos --from raft-ohos \
+  --set harmonyChildType=10000000 --set kindMainTag=15000007 --set 'kindSubTags=[15000005]'
+```
+
 An invitation-test version keeps its own copy of this metadata, and a new app's
 test version starts empty. Copy the draft into a test version before submitting
 it (CLI 0.5.95+), and again after editing the listing:

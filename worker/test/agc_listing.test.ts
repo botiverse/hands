@@ -320,3 +320,70 @@ describe("copy-listing route", () => {
   });
 });
 
+describe("listing info route", () => {
+  const audits: Array<{ action: string; payload: unknown }> = [];
+  afterEach(() => { vi.unstubAllGlobals(); vi.doUnmock("../src/lib/agc_credentials"); vi.doUnmock("../src/lib/permissions"); audits.length = 0; });
+  async function load(bodies: unknown[]) {
+    vi.resetModules();
+    vi.doMock("../src/lib/agc_credentials", async (orig) => ({
+      ...(await orig<typeof import("../src/lib/agc_credentials")>()),
+      getAgcCredentials: async () => ({ type: "api_client", client_id: "c", client_secret: "s" }),
+      agcCredentialKind: () => "api_client",
+    }));
+    vi.doMock("../src/lib/permissions", () => ({ insertAuditLog: async (_db: unknown, _c: unknown, entry: { action: string; payload: unknown }) => { audits.push(entry); } }));
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/oauth2/")) return new Response(JSON.stringify({ access_token: "t", expires_in: 3600 }));
+      calls.push({ url, init: init ?? {} });
+      return new Response(JSON.stringify(bodies.shift() ?? {}));
+    }));
+    return { routes: await import("../src/routes/agc_listing"), calls };
+  }
+  function ctx(body: unknown) {
+    const db = { prepare: (sql: string) => ({ bind: () => ({ first: async () => (sql.includes("FROM channels") ? { bundle_id: "build.raft.deck" } : null), all: async () => ({ results: [] }) }) }) };
+    return {
+      env: { DB: db, AGC_CRED_ENC_KEY: "k" },
+      req: { param: (n: string) => (n === "appId" ? "a" : ""), query: () => undefined, json: async () => body },
+      json: (b: unknown, status = 200) => new Response(JSON.stringify(b), { status }),
+      get: () => undefined,
+    } as never;
+  }
+  const appids = { ret: { code: 0 }, appids: [{ key: "Raft Deck", value: "agc-1" }] };
+
+  it("refuses unknown fields, the review test account and bad values before calling Huawei", async () => {
+    const { routes, calls } = await load([]);
+    for (const body of [{}, [], { testUserPassword: "x" }, { foo: 1 }, { encrypted: 2 }, { publishCountry: "OTHER" },
+      { registeredIdNumber: 110101199003071234 }, { kindMainTag: "15000007" }, { kindSubTags: 1 }, { customInfo: "x" },
+      { customInfo: { phone: "1", token: "[redacted]" } }]) {
+      expect((await routes.handleUpdateAgcListingInfo(ctx(body))).status).toBe(400);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("fills publishCountry and encrypted from the draft, writes, audits field names and reports fields not kept", async () => {
+    const { routes, calls } = await load([
+      appids,
+      { ret: { code: 0 }, appInfo: { publishCountry: "CN", encrypted: 1, deviceTypes: [{ deviceType: 4, appAdapters: "5" }] } },
+      { ret: { code: 0 } },
+      { ret: { code: 0 }, appInfo: { publishCountry: "CN", encrypted: 1, developerNameCn: "旧公司", kindMainTag: 15000007, customInfo: { phone: "1", email: "e" } } },
+    ]);
+    const res = await routes.handleUpdateAgcListingInfo(ctx({ developerNameCn: "公司", kindMainTag: 15000007, contentRate: "{}", customInfo: { email: "e", phone: "1" } }));
+    expect(res.status).toBe(200);
+    expect(calls[2]?.url).toBe("https://connect-api.cloud.huawei.com/api/publish/v3/app-info?appId=agc-1");
+    expect(calls[2]?.init.method).toBe("PUT");
+    expect(JSON.parse(String(calls[2]?.init.body))).toEqual({ deviceTypes: [{ deviceType: 4, appAdapters: "5" }], developerNameCn: "公司", kindMainTag: 15000007, contentRate: "{}", customInfo: { email: "e", phone: "1" }, publishCountry: "CN", encrypted: 1 });
+    // A stale value counts as not kept; key order does not matter.
+    expect(await res.json()).toMatchObject({ updated: ["developerNameCn", "kindMainTag", "contentRate", "customInfo"], not_kept: ["developerNameCn", "contentRate"] });
+    expect(audits).toEqual([{ app_id: "a", action: "agc_listing.info", payload: { agc_app_id: "agc-1", fields: ["developerNameCn", "kindMainTag", "contentRate", "customInfo"] } }]);
+  });
+
+  it("asks for publishCountry and encrypted when AppGallery has none", async () => {
+    const { routes, calls } = await load([appids, { ret: { code: 0 }, appInfo: {} }]);
+    const res = await routes.handleUpdateAgcListingInfo(ctx({ developerNameCn: "公司" }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "publishCountry is required: AppGallery has none for this app yet" });
+    expect(calls.some((c) => c.init.method === "PUT")).toBe(false);
+  });
+});
+

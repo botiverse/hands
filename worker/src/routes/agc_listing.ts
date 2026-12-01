@@ -1,5 +1,5 @@
 import { insertAuditLog } from "../lib/permissions";
-import { getAgcAppInfo, requestAgcUpload, testVersionListingFromDraft, updateAgcFileInfo, updateAgcLanguageInfo, updateAgcTestVersionListing, uploadAgcObject, type AgcAuth } from "../lib/agc_api";
+import { AGC_APP_INFO_FIELDS, agcAppInfoTypeError, containsRedactedPlaceholder, getAgcAppInfo, requestAgcUpload, testVersionListingFromDraft, updateAgcAppInfo, updateAgcFileInfo, updateAgcLanguageInfo, updateAgcTestVersionListing, uploadAgcObject, type AgcAppInfoField, type AgcAuth } from "../lib/agc_api";
 import { agcError, resolveAgcAuth, resolveAgcExternalApp, type AdminContext } from "./agc_testing";
 
 /**
@@ -194,4 +194,63 @@ export async function handleCopyAgcListingToTest(c: AdminContext) {
   } catch (error) {
     return agcError(c, error, "Copying the listing to the AppGallery test version failed");
   }
+}
+
+/**
+ * PUT { <app-info field>: value, … } — app-level store information of the
+ * listing draft: categories, distribution countries, encryption, developer,
+ * customer-service and review contacts, filing (备案) and AI declarations.
+ * Unknown fields are refused. Huawei requires publishCountry and encrypted on
+ * every update; when not given they are taken from the current draft, as are
+ * the device types.
+ */
+export async function handleUpdateAgcListingInfo(c: AdminContext) {
+  const body = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "invalid request" }, 400);
+  const allowed = new Set<string>(AGC_APP_INFO_FIELDS);
+  const unknown = Object.keys(body).filter((key) => !allowed.has(key));
+  if (unknown.length) return c.json({ error: `unknown or unsupported field: ${unknown[0]}` }, 400);
+  const fields = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined && v !== null)) as Partial<Record<AgcAppInfoField, unknown>>;
+  if (Object.keys(fields).length === 0) return c.json({ error: "set at least one app info field" }, 400);
+  for (const [key, value] of Object.entries(fields)) {
+    const typeError = agcAppInfoTypeError(key, value);
+    if (typeError) return c.json({ error: typeError }, 400);
+  }
+  // A value copied from a redacted read must never be written back as the placeholder.
+  if (containsRedactedPlaceholder(fields)) return c.json({ error: "a value is a [redacted] placeholder; set that field explicitly" }, 400);
+  if (fields.encrypted !== undefined && fields.encrypted !== 0 && fields.encrypted !== 1) return c.json({ error: "encrypted must be 0 or 1" }, 400);
+  if (fields.publishCountry !== undefined && (typeof fields.publishCountry !== "string" || !fields.publishCountry.trim() || fields.publishCountry.trim() === "OTHER")) {
+    return c.json({ error: "publishCountry must be comma-separated country codes (not only OTHER)" }, 400);
+  }
+  try {
+    const { auth, externalAppId } = await resolveAgcExternalApp(c, { unique: true });
+    const current = await getAgcAppInfo(auth, externalAppId, 1);
+    const currentInfo = (current.appInfo && typeof current.appInfo === "object" ? current.appInfo : {}) as Record<string, unknown>;
+    const publishCountry = fields.publishCountry ?? currentInfo.publishCountry;
+    const encrypted = fields.encrypted ?? currentInfo.encrypted;
+    if (typeof publishCountry !== "string" || !publishCountry.trim()) return c.json({ error: "publishCountry is required: AppGallery has none for this app yet" }, 400);
+    if (encrypted !== 0 && encrypted !== 1) return c.json({ error: "encrypted is required: AppGallery has none for this app yet" }, 400);
+    // Device types are sent back unchanged so an update that omits them cannot clear them.
+    const deviceTypes = Array.isArray(currentInfo.deviceTypes) && currentInfo.deviceTypes.length ? { deviceTypes: currentInfo.deviceTypes } : {};
+    await updateAgcAppInfo(auth, externalAppId, { ...deviceTypes, ...fields, publishCountry, encrypted });
+    await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_listing.info", payload: { agc_app_id: externalAppId, fields: Object.keys(fields) } });
+    let after: Record<string, unknown> | null = null;
+    try {
+      const info = (await getAgcAppInfo(auth, externalAppId, 1)).appInfo;
+      after = info && typeof info === "object" ? info as Record<string, unknown> : null;
+    } catch { /* the write succeeded */ }
+    // Fields whose read-back value differs from what was sent (Huawei may ignore a field silently).
+    const missing = after ? Object.keys(fields).filter((key) => canonicalJson(after![key]) !== canonicalJson((fields as Record<string, unknown>)[key])) : null;
+    return c.json({ agc_app_id: externalAppId, updated: Object.keys(fields), not_kept: missing, app_info: after });
+  } catch (error) {
+    return agcError(c, error, "AppGallery app information update failed");
+  }
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
 }

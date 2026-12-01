@@ -153,6 +153,37 @@ export function registerAgcCommands(program: Command): void {
     });
 
   listing
+    .command("info <appIdOrSlug>")
+    .description("Set app-level store information of the listing draft: developer and contacts, filing, distribution countries, encryption, AI declaration, categories. Copy from another app with --from and/or set fields with --set.")
+    .option("--from <appIdOrSlug>", `Copy these fields from another app's AppGallery listing (you need admin on both): ${AGC_INFO_COPY_FIELDS.join(", ")}.`)
+    .option("--set <field=value...>", "Set a field. Number, array and object fields take JSON (kindMainTag=15000007 'kindSubTags=[15000005]'); text fields take the text as is.")
+    .option("--dry-run", "Only print the fields and values that would be written.", false)
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, opts: { from?: string; set?: string[]; dryRun?: boolean; json?: boolean }) => {
+      const fields: Record<string, unknown> = {};
+      if (opts.from) {
+        const sourceId = await resolveAppId(opts.from);
+        const source = await apiRequest<{ app_info: { appInfo?: Record<string, unknown> } }>(`/api/apps/${sourceId}/agc-app-info`);
+        Object.assign(fields, pickAgcInfoFields(source.app_info?.appInfo ?? {}));
+      }
+      for (const entry of opts.set ?? []) {
+        const [key, value] = parseAgcInfoAssignment(entry);
+        fields[key] = value;
+      }
+      if (Object.keys(fields).length === 0) throw new Error("Nothing to set: give --from and/or --set.");
+      if (opts.dryRun) {
+        console.log(`Would set on ${appIdOrSlug}:`);
+        for (const [key, value] of Object.entries(fields)) console.log(`  ${key} = ${JSON.stringify(value)}`);
+        return;
+      }
+      const appId = await resolveAppId(appIdOrSlug);
+      const res = await apiRequest<{ updated: string[]; not_kept: string[] | null }>(`/api/apps/${appId}/agc-listing/info`, { method: "PUT", body: fields });
+      if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
+      console.log(`✔ Updated ${res.updated.join(", ")} in the AppGallery listing draft.`);
+      if (res.not_kept === null) console.log("  (could not read the listing back; check with hands agc app-info)");
+      else if (res.not_kept.length) console.log(`  AppGallery did not keep: ${res.not_kept.join(", ")}`);
+    });
+  listing
     .command("copy-to-test <appIdOrSlug>")
     .description("Copy the store-listing draft (text, icon, screenshots, device types) into the invitation-test version of a submission, before it is submitted. A test version keeps its own copy; run this after editing the listing.")
     .requiredOption("--submission <submissionId>", "Hands submission whose AGC test version receives the listing (state processing or ready).")
@@ -383,6 +414,40 @@ export function formatSubmission(sub: AgcSubmission, syncError?: string): string
   if (sub.error_message) lines.push(`  error:              ${sub.error_message}`);
   if (syncError) lines.push(`  (could not refresh from Huawei: ${syncError})`);
   return lines.join("\n");
+}
+
+/** App-level fields `listing info --from` copies: identity, contacts, filing and distribution, not app-specific categories or ratings. */
+export const AGC_INFO_COPY_FIELDS = [
+  "developerNameCn", "developerNameEn", "developerWebsite", "customInfo",
+  "privacyPolicy", "privacyRightsUrl", "userAgreementUrl",
+  "appReviewName", "appReviewPhoneInfo", "appReviewEmailInfo",
+  "registeredDclType", "registeredIdType", "registeredIdNumber", "registeredEntity", "registeredEntityName",
+  "publishCountry", "encrypted", "isAiGenerate", "aiTypes",
+] as const;
+
+export function pickAgcInfoFields(info: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of AGC_INFO_COPY_FIELDS) {
+    const value = info[key];
+    if (value === undefined || value === null || value === "" || value === "[redacted]") continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/** Fields whose `--set` value is JSON (numbers, arrays, objects); every other field keeps the text as is, so an ID number stays exact. */
+const AGC_INFO_JSON_FIELDS = new Set([
+  "deviceTypes", "harmonyChildType", "kindMainTag", "kindSubTags", "appNetType", "encrypted", "customInfo",
+  "registeredDclType", "registeredIdType", "registeredEntity", "isAiGenerate", "aiTypes", "appReviewPhoneInfo", "appReviewEmailInfo",
+]);
+export function parseAgcInfoAssignment(entry: string): [string, unknown] {
+  const at = entry.indexOf("=");
+  if (at <= 0) throw new Error(`--set expects field=value, got ${entry}`);
+  const key = entry.slice(0, at).trim();
+  const raw = entry.slice(at + 1);
+  if (!AGC_INFO_JSON_FIELDS.has(key)) return [key, raw];
+  try { return [key, JSON.parse(raw)]; } catch { throw new Error(`--set ${key} needs a JSON value (number, array or object), got ${raw}`); }
 }
 
 function parseDeviceType(raw: string): number {
