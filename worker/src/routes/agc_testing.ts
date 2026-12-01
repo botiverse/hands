@@ -1,7 +1,7 @@
 import { recordAgcTransition } from "../lib/agc_events";
 import type { Context } from "hono";
 import { currentActor, type AdminEnv } from "../middleware/auth";
-import { insertAuditLog } from "../lib/permissions";
+import { ensureAppRole, insertAuditLog } from "../lib/permissions";
 import { agcCredentialKind, getAgcCredentials, type AgcApiClientCredential, type AgcServiceAccountCredential } from "../lib/agc_credentials";
 import { addAgcTestPackage, AgcApiError, bindAgcTestPackage, createAgcInvitationVersion, createAgcServiceAccountJwt, exchangeAgcApiClientToken, AGC_PACKAGE_FAILED, AGC_PACKAGE_OK, getAgcCompileStatus, getAgcReviewStatus, getAgcTestVersionStatus, assessAgcTestVersionStatus, agcTestVersionSnapshot, loadAgcBuildExpectation, listAgcTestGroups, getAgcAppInfo, createAgcTestGroup, deleteAgcTestGroup, listAgcTesters, addAgcTester, removeAgcTesters, AGC_TESTER_DELETE_MAX, type AgcAuth, type AgcTestGroupType, requestAgcUpload, resolveAgcAppId, submitAgcTestVersion, updateAgcOpenTest, uploadAgcObject } from "../lib/agc_api";
 
@@ -182,6 +182,19 @@ export async function handleStartAgcInvitationTest(c: AdminContext) {
   const packageName = typeof body.package_name === "string" ? body.package_name.trim() : "";
   const description = typeof body.test_desc === "string" ? body.test_desc.trim() : "Hands invitation test";
   if (!packageName) return c.json({ error: "package_name is required" }, 400);
+  // The stored AGC credential may reach other apps of the Huawei team, so the
+  // target is pinned to the main channel's package name (cf. TestFlight's
+  // bundle id check). Without one, only an app admin may choose the target.
+  const mainChannel = await c.env.DB.prepare("SELECT bundle_id FROM channels WHERE app_id = ?1 AND slug = 'main' LIMIT 1")
+    .bind(appId).first<{ bundle_id: string | null }>();
+  const configuredPackage = (mainChannel?.bundle_id ?? "").trim();
+  if (configuredPackage && configuredPackage !== packageName) {
+    return c.json({ error: `package_name does not match the main channel's package name (${configuredPackage})` }, 400);
+  }
+  if (!configuredPackage) {
+    const admin = await ensureAppRole(c, appId, "admin");
+    if (!admin.ok) return c.json({ error: "set the AppGallery package name (bundle_id) on the main channel before a publisher can upload" }, 403);
+  }
   const row = await c.env.DB.prepare(`SELECT ba.r2_key, ba.file_hash, ba.size_bytes, ba.filetype
     FROM builds b JOIN build_assets ba ON ba.build_id=b.id
     WHERE b.id=?1 AND b.app_id=?2 AND ba.platform='ohos' AND ba.filetype='app'`).bind(buildId, appId).first<{ r2_key: string; file_hash: string; size_bytes: number; filetype: string }>();

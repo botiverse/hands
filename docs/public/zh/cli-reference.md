@@ -730,7 +730,7 @@ hands builds publish-ohos raft-ohos \
 
 Hands 可以将构建中已签名的 `.app` 推送到 AppGallery Connect，作为**邀请测试**（Huawei App Testing，`releaseType=6`）。商店详情提交和分阶段发布尚未自动化，请在 AppGallery Connect 中完成。应用需要 AGC Service Account 凭据（设置 → AppGallery），渠道的 `bundle_id` 需设置为 HarmonyOS 包名。
 
-命令行（0.5.30 及以上版本，需要应用管理员角色）：
+命令行（0.5.30 及以上版本，需要应用管理员角色）。`agc upload`、`agc status`、`agc listing copy-to-test` 和 `agc submit` 也接受发布者（publisher）角色，CI 部署令牌（例如 GitHub OIDC trusted publisher）可以直接运行；测试组、测试员和上架信息编辑仍需管理员：
 
 ```bash
 hands agc groups raft-ohos

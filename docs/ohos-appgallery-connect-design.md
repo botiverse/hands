@@ -139,7 +139,7 @@ Steps must be individually retryable:
 6. bind the package to the selected test or production version;
 7. poll compile/parse status with exponential backoff and jitter;
 8. apply the requested lane configuration;
-9. stop at a human approval gate before test review/store review submission;
+9. submit for test review only on an explicit request (an app publisher, which includes a CI deploy token, may submit an invitation test to existing groups); store review submission stays a separate, explicit step;
 10. submit and poll review/release state until terminal or long-term waiting;
 11. update Hands status, operation progress, and audit events.
 

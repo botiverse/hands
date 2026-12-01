@@ -1687,7 +1687,7 @@ export async function handleAgentManifest(c: Context<{ Bindings: Env }>) {
       },
       {
         name: "start-agc-invitation-test",
-        description: "Upload a signed OHOS App Pack from a Hands build and wait for Huawei package processing. Creates an unsubmitted draft version; it does not enter testing or submit review.",
+        description: "Upload a signed OHOS App Pack from a Hands build and wait for Huawei package processing. Creates an unsubmitted draft version; it does not enter testing or submit review. Requires app publisher; package_name must equal the main channel's bundle_id (app admin when none is set).",
         endpoint: { method: "POST", path: "/api/apps/{app_id}/builds/{build_id}/agc-invitation-test" },
         parameters: {
           app_id: { type: "string", in: "path", required: true, description: "OHOS app UUID." },
@@ -1699,7 +1699,7 @@ export async function handleAgentManifest(c: Context<{ Bindings: Env }>) {
       },
       {
         name: "list-agc-test-groups",
-        description: "List configured user test groups in Huawei AppGallery Connect.",
+        description: "List configured user test groups in Huawei AppGallery Connect. Requires app admin.",
         endpoint: { method: "GET", path: "/api/apps/{app_id}/agc-test-groups" },
         parameters: {
           app_id: { type: "string", in: "path", required: true, description: "OHOS app UUID." },
@@ -1707,7 +1707,7 @@ export async function handleAgentManifest(c: Context<{ Bindings: Env }>) {
       },
       {
         name: "get-agc-submission",
-        description: "Refresh AGC package compilation state and bind the package when ready.",
+        description: "Refresh AGC package compilation state and bind the package when ready. Requires app publisher.",
         endpoint: { method: "GET", path: "/api/apps/{app_id}/agc-submissions/{submission_id}" },
         parameters: {
           app_id: { type: "string", in: "path", required: true, description: "OHOS app UUID." },
@@ -1716,7 +1716,7 @@ export async function handleAgentManifest(c: Context<{ Bindings: Env }>) {
       },
       {
         name: "submit-agc-invitation-test",
-        description: "Explicitly submit a previously uploaded, ready build to AGC invitation testing review. This is the human approval gate.",
+        description: "Explicitly submit a previously uploaded, ready build to AGC invitation testing review for existing test groups. Requires app publisher, so CI can run it; groups and testers are managed by an app admin.",
         endpoint: { method: "POST", path: "/api/apps/{app_id}/agc-submissions/{submission_id}/submit" },
         parameters: {
           app_id: { type: "string", in: "path", required: true, description: "OHOS app UUID." },
