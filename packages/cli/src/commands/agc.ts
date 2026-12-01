@@ -152,6 +152,28 @@ export function registerAgcCommands(program: Command): void {
       await uploadImages(appIdOrSlug, files, { lang: opts.lang, kind: "screenshots", device_type: parseDeviceType(opts.deviceType), show_type: opts.landscape ? 1 : 0 }, wantsJson(opts));
     });
 
+  listing
+    .command("copy-to-test <appIdOrSlug>")
+    .description("Copy the store-listing draft (text, icon, screenshots, device types) into the invitation-test version of a submission, before it is submitted. A test version keeps its own copy; run this after editing the listing.")
+    .requiredOption("--submission <submissionId>", "Hands submission whose AGC test version receives the listing (state processing or ready).")
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, opts: { submission: string; json?: boolean }) => {
+      if (!opts.submission.trim()) throw new Error("--submission needs a submission id.");
+      const appId = await resolveAppId(appIdOrSlug);
+      const res = await apiRequest<{ version_id: string; copied: Array<{ lang: string; device_types: number[] }>; languages: AgcListingLanguage[] | null }>(
+        `/api/apps/${appId}/agc-submissions/${encodeURIComponent(opts.submission.trim())}/copy-listing`,
+        { method: "POST", body: {}, retryOnUnauthorized: false },
+      );
+      if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
+      console.log(`✔ Copied ${res.copied.map((l) => l.lang).join(", ")} to AGC test version ${res.version_id}.`);
+      if (!res.languages) console.log("  (could not read the test version back; check with hands agc app-info --submission)");
+      for (const language of res.languages ?? []) {
+        console.log(`${String(language.lang ?? "?")}:`);
+        for (const line of formatAgcDeviceMaterials(language)) console.log(line);
+      }
+      console.log(`Submit: hands agc submit ${appIdOrSlug} ${opts.submission.trim()} --group <groupId>`);
+    });
+
   agc
     .command("group-create <appIdOrSlug>")
     .description("Create an AGC invitation-test group (external by default; internal groups need AppTest invitations enabled by Huawei).")

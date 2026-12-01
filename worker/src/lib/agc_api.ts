@@ -570,3 +570,73 @@ export type AgcLangFileInfo = { lang: string; fileInfoList: Array<{ deviceType: 
 export async function updateAgcFileInfo(auth: AgcAuth, appId: string, files: { appIconList?: AgcLangFileInfo[]; screenShotList?: AgcLangFileInfo[] }, fetchImpl: typeof fetch = fetch): Promise<void> {
   await agcJson(auth, `/api/publish/v3/app-file-info?appId=${encodeURIComponent(appId)}`, { method: "PUT", body: JSON.stringify(files) }, fetchImpl);
 }
+
+/** AGC answers materials as short-lived signed OBS URLs; writes take the object path ("CN/2026120106/….png"). */
+export function agcObjectPath(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  let url: URL;
+  try { url = new URL(value); } catch { return value.trim(); }
+  let path = url.pathname;
+  // A malformed escape keeps the raw path; never fall back to the signed URL.
+  try { path = decodeURIComponent(path); } catch { /* keep raw */ }
+  path = path.replace(/^\/+/, "");
+  return path || null;
+}
+
+export type AgcTestVersionLanguage = {
+  language: string; appName?: string; appDesc?: string; briefInfo?: string; newFeatures?: string;
+  deviceMaterials?: Array<{ deviceType: number; showType?: number; appIcon?: string; screenShots?: string[] }>;
+};
+export type AgcDeviceTypeInfo = { deviceType: number; appAdapters?: string };
+
+/**
+ * The store-listing draft's per-language text and per-device icon/screenshots,
+ * and its device types, shaped for the test-version update. A test version
+ * keeps its own copy and does not inherit from a draft that was never released.
+ */
+export function testVersionListingFromDraft(draft: Record<string, unknown>): { languages: AgcTestVersionLanguage[]; deviceTypes: AgcDeviceTypeInfo[] } {
+  const text = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
+  const languages: AgcTestVersionLanguage[] = [];
+  for (const raw of Array.isArray(draft.languages) ? draft.languages as Array<Record<string, unknown>> : []) {
+    const language = text(raw?.lang);
+    if (!language) continue;
+    const deviceMaterials: NonNullable<AgcTestVersionLanguage["deviceMaterials"]> = [];
+    for (const m of Array.isArray(raw.deviceMaterials) ? raw.deviceMaterials as Array<Record<string, unknown>> : []) {
+      if (typeof m?.deviceType !== "number") continue;
+      const appIcon = agcObjectPath(m.appIcon);
+      const screenShots = (Array.isArray(m.screenShots) ? m.screenShots : []).map(agcObjectPath).filter((p): p is string => p !== null);
+      if (!appIcon && screenShots.length === 0) continue;
+      deviceMaterials.push({
+        deviceType: m.deviceType,
+        ...(typeof m.showType === "number" ? { showType: m.showType } : {}),
+        ...(appIcon ? { appIcon } : {}),
+        ...(screenShots.length ? { screenShots } : {}),
+      });
+    }
+    // An empty list is left out: it could read as "clear this language's materials".
+    const entry: AgcTestVersionLanguage = { language, ...(deviceMaterials.length ? { deviceMaterials } : {}) };
+    for (const key of ["appName", "appDesc", "briefInfo", "newFeatures"] as const) {
+      const value = text(raw[key]);
+      if (value) entry[key] = value;
+    }
+    languages.push(entry);
+  }
+  const appInfo = (draft.appInfo && typeof draft.appInfo === "object" ? draft.appInfo : {}) as Record<string, unknown>;
+  const deviceTypes = (Array.isArray(appInfo.deviceTypes) ? appInfo.deviceTypes as Array<Record<string, unknown>> : [])
+    .filter((d) => typeof d?.deviceType === "number")
+    .map((d) => ({ deviceType: d.deviceType as number, ...(typeof d.appAdapters === "string" ? { appAdapters: d.appAdapters } : {}) }));
+  return { languages, deviceTypes };
+}
+
+/**
+ * PUT v2 test/app/version: a test version's languages (text + device
+ * materials) and device types. Huawei refuses v3 listing writes with
+ * releaseType 6, so this is the only way to fill in a test version.
+ * https://developer.huawei.com/consumer/cn/doc/App/agc-help-test-api-modify-test-version-0000002271160657
+ */
+export async function updateAgcTestVersionListing(auth: AgcAuth, appId: string, versionId: string, packageId: string | null, listing: { languages: AgcTestVersionLanguage[]; deviceTypes: AgcDeviceTypeInfo[] }, fetchImpl: typeof fetch = fetch): Promise<void> {
+  // The package already bound to the version is sent again so the update cannot leave the version without it.
+  const body: Record<string, unknown> = { versionId, ...(packageId ? { pkgId: packageId } : {}), languages: listing.languages };
+  if (listing.deviceTypes.length) body.deviceTypes = listing.deviceTypes;
+  await agcJson(auth, `/api/publish/v2/test/app/version?appId=${encodeURIComponent(appId)}`, { method: "PUT", body: JSON.stringify(body) }, fetchImpl);
+}

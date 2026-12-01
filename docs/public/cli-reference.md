@@ -1230,10 +1230,17 @@ use a 1024×1024 icon. Each command
 prints what AppGallery holds for that language afterwards; `hands agc app-info`
 shows the full listing.
 
-An invitation-test version keeps its own copy of this metadata: later listing
-changes do not reach it, and Huawei refuses listing writes to a test version.
-After changing the listing, replace an attempt that was not yet submitted for review
-with a new test version (CLI 0.5.94+); Hands stops tracking the old one:
+An invitation-test version keeps its own copy of this metadata, and a new app's
+test version starts empty. Copy the draft into a test version before submitting
+it (CLI 0.5.95+), and again after editing the listing:
+
+```bash
+hands agc listing copy-to-test raft-ohos --submission <submissionId>
+hands agc submit raft-ohos <submissionId> --group <groupId>
+```
+
+To start over with a new test version for the same build (the attempt must not
+have been submitted for review yet; Hands stops tracking the old one):
 
 ```bash
 hands agc upload raft-ohos <buildId> --package-name build.raft.mobile --fresh --wait
