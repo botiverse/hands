@@ -3,7 +3,7 @@
  * documented endpoints, provider failures in each response envelope surface as
  * errors, and tester input validation stays strict.
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgcApiError, addAgcTester, createAgcTestGroup, deleteAgcTestGroup, listAgcTestGroups, listAgcTesters, removeAgcTesters } from "../src/lib/agc_api";
 import { parseAgcTesterInputs } from "../src/routes/agc_testing";
 
@@ -87,8 +87,8 @@ describe("AGC testers", () => {
 });
 
 describe("parseAgcTesterInputs", () => {
-  it("accepts strings and objects, trims and de-duplicates", () => {
-    expect(parseAgcTesterInputs([" a@example.com ", { account: "86-1300", nickname: "B" }, "a@example.com"])).toEqual([
+  it("accepts strings and objects, trims and de-duplicates case-insensitively", () => {
+    expect(parseAgcTesterInputs([" a@example.com ", { account: "86-1300", nickname: "B" }, "A@Example.com"])).toEqual([
       { account: "a@example.com", nickname: undefined, uid: undefined },
       { account: "86-1300", nickname: "B", uid: undefined },
     ]);
@@ -99,5 +99,107 @@ describe("parseAgcTesterInputs", () => {
     expect(parseAgcTesterInputs([{ account: "" }])).toHaveProperty("error");
     expect(parseAgcTesterInputs([{ account: "a", nickname: "n".repeat(65) }])).toHaveProperty("error");
     expect(parseAgcTesterInputs("a@example.com")).toHaveProperty("error");
+  });
+});
+
+describe("AGC group/tester routes", () => {
+  const audits: Array<{ action: string; payload: unknown }> = [];
+  afterEach(() => { vi.unstubAllGlobals(); vi.doUnmock("../src/lib/agc_credentials"); vi.doUnmock("../src/lib/permissions"); audits.length = 0; });
+
+  async function load(bodies: unknown[], opts: { credential?: boolean } = {}) {
+    vi.resetModules();
+    vi.doMock("../src/lib/agc_credentials", async (orig) => ({
+      ...(await orig<typeof import("../src/lib/agc_credentials")>()),
+      getAgcCredentials: async () => (opts.credential === false ? null : { type: "api_client", client_id: "c", client_secret: "s" }),
+      agcCredentialKind: () => "api_client",
+    }));
+    vi.doMock("../src/lib/permissions", () => ({ insertAuditLog: async (_db: unknown, _c: unknown, entry: { action: string; payload: unknown }) => { audits.push(entry); } }));
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/oauth2/")) return new Response(JSON.stringify({ access_token: "t", expires_in: 3600 }));
+      calls.push({ url, init: init ?? {} });
+      return new Response(JSON.stringify(bodies.shift()));
+    }));
+    return { routes: await import("../src/routes/agc_testing"), calls };
+  }
+  function ctx(params: Record<string, string>, body: unknown = {}, bundleId: string | null = "build.raft.deck") {
+    const db = { prepare: () => ({ bind: () => ({ first: async () => ({ bundle_id: bundleId }), run: async () => ({ meta: { changes: 1 } }) }) }) };
+    return {
+      env: { DB: db, AGC_CRED_ENC_KEY: "k" },
+      req: { param: (n: string) => params[n] ?? "", query: (n: string) => params[n], json: async () => body },
+      json: (b: unknown, status = 200) => new Response(JSON.stringify(b), { status }),
+      get: () => undefined,
+    } as never;
+  }
+  const appids = (key: string) => ({ ret: { code: 0 }, appids: [{ key, value: "agc-1" }] });
+
+  it("reports missing AGC credentials instead of a generic failure", async () => {
+    const { routes } = await load([], { credential: false });
+    const res = await routes.handleListAgcTestGroups(ctx({ appId: "a" }));
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "no AGC credentials configured for this app" });
+  });
+
+  it("refuses to list when the main channel has no package name", async () => {
+    const { routes, calls } = await load([]);
+    const res = await routes.handleListAgcTestGroups(ctx({ appId: "a" }, {}, null));
+    expect(res.status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+
+  it("validates group creation input before calling Huawei", async () => {
+    const { routes, calls } = await load([]);
+    expect((await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: " " }))).status).toBe(400);
+    expect((await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: "x", type: "other" }))).status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+
+  it("does not change groups of a different AGC app when the package does not match exactly", async () => {
+    const { routes, calls } = await load([appids("build.raft.other")]);
+    const res = await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: "Deck" }));
+    expect(res.status).toBe(404);
+    expect(calls.some((c) => c.url.includes("/test-group"))).toBe(false);
+  });
+
+  it("creates an internal group and audits it", async () => {
+    const { routes, calls } = await load([appids("build.raft.deck"), { rtnCode: 0, groupId: "g9" }]);
+    const res = await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: "Deck", type: "internal" }));
+    expect(res.status).toBe(201);
+    expect(JSON.parse(String(calls[1]?.init.body))).toEqual({ groupName: "Deck", groupType: 1 });
+    expect(audits).toEqual([{ app_id: "a", action: "agc_test_group.create", payload: { agc_app_id: "agc-1", group_id: "g9", group_name: "Deck", group_type: 1 } }]);
+  });
+
+  it("reports each tester, keeps partial success at 200 and never audits accounts", async () => {
+    const { routes } = await load([appids("build.raft.deck"), { ret: { rtnCode: 0 } }, { ret: { rtnCode: 1, rtnDesc: "account not found" } }]);
+    const res = await routes.handleAddAgcTesters(ctx({ appId: "a", groupId: "g1" }, { testers: ["a@example.com", "b@example.com"] }));
+    expect(res.status).toBe(200);
+    const body = await res.json() as { added: number; failed: number; results: Array<{ ok: boolean }> };
+    expect(body).toMatchObject({ added: 1, failed: 1 });
+    expect(body.results.map((r) => r.ok)).toEqual([true, false]);
+    expect(JSON.stringify(audits)).not.toContain("example.com");
+    expect(audits[0]).toMatchObject({ action: "agc_tester.add", payload: { added: 1, failed: 1 } });
+  });
+
+  it("answers 502 with per-account results when every addition fails", async () => {
+    const { routes } = await load([appids("build.raft.deck"), { ret: { rtnCode: 1, rtnDesc: "account not found" } }]);
+    const res = await routes.handleAddAgcTesters(ctx({ appId: "a", groupId: "g1" }, { testers: ["a@example.com"] }));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ added: 0, failed: 1, results: [{ account: "a@example.com", ok: false }] });
+    expect(audits).toEqual([]);
+  });
+
+  it("de-duplicates tester ids and enforces the 100-id limit", async () => {
+    const { routes, calls } = await load([appids("build.raft.deck"), { ret: { rtnCode: 0 } }]);
+    expect((await routes.handleRemoveAgcTesters(ctx({ appId: "a", groupId: "g1" }, { tester_ids: Array.from({ length: 101 }, (_, i) => `t${i}`) }))).status).toBe(400);
+    const res = await routes.handleRemoveAgcTesters(ctx({ appId: "a", groupId: "g1" }, { tester_ids: ["41", 41, "42"] }));
+    expect(await res.json()).toMatchObject({ removed: 2 });
+    expect(JSON.parse(String(calls[1]?.init.body))).toEqual({ deleteTesterIds: ["41", "42"], groupId: "g1" });
+  });
+
+  it("rejects a group id that cannot be a Huawei id", async () => {
+    const { routes, calls } = await load([]);
+    expect((await routes.handleListAgcTesters(ctx({ appId: "a", groupId: "a/b" }))).status).toBe(400);
+    expect(calls).toEqual([]);
   });
 });

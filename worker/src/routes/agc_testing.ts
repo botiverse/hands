@@ -19,7 +19,7 @@ export function agcRouteErrorStatus(error: unknown) {
   return 502;
 }
 
-async function resolveAgcExternalApp(c: AdminContext) {
+async function resolveAgcExternalApp(c: AdminContext, opts: { exact?: boolean } = {}) {
   const appId = c.req.param("appId") ?? "";
   const packageRow = await c.env.DB.prepare(
     "SELECT bundle_id FROM channels WHERE app_id = ?1 AND slug = 'main' LIMIT 1",
@@ -27,7 +27,7 @@ async function resolveAgcExternalApp(c: AdminContext) {
   const packageName = (packageRow?.bundle_id ?? "").trim();
   if (!packageName) throw new AgcApiError(400, "No AppGallery package name is set on the main channel.");
   const auth = await resolveAgcAuth(c);
-  return { auth, externalAppId: await resolveAgcAppId(auth, packageName) };
+  return { auth, externalAppId: await resolveAgcAppId(auth, packageName, fetch, opts) };
 }
 
 function assessPublicTestStatus(status: Awaited<ReturnType<typeof getAgcTestVersionStatus>>, versionId: string, appId: string) {
@@ -43,7 +43,7 @@ function assessPublicTestStatus(status: Awaited<ReturnType<typeof getAgcTestVers
 export async function resolveAgcAppAuth(env: Env, appId: string) {
   if (!env.AGC_CRED_ENC_KEY) throw new Error("server is missing AGC_CRED_ENC_KEY");
   const credential = await getAgcCredentials(env.DB, env.AGC_CRED_ENC_KEY, appId);
-  if (!credential) throw new Error("no AGC credentials configured for this app");
+  if (!credential) throw new AgcApiError(409, "no AGC credentials configured for this app");
   if (agcCredentialKind(credential) === "service_account") {
     return { accessToken: await createAgcServiceAccountJwt(credential as AgcServiceAccountCredential) };
   }
@@ -343,7 +343,8 @@ function agcError(c: AdminContext, error: unknown, fallback: string) {
   return c.json({ error: message }, agcRouteErrorStatus(error) as any);
 }
 
-const AGC_GROUP_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+// Huawei documents String(32) ids; allow some slack, the value is always URL-encoded.
+const AGC_GROUP_ID_RE = /^[^\s/?#]{1,128}$/;
 
 /** GET ?type=external|internal (default external). */
 export async function handleListAgcTestGroups(c: AdminContext) {
@@ -366,7 +367,7 @@ export async function handleCreateAgcTestGroup(c: AdminContext) {
   const groupType = parseAgcGroupType(body.type);
   if (groupType === null) return c.json({ error: "type must be external or internal" }, 400);
   try {
-    const { auth, externalAppId } = await resolveAgcExternalApp(c);
+    const { auth, externalAppId } = await resolveAgcExternalApp(c, { exact: true });
     const groupId = await createAgcTestGroup(auth, externalAppId, name, groupType);
     await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_test_group.create", payload: { agc_app_id: externalAppId, group_id: groupId, group_name: name, group_type: groupType } });
     return c.json({ agc_app_id: externalAppId, group: { groupId, groupName: name, groupType: groupType === 1 ? "internal" : "external" } }, 201);
@@ -379,7 +380,7 @@ export async function handleDeleteAgcTestGroup(c: AdminContext) {
   const groupId = c.req.param("groupId") ?? "";
   if (!AGC_GROUP_ID_RE.test(groupId)) return c.json({ error: "invalid group id" }, 400);
   try {
-    const { auth, externalAppId } = await resolveAgcExternalApp(c);
+    const { auth, externalAppId } = await resolveAgcExternalApp(c, { exact: true });
     await deleteAgcTestGroup(auth, externalAppId, groupId);
     await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_test_group.delete", payload: { agc_app_id: externalAppId, group_id: groupId } });
     return c.json({ agc_app_id: externalAppId, deleted: groupId });
@@ -413,8 +414,10 @@ export function parseAgcTesterInputs(value: unknown): TesterInput[] | { error: s
     if (nickname && nickname.length > 64) return { error: "nickname must be at most 64 characters" };
     const uid = typeof entry?.uid === "string" && entry.uid.trim() ? entry.uid.trim() : undefined;
     if (uid && uid.length > 128) return { error: "uid must be at most 128 characters" };
-    if (seen.has(account)) continue;
-    seen.add(account);
+    // Emails are case-insensitive at Huawei; keep the first spelling.
+    const key = account.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push({ account, nickname, uid });
   }
   return out;
@@ -432,7 +435,7 @@ export async function handleAddAgcTesters(c: AdminContext) {
   const testers = parseAgcTesterInputs(body.testers);
   if ("error" in testers) return c.json(testers, 400);
   let resolved: { auth: AgcAuth; externalAppId: string };
-  try { resolved = await resolveAgcExternalApp(c); } catch (error) { return agcError(c, error, "AppGallery is unavailable"); }
+  try { resolved = await resolveAgcExternalApp(c, { exact: true }); } catch (error) { return agcError(c, error, "AppGallery is unavailable"); }
   const results: Array<{ account: string; ok: boolean; error?: string }> = [];
   for (const t of testers) {
     try {
@@ -455,7 +458,7 @@ export async function handleRemoveAgcTesters(c: AdminContext) {
   const ids = Array.isArray(body.tester_ids) ? [...new Set(body.tester_ids.map((v) => typeof v === "string" || typeof v === "number" ? String(v).trim() : ""))] : [];
   if (ids.length === 0 || ids.length > AGC_TESTER_DELETE_MAX || ids.some((id) => !id || id.length > 100)) return c.json({ error: `tester_ids must be 1-${AGC_TESTER_DELETE_MAX} tester ids` }, 400);
   try {
-    const { auth, externalAppId } = await resolveAgcExternalApp(c);
+    const { auth, externalAppId } = await resolveAgcExternalApp(c, { exact: true });
     await removeAgcTesters(auth, externalAppId, groupId, ids);
     await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_tester.remove", payload: { agc_app_id: externalAppId, group_id: groupId, tester_ids: ids } });
     return c.json({ agc_app_id: externalAppId, group_id: groupId, removed: ids.length });
