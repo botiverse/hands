@@ -100,6 +100,33 @@ export async function resolveAgcAppId(auth: AgcAuth, packageName: string, fetchI
   if (!match?.value) throw new AgcApiError(404, `No AGC app found for package ${packageName}`);
   return String(match.value);
 }
+const AGC_SECRET_KEY_RE = /password|secret|token/i;
+/** Deep copy with password/secret/token-named values replaced by "[redacted]" (only whether they are set stays visible). */
+export function redactAgcSecrets(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactAgcSecrets);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+      k,
+      AGC_SECRET_KEY_RE.test(k) && v !== null && v !== undefined && v !== "" ? "[redacted]" : redactAgcSecrets(v),
+    ]));
+  }
+  return value;
+}
+
+/**
+ * Huawei's full v3 app-info answer (app, language, device and audit info) for
+ * one release lane: 1 = store listing, 6 = invitation test (needs versionId).
+ * Read-only; secrets such as the reviewer test-account password are redacted.
+ * https://developer.huawei.com/consumer/cn/doc/app/agc-help-publish-api-appinfo-query-0000002236041422
+ */
+export async function getAgcAppInfo(auth: AgcAuth, appId: string, releaseType: number, versionId?: string, fetchImpl: typeof fetch = fetch) {
+  const query = new URLSearchParams({ appId, releaseType: String(releaseType) });
+  if (versionId) query.set("versionId", versionId);
+  const body = await agcJson(auth, `/api/publish/v3/app-info?${query}`, {}, fetchImpl) as Record<string, unknown>;
+  const { ret: _ret, ...rest } = body ?? {};
+  return redactAgcSecrets(rest) as Record<string, unknown>;
+}
+
 export type AgcReviewStatus = {
   release_state: number | null;
   audit_opinion: string | null;

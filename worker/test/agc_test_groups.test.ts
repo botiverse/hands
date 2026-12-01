@@ -229,3 +229,14 @@ describe("AGC group/tester routes", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("AGC app info", () => {
+  it("reads the v3 app-info lane and redacts secrets", async () => {
+    const { getAgcAppInfo, redactAgcSecrets } = await import("../src/lib/agc_api");
+    const f = mock({ ret: { code: 0 }, appInfo: { defaultLang: "zh-CN", testUserName: "reviewer", testUserPassword: "hunter2", deviceTypes: [] }, languages: [{ lang: "zh-CN" }] });
+    const info = await getAgcAppInfo(auth, "app-1", 6, "ver-1", f as unknown as typeof fetch);
+    expect(call(f)[0]).toBe("https://connect-api.cloud.huawei.com/api/publish/v3/app-info?appId=app-1&releaseType=6&versionId=ver-1");
+    expect(info).toEqual({ appInfo: { defaultLang: "zh-CN", testUserName: "reviewer", testUserPassword: "[redacted]", deviceTypes: [] }, languages: [{ lang: "zh-CN" }] });
+    expect(redactAgcSecrets({ a: [{ clientSecret: "x", accessToken: "" }] })).toEqual({ a: [{ clientSecret: "[redacted]", accessToken: "" }] });
+  });
+});
