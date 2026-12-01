@@ -489,9 +489,9 @@ export async function requestAgcUpload(auth: AgcAuth, appId: string, fileName: s
   if (!body?.urlInfo?.url || !body?.urlInfo?.objectId) throw new AgcApiError(502, "AGC did not return an upload URL");
   return body.urlInfo as { objectId: string; url: string; method: string; headers?: Record<string, string> };
 }
-export async function uploadAgcObject(info: { url: string; headers?: Record<string, string> }, body: BodyInit, fetchImpl: typeof fetch = fetch) {
+export async function uploadAgcObject(info: { url: string; headers?: Record<string, string> }, body: BodyInit, fetchImpl: typeof fetch = fetch, what: "package" | "image" = "package") {
   const response = await fetchImpl(info.url, { method: "PUT", headers: info.headers ?? {}, body });
-  if (!response.ok) throw new AgcApiError(response.status, "AGC package upload failed");
+  if (!response.ok) throw new AgcApiError(response.status, `AGC ${what} upload failed`);
 }
 export async function addAgcTestPackage(auth: AgcAuth, appId: string, fileName: string, objectId: string, fetchImpl: typeof fetch = fetch) {
   const body = await agcJson(auth, `/api/publish/v2/test/version/pkg?appId=${encodeURIComponent(appId)}`, { method: "POST", body: JSON.stringify({ distributeMode: 1, file: { fileName, objectId } }) }, fetchImpl);
@@ -548,4 +548,25 @@ export async function submitAgcTestVersion(auth: AgcAuth, appId: string, version
   };
   await step("Setting the invitation-test window and groups failed", () => setAgcInvitationTestWindow(auth, appId, versionId, fetchImpl, now, groupIds));
   await step("Submitting the test version for review failed", () => agcJson(auth, `/api/publish/v2/test/app/version/submit?appId=${encodeURIComponent(appId)}`, { method: "POST", body: JSON.stringify({ versionId }) }, fetchImpl));
+}
+
+/** Store text for one language of the store-listing draft (releaseType 1). */
+export type AgcLanguageInfo = { lang: string; appName?: string | undefined; appDesc?: string | undefined; briefInfo?: string | undefined; newFeatures?: string | undefined };
+/**
+ * PUT v3 app-language-info: name, description, one-line summary and what's new
+ * for one language of the listing draft. Omitted fields are left as they are.
+ */
+export async function updateAgcLanguageInfo(auth: AgcAuth, appId: string, info: AgcLanguageInfo, fetchImpl: typeof fetch = fetch): Promise<void> {
+  const body = Object.fromEntries(Object.entries(info).filter(([, v]) => v !== undefined));
+  await agcJson(auth, `/api/publish/v3/app-language-info?appId=${encodeURIComponent(appId)}`, { method: "PUT", body: JSON.stringify(body) }, fetchImpl);
+}
+
+export type AgcLangFileInfo = { lang: string; fileInfoList: Array<{ deviceType: number; objectIdList: string[]; showType?: number }> };
+/**
+ * PUT v3 app-file-info: icons and screenshots of the listing draft, per
+ * language and device type. objectIds come from requestAgcUpload + uploadAgcObject.
+ * https://developer.huawei.com/consumer/cn/doc/app/agc-help-publish-api-app-file-info-update-0000002236041430
+ */
+export async function updateAgcFileInfo(auth: AgcAuth, appId: string, files: { appIconList?: AgcLangFileInfo[]; screenShotList?: AgcLangFileInfo[] }, fetchImpl: typeof fetch = fetch): Promise<void> {
+  await agcJson(auth, `/api/publish/v3/app-file-info?appId=${encodeURIComponent(appId)}`, { method: "PUT", body: JSON.stringify(files) }, fetchImpl);
 }

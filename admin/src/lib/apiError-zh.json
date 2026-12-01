@@ -584,5 +584,22 @@
   "a reporter's own comment cannot be made internal": "反馈者自己的评论不能设为内部",
   "no external TestFlight build": "没有处于外部 TestFlight 测试中的构建",
   "channel_id is not a channel of this app": "channel_id 不是这个应用的渠道",
-  "match.exit_descriptions must be a non-empty list of strings": "match.exit_descriptions 必须是非空的字符串列表"
+  "match.exit_descriptions must be a non-empty list of strings": "match.exit_descriptions 必须是非空的字符串列表",
+  "description, brief and new_features must differ from each other": "description、brief 和 new_features 的内容必须互不相同",
+  "device_type must be a positive integer": "device_type 必须是正整数",
+  "file parts must be files": "file 部分必须是文件",
+  "kind must be icon or screenshots": "kind 必须是 icon 或 screenshots",
+  "lang must be a language code such as zh-CN or en-US": "lang 必须是语言代码，例如 zh-CN 或 en-US",
+  "multipart body could not be parsed": "无法解析 multipart 请求体",
+  "request part must be JSON": "request 部分必须是 JSON",
+  "send 1-10 screenshot files": "请发送 1-10 张截图",
+  "send exactly one icon file": "请只发送一个图标文件",
+  "send the images as multipart/form-data": "请以 multipart/form-data 格式发送图片",
+  "set at least one of name, description, brief, new_features": "请至少设置 name、description、brief、new_features 中的一项",
+  "show_type must be 0 (portrait) or 1 (landscape)": "show_type 必须是 0（竖屏）或 1（横屏）",
+  "AppGallery store text update failed": "AppGallery 商店文案更新失败",
+  "AppGallery image upload failed": "AppGallery 图片上传失败",
+  "AGC image upload failed": "AGC 图片上传失败",
+  "Content-Length is required": "需要 Content-Length 请求头",
+  "request is larger than 24 MB; upload fewer images at a time": "请求超过 24 MB；请分批上传图片"
 }

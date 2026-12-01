@@ -279,3 +279,37 @@ export async function apiUploadFile<T = unknown>(
   }
   return data as T;
 }
+
+/**
+ * POST multipart/form-data: text fields plus files (all read up front, so the
+ * body can be rebuilt if agent mode retries after a 401). Errors throw
+ * QuiverApiError with the server's `error` message.
+ */
+export async function apiPostMultipart<T = unknown>(
+  path: string,
+  fields: Record<string, string>,
+  files: Array<{ field: string; path: string }>,
+  opts: { retryOnUnauthorized?: boolean } = {},
+): Promise<T> {
+  const url = new URL(path.startsWith("/") ? path : `/${path}`, getApiBase());
+  const parts = await Promise.all(files.map(async (file) => ({ ...file, bytes: await readFile(file.path), name: basename(file.path) })));
+  const res = await agentAwareFetch((bearer) => {
+    const form = new FormData();
+    for (const [name, value] of Object.entries(fields)) form.append(name, value);
+    for (const part of parts) form.append(part.field, new Blob([part.bytes]), part.name);
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
+    return fetch(url.toString(), { method: "POST", headers, body: form });
+  }, { retryOnUnauthorized: opts.retryOnUnauthorized ?? true });
+  if (opts.retryOnUnauthorized === false) warnNo401Retry(res.status);
+  const text = await res.text();
+  let data: unknown = text;
+  if (text.length > 0) {
+    try { data = JSON.parse(text); } catch { /* keep as text */ }
+  }
+  if (!res.ok) {
+    const msg = typeof data === "object" && data && "error" in data ? String((data as { error: unknown }).error) : `${res.status} ${res.statusText}`;
+    throw new QuiverApiError(res.status, data, msg);
+  }
+  return data as T;
+}

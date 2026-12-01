@@ -758,6 +758,18 @@ hands agc app-info raft-ohos                              # 应用市场上架�
 hands agc app-info raft-ohos --submission <submissionId>  # 邀请测试版本
 ```
 
+不进 AGC 网页填写上架草稿（按语言和设备类型的商店文案、图标和截图）（命令行 0.5.92 及以上版本）。华为在受理邀请测试或上架审核前会检查这些信息（报错 "version multidevice info is empty" 即表示缺失）。这些命令不会提交审核：
+
+```bash
+hands agc listing language raft-ohos --lang zh-CN --name "Raft" \
+  --description-file desc-zh.txt --brief "一句话简介" --new-features "新版本特性"
+hands agc listing icon raft-ohos icon-1024.png --lang zh-CN               # 手机（设备类型 4）
+hands agc listing screenshots raft-ohos s1.png s2.png s3.png --lang zh-CN  # 竖屏，按展示顺序
+hands agc listing screenshots raft-ohos t1.png t2.png --lang zh-CN --device-type 19 --landscape
+```
+
+应用介绍、一句话简介和新版本特性的内容必须互不相同（Hands 检查同一次提交的字段，AppGallery 还会与已保存的内容比对）。图片为 PNG 或 JPEG，每张不超过 5 MB，每条命令合计不超过 24 MB；HarmonyOS 应用图标为 1024×1024。每条命令执行后会显示 AppGallery 中该语言的当前内容；完整信息用 `hands agc app-info` 查看。
+
 华为每次请求只添加一名测试人员；`tester-add` 会逐个报告结果，任一失败时以非零状态退出（已添加的不会回滚）。
 
 `upload` 会复用该构建尚未结束的尝试。状态为 `failed`、`rejected` 或 `stopped` 后再次调用会开始新的尝试（新的 AGC 测试版本）；先前提交保留其历史。失败响应可能留下不确定的提供方操作；再次上传前请先检查提交记录和 Huawei。`hands agc market-status` 也可能记录市场包的最终状态并将通知加入队列，因此收到 401 后不会自动重发。
