@@ -1,6 +1,6 @@
 import { insertAuditLog } from "../lib/permissions";
-import { getAgcAppInfo, requestAgcUpload, updateAgcFileInfo, updateAgcLanguageInfo, uploadAgcObject, type AgcAuth } from "../lib/agc_api";
-import { agcError, resolveAgcExternalApp, type AdminContext } from "./agc_testing";
+import { getAgcAppInfo, requestAgcUpload, testVersionListingFromDraft, updateAgcFileInfo, updateAgcLanguageInfo, updateAgcTestVersionListing, uploadAgcObject, type AgcAuth } from "../lib/agc_api";
+import { agcError, resolveAgcAuth, resolveAgcExternalApp, type AdminContext } from "./agc_testing";
 
 /**
  * AppGallery store-listing draft (releaseType 1): per-language store text and
@@ -150,5 +150,48 @@ async function readBackLanguage(auth: AgcAuth, appId: string, lang: string) {
     return languages.find((item) => item?.lang === lang) ?? null;
   } catch {
     return null;
+  }
+}
+
+/** Attempts whose test version exists and was not yet submitted for review. */
+const COPYABLE_STATES = new Set(["processing", "ready"]);
+
+/**
+ * POST — copy the store-listing draft (text, icon, screenshots per language and
+ * device, device types) into the invitation-test version of a Hands
+ * submission, then read that version back. Huawei checks these before it
+ * accepts the invitation-test review ("version multidevice info is empty").
+ */
+export async function handleCopyAgcListingToTest(c: AdminContext) {
+  const appId = c.req.param("appId") ?? "";
+  const sub = await c.env.DB.prepare("SELECT state, external_app_id, external_version_id, external_package_id FROM market_submissions WHERE id=?1 AND app_id=?2")
+    .bind(c.req.param("submissionId") ?? "", appId).first<{ state: string; external_app_id: string | null; external_version_id: string | null; external_package_id: string | null }>();
+  if (!sub?.external_app_id || !sub.external_version_id) return c.json({ error: "submission not found or has no AGC test version" }, 404);
+  if (!COPYABLE_STATES.has(sub.state)) return c.json({ error: "the listing can only be copied before the test version is submitted for review" }, 409);
+  try {
+    const auth = await resolveAgcAuth(c);
+    const draft = await getAgcAppInfo(auth, sub.external_app_id, 1);
+    const listing = testVersionListingFromDraft(draft);
+    if (!listing.languages.some((l) => l.deviceMaterials.some((m) => m.appIcon && m.screenShots?.length))) {
+      return c.json({ error: "the store-listing draft has no icon and screenshots yet; fill it in with hands agc listing first" }, 409);
+    }
+    await updateAgcTestVersionListing(auth, sub.external_app_id, sub.external_version_id, sub.state === "ready" ? sub.external_package_id : null, listing);
+    await insertAuditLog(c.env.DB, c, { app_id: appId, action: "agc_test.copy_listing", payload: {
+      submission_id: c.req.param("submissionId"), version_id: sub.external_version_id,
+      languages: listing.languages.map((l) => ({ lang: l.language, devices: l.deviceMaterials.map((m) => m.deviceType) })),
+      device_types: listing.deviceTypes.map((d) => d.deviceType),
+    } });
+    let languages: unknown = null;
+    try {
+      const after = await getAgcAppInfo(auth, sub.external_app_id, 6, sub.external_version_id);
+      languages = Array.isArray(after.languages) ? after.languages : null;
+    } catch { /* the write succeeded; the caller can re-read with app-info */ }
+    return c.json({
+      agc_app_id: sub.external_app_id, version_id: sub.external_version_id,
+      copied: listing.languages.map((l) => ({ lang: l.language, device_types: l.deviceMaterials.map((m) => m.deviceType) })),
+      device_types: listing.deviceTypes, languages,
+    });
+  } catch (error) {
+    return agcError(c, error, "Copying the listing to the AppGallery test version failed");
   }
 }

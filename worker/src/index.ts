@@ -12,7 +12,7 @@ import { handleGetPlayStatsBucket, handlePutPlayStatsBucket, handleIngestPlaySta
 import { handleAppleWebhook, handleCreateAppleWebhook, handleGetAppleWebhook, handleDeleteAppleWebhook, handleRegisterAppleWebhook } from "./routes/apple_webhooks";
 import { handleStartGooglePlayOAuth, handleGooglePlayOAuthCallback } from "./routes/google_play_oauth";
 import { handleUploadAgcMarketPackage, handleGetAgcMarketPackage } from "./routes/agc_market_packages";
-import { handleUpdateAgcListingLanguage, handleUploadAgcListingImages } from "./routes/agc_listing";
+import { handleCopyAgcListingToTest, handleUpdateAgcListingLanguage, handleUploadAgcListingImages } from "./routes/agc_listing";
 /**
  * quiver Worker entry
  *
@@ -1648,6 +1648,7 @@ bindAdmin("put", "/api/apps/:appId/agc-public-test", requireAppRole("admin"), ha
 bindAdmin("post", "/api/apps/:appId/builds/:buildId/agc-public-test", requireAppRole("admin"), handleBindAgcPublicTestBuild);
 bindAdmin("get", "/api/apps/:appId/agc-submissions/:submissionId", requireAppRole("admin"), handleGetAgcSubmission);
 bindAdmin("post", "/api/apps/:appId/agc-submissions/:submissionId/submit", requireAppRole("admin"), handleSubmitAgcInvitationTest);
+bindAdmin("post", "/api/apps/:appId/agc-submissions/:submissionId/copy-listing", requireAppRole("admin"), handleCopyAgcListingToTest);
 bindAdmin("post", "/api/apps/:appId/builds/:buildId/generate-delta-patches",
   requireAppRole("publisher"),
   handleGenerateDeltaPatches,

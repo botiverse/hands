@@ -605,5 +605,8 @@
   "this attempt cannot be replaced: it is still uploading or was already submitted for review": "无法替换该尝试：它仍在上传，或已提交审核",
   "this attempt changed while being replaced; check its status and retry": "替换过程中该尝试状态已变化；请检查状态后重试",
   "another upload of this build started at the same time; check its status": "该构建的另一次上传同时开始了；请检查其状态",
-  "Huawei accepted the submit, but this attempt was replaced or changed meanwhile; Hands is not tracking its review. Check it in AppGallery Connect.": "华为已接受提审，但该尝试在此期间被替换或已变化；Hands 不会跟踪其审核。请在 AppGallery Connect 中查看。"
+  "Huawei accepted the submit, but this attempt was replaced or changed meanwhile; Hands is not tracking its review. Check it in AppGallery Connect.": "华为已接受提审，但该尝试在此期间被替换或已变化；Hands 不会跟踪其审核。请在 AppGallery Connect 中查看。",
+  "the listing can only be copied before the test version is submitted for review": "只能在测试版本提交审核前复制上架信息",
+  "the store-listing draft has no icon and screenshots yet; fill it in with hands agc listing first": "上架草稿还没有图标和截图；请先用 hands agc listing 填写",
+  "Copying the listing to the AppGallery test version failed": "复制上架信息到 AppGallery 测试版本失败"
 }

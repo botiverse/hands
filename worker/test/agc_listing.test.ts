@@ -5,7 +5,7 @@
  * readback of that language.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { updateAgcFileInfo, updateAgcLanguageInfo } from "../src/lib/agc_api";
+import { agcObjectPath, testVersionListingFromDraft, updateAgcFileInfo, updateAgcLanguageInfo } from "../src/lib/agc_api";
 import { pngSize } from "../src/routes/agc_listing";
 
 const auth = { accessToken: "token-1" };
@@ -205,3 +205,115 @@ describe("AGC listing routes", () => {
     expect(audits).toEqual([]);
   });
 });
+
+const signed = (path: string) => `https://nsp-appgallery-agcfs-drcn.obs.cn-north-2.myhuaweicloud.cn/${path}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300&X-Amz-Signature=abc`;
+const draft = {
+  appInfo: { deviceTypes: [{ deviceType: 4, appAdapters: "5" }] },
+  languages: [
+    { lang: "zh-CN", appName: "Raft Deck", appDesc: "描述", briefInfo: "简介", newFeatures: "新功能", icon: signed("CN/1/i.png"), deviceMaterials: [
+      { deviceType: 4, appIcon: signed("CN/1/i.png"), screenShots: [signed("CN/1/a.png"), signed("CN/1/b.png")], showType: 0, introVedios: [], promoGraphics: [], rcmdPics: "" },
+    ] },
+    { lang: "en-US", appName: "Raft Deck", appDesc: "", deviceMaterials: [] },
+  ],
+};
+
+describe("test-version listing copy", () => {
+  it("turns signed material URLs into object paths", () => {
+    expect(agcObjectPath(signed("CN/2026120106/1796-x.png"))).toBe("CN/2026120106/1796-x.png");
+    expect(agcObjectPath("CN/2026/x.png")).toBe("CN/2026/x.png");
+    expect(agcObjectPath("")).toBeNull();
+    expect(agcObjectPath(null)).toBeNull();
+  });
+
+  it("shapes the draft for the test-version update", () => {
+    expect(testVersionListingFromDraft(draft)).toEqual({
+      languages: [
+        { language: "zh-CN", appName: "Raft Deck", appDesc: "描述", briefInfo: "简介", newFeatures: "新功能", deviceMaterials: [{ deviceType: 4, showType: 0, appIcon: "CN/1/i.png", screenShots: ["CN/1/a.png", "CN/1/b.png"] }] },
+        { language: "en-US", appName: "Raft Deck", deviceMaterials: [] },
+      ],
+      deviceTypes: [{ deviceType: 4, appAdapters: "5" }],
+    });
+  });
+});
+
+describe("copy-listing route", () => {
+  const audits: Array<{ action: string; payload: unknown }> = [];
+  afterEach(() => { vi.unstubAllGlobals(); vi.doUnmock("../src/lib/agc_credentials"); vi.doUnmock("../src/lib/permissions"); audits.length = 0; });
+  async function load(bodies: unknown[]) {
+    vi.resetModules();
+    vi.doMock("../src/lib/agc_credentials", async (orig) => ({
+      ...(await orig<typeof import("../src/lib/agc_credentials")>()),
+      getAgcCredentials: async () => ({ type: "api_client", client_id: "c", client_secret: "s" }),
+      agcCredentialKind: () => "api_client",
+    }));
+    vi.doMock("../src/lib/permissions", () => ({ insertAuditLog: async (_db: unknown, _c: unknown, entry: { action: string; payload: unknown }) => { audits.push(entry); } }));
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/oauth2/")) return new Response(JSON.stringify({ access_token: "t", expires_in: 3600 }));
+      calls.push({ url, init: init ?? {} });
+      return new Response(JSON.stringify(bodies.shift() ?? {}));
+    }));
+    return { routes: await import("../src/routes/agc_listing"), calls };
+  }
+  const subs: Record<string, Record<string, unknown>> = {
+    "a/sub-ready": { state: "ready", external_app_id: "agc-1", external_version_id: "v-6", external_package_id: "pkg-1" },
+    "a/sub-processing": { state: "processing", external_app_id: "agc-1", external_version_id: "v-6", external_package_id: "pkg-1" },
+    "a/sub-review": { state: "testing_review", external_app_id: "agc-1", external_version_id: "v-6", external_package_id: "pkg-1" },
+  };
+  function ctx(params: Record<string, string>) {
+    const db = { prepare: () => ({ bind: (...args: unknown[]) => ({ first: async () => subs[`${String(args[1])}/${String(args[0])}`] ?? null }) }) };
+    return {
+      env: { DB: db, AGC_CRED_ENC_KEY: "k" },
+      req: { param: (n: string) => params[n] ?? "", query: () => undefined },
+      json: (b: unknown, status = 200) => new Response(JSON.stringify(b), { status }),
+      get: () => undefined,
+    } as never;
+  }
+
+  it("copies the draft into the test version with its bound package and reads it back", async () => {
+    const { routes, calls } = await load([{ ret: { code: 0 }, ...draft }, { ret: { code: 0 } }, { ret: { code: 0 }, languages: [{ lang: "zh-CN", deviceMaterials: [{ deviceType: 4 }] }] }]);
+    const res = await routes.handleCopyAgcListingToTest(ctx({ appId: "a", submissionId: "sub-ready" }));
+    expect(res.status).toBe(200);
+    expect(calls[0]?.url).toContain("/api/publish/v3/app-info?appId=agc-1&releaseType=1");
+    expect(calls[1]?.url).toBe("https://connect-api.cloud.huawei.com/api/publish/v2/test/app/version?appId=agc-1");
+    expect(calls[1]?.init.method).toBe("PUT");
+    const body = JSON.parse(String(calls[1]?.init.body));
+    expect(body).toMatchObject({ versionId: "v-6", pkgId: "pkg-1", deviceTypes: [{ deviceType: 4, appAdapters: "5" }] });
+    expect(body.languages[0].deviceMaterials[0]).toEqual({ deviceType: 4, showType: 0, appIcon: "CN/1/i.png", screenShots: ["CN/1/a.png", "CN/1/b.png"] });
+    expect(calls[2]?.url).toContain("releaseType=6&versionId=v-6");
+    expect(await res.json()).toMatchObject({ version_id: "v-6", copied: [{ lang: "zh-CN", device_types: [4] }, { lang: "en-US", device_types: [] }] });
+    expect(audits[0]).toMatchObject({ action: "agc_test.copy_listing", payload: { submission_id: "sub-ready", version_id: "v-6" } });
+  });
+
+  it("does not send a package that is still compiling", async () => {
+    const { routes, calls } = await load([{ ret: { code: 0 }, ...draft }, { ret: { code: 0 } }, { ret: { code: 0 } }]);
+    expect((await routes.handleCopyAgcListingToTest(ctx({ appId: "a", submissionId: "sub-processing" }))).status).toBe(200);
+    expect(JSON.parse(String(calls[1]?.init.body)).pkgId).toBeUndefined();
+  });
+
+  it("refuses unknown, other-app and already-submitted attempts before calling Huawei", async () => {
+    const { routes, calls } = await load([]);
+    expect((await routes.handleCopyAgcListingToTest(ctx({ appId: "b", submissionId: "sub-ready" }))).status).toBe(404);
+    expect((await routes.handleCopyAgcListingToTest(ctx({ appId: "a", submissionId: "nope" }))).status).toBe(404);
+    expect((await routes.handleCopyAgcListingToTest(ctx({ appId: "a", submissionId: "sub-review" }))).status).toBe(409);
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses an empty draft without writing the test version", async () => {
+    const { routes, calls } = await load([{ ret: { code: 0 }, appInfo: {}, languages: [{ lang: "zh-CN", appName: "Raft Deck", deviceMaterials: [] }] }]);
+    const res = await routes.handleCopyAgcListingToTest(ctx({ appId: "a", submissionId: "sub-ready" }));
+    expect(res.status).toBe(409);
+    expect(calls).toHaveLength(1);
+    expect(audits).toEqual([]);
+  });
+
+  it("returns Huawei's rejection of the update as a 502", async () => {
+    const { routes } = await load([{ ret: { code: 0 }, ...draft }, { ret: { code: 204144660, msg: "deviceMaterials invalid" } }]);
+    const res = await routes.handleCopyAgcListingToTest(ctx({ appId: "a", submissionId: "sub-ready" }));
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: string }).error).toMatch(/deviceMaterials invalid/);
+    expect(audits).toEqual([]);
+  });
+});
+
