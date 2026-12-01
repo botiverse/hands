@@ -61,7 +61,10 @@ describe("AGC listing routes", () => {
     }));
     return { routes: await import("../src/routes/agc_listing"), calls };
   }
-  const submissions: Record<string, { external_app_id: string; external_version_id: string }> = { "a/sub-1": { external_app_id: "agc-9", external_version_id: "v-6" } };
+  const submissions: Record<string, { external_app_id: string; external_version_id: string | null }> = {
+    "a/sub-1": { external_app_id: "agc-9", external_version_id: "v-6" },
+    "a/sub-uploading": { external_app_id: "agc-9", external_version_id: null },
+  };
   function ctx(params: Record<string, string>, body: unknown = {}, raw?: Request) {
     const db = { prepare: (sql: string) => ({ bind: (...args: unknown[]) => ({
       first: async () => (sql.includes("FROM channels") ? { bundle_id: "build.raft.deck" } : sql.includes("FROM market_submissions") ? submissions[`${String(args[1])}/${String(args[0])}`] ?? null : null),
@@ -230,6 +233,10 @@ describe("AGC listing routes", () => {
     const other = await routes.handleUpdateAgcListingLanguage(ctx({ appId: "b", lang: "zh-CN", submission_id: "sub-1" }, { name: "x" }));
     expect(other.status).toBe(404);
     expect(await other.json()).toEqual({ error: "submission not found or has no AGC test version" });
+    const noVersion = await routes.handleUpdateAgcListingLanguage(ctx({ appId: "a", lang: "zh-CN", submission_id: "sub-uploading" }, { name: "x" }));
+    expect(noVersion.status).toBe(404);
+    const images = await routes.handleUploadAgcListingImages(ctx({ appId: "b", submission_id: "sub-1" }, {}, await multipart({ lang: "en-US", kind: "icon" }, [{ name: "icon.png", bytes: png(1024, 1024) }])));
+    expect(images.status).toBe(404);
     expect(calls).toEqual([]);
   });
 });

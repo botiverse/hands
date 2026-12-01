@@ -363,8 +363,11 @@ export function formatSubmission(sub: AgcSubmission, syncError?: string): string
   return lines.join("\n");
 }
 
-function submissionQuery(submission: string | undefined): string {
-  return submission ? `?submission_id=${encodeURIComponent(submission)}` : "";
+export function submissionQuery(submission: string | undefined): string {
+  if (submission === undefined) return "";
+  // A blank value (e.g. an unset shell variable) must not silently fall back to the store-listing draft.
+  if (!submission.trim()) throw new Error("--submission needs a submission id.");
+  return `?submission_id=${encodeURIComponent(submission.trim())}`;
 }
 
 function parseDeviceType(raw: string): number {
