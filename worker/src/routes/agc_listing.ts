@@ -172,13 +172,13 @@ export async function handleCopyAgcListingToTest(c: AdminContext) {
     const auth = await resolveAgcAuth(c);
     const draft = await getAgcAppInfo(auth, sub.external_app_id, 1);
     const listing = testVersionListingFromDraft(draft);
-    if (!listing.languages.some((l) => l.deviceMaterials.some((m) => m.appIcon && m.screenShots?.length))) {
+    if (!listing.languages.some((l) => l.deviceMaterials?.some((m) => m.appIcon && m.screenShots?.length))) {
       return c.json({ error: "the store-listing draft has no icon and screenshots yet; fill it in with hands agc listing first" }, 409);
     }
     await updateAgcTestVersionListing(auth, sub.external_app_id, sub.external_version_id, sub.state === "ready" ? sub.external_package_id : null, listing);
     await insertAuditLog(c.env.DB, c, { app_id: appId, action: "agc_test.copy_listing", payload: {
       submission_id: c.req.param("submissionId"), version_id: sub.external_version_id,
-      languages: listing.languages.map((l) => ({ lang: l.language, devices: l.deviceMaterials.map((m) => m.deviceType) })),
+      languages: listing.languages.map((l) => ({ lang: l.language, devices: (l.deviceMaterials ?? []).map((m) => m.deviceType) })),
       device_types: listing.deviceTypes.map((d) => d.deviceType),
     } });
     let languages: unknown = null;
@@ -188,7 +188,7 @@ export async function handleCopyAgcListingToTest(c: AdminContext) {
     } catch { /* the write succeeded; the caller can re-read with app-info */ }
     return c.json({
       agc_app_id: sub.external_app_id, version_id: sub.external_version_id,
-      copied: listing.languages.map((l) => ({ lang: l.language, device_types: l.deviceMaterials.map((m) => m.deviceType) })),
+      copied: listing.languages.map((l) => ({ lang: l.language, device_types: (l.deviceMaterials ?? []).map((m) => m.deviceType) })),
       device_types: listing.deviceTypes, languages,
     });
   } catch (error) {

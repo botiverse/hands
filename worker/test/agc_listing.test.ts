@@ -213,7 +213,7 @@ const draft = {
     { lang: "zh-CN", appName: "Raft Deck", appDesc: "描述", briefInfo: "简介", newFeatures: "新功能", icon: signed("CN/1/i.png"), deviceMaterials: [
       { deviceType: 4, appIcon: signed("CN/1/i.png"), screenShots: [signed("CN/1/a.png"), signed("CN/1/b.png")], showType: 0, introVedios: [], promoGraphics: [], rcmdPics: "" },
     ] },
-    { lang: "en-US", appName: "Raft Deck", appDesc: "", deviceMaterials: [] },
+    { lang: "en-US", appName: "Raft Deck", appDesc: "", deviceMaterials: [{ deviceType: 4, appIcon: "", screenShots: [], showType: 0 }] },
   ],
 };
 
@@ -223,13 +223,15 @@ describe("test-version listing copy", () => {
     expect(agcObjectPath("CN/2026/x.png")).toBe("CN/2026/x.png");
     expect(agcObjectPath("")).toBeNull();
     expect(agcObjectPath(null)).toBeNull();
+    expect(agcObjectPath("https://h.example/CN/1/a%E0%A4%A.png?X-Amz-Signature=secret")).toBe("CN/1/a%E0%A4%A.png");
+    expect(agcObjectPath("https://h.example/CN/1/%E5%9B%BE.png?sig=1")).toBe("CN/1/图.png");
   });
 
   it("shapes the draft for the test-version update", () => {
     expect(testVersionListingFromDraft(draft)).toEqual({
       languages: [
         { language: "zh-CN", appName: "Raft Deck", appDesc: "描述", briefInfo: "简介", newFeatures: "新功能", deviceMaterials: [{ deviceType: 4, showType: 0, appIcon: "CN/1/i.png", screenShots: ["CN/1/a.png", "CN/1/b.png"] }] },
-        { language: "en-US", appName: "Raft Deck", deviceMaterials: [] },
+        { language: "en-US", appName: "Raft Deck" },
       ],
       deviceTypes: [{ deviceType: 4, appAdapters: "5" }],
     });
@@ -280,6 +282,7 @@ describe("copy-listing route", () => {
     expect(calls[1]?.init.method).toBe("PUT");
     const body = JSON.parse(String(calls[1]?.init.body));
     expect(body).toMatchObject({ versionId: "v-6", pkgId: "pkg-1", deviceTypes: [{ deviceType: 4, appAdapters: "5" }] });
+    expect(body.languages[1]).toEqual({ language: "en-US", appName: "Raft Deck" });
     expect(body.languages[0].deviceMaterials[0]).toEqual({ deviceType: 4, showType: 0, appIcon: "CN/1/i.png", screenShots: ["CN/1/a.png", "CN/1/b.png"] });
     expect(calls[2]?.url).toContain("releaseType=6&versionId=v-6");
     expect(await res.json()).toMatchObject({ version_id: "v-6", copied: [{ lang: "zh-CN", device_types: [4] }, { lang: "en-US", device_types: [] }] });
