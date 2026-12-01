@@ -375,7 +375,7 @@ describe("handleStartAgcInvitationTest retry", () => {
     const db = {
       prepare: (sql: string) => ({
         bind() { return this; },
-        async first() { return sql.includes("build_assets") ? { r2_key: "k", file_hash: "h", size_bytes: 1, filetype: "app" } : existing; },
+        async first() { if (sql.includes("FROM channels")) return { bundle_id: "build.raft.mobile" }; return sql.includes("build_assets") ? { r2_key: "k", file_hash: "h", size_bytes: 1, filetype: "app" } : existing; },
         async run() { throw new Error(`unexpected write: ${sql}`); },
       }),
     };
@@ -391,7 +391,7 @@ describe("handleStartAgcInvitationTest retry", () => {
     const db = {
       prepare: (sql: string) => ({
         bind() { return this; },
-        async first() { return sql.includes("build_assets") ? { r2_key: "k", file_hash: "h", size_bytes: 1, filetype: "app" } : { ...base, state, provider_state_json: "{}" }; },
+        async first() { if (sql.includes("FROM channels")) return { bundle_id: "build.raft.mobile" }; return sql.includes("build_assets") ? { r2_key: "k", file_hash: "h", size_bytes: 1, filetype: "app" } : { ...base, state, provider_state_json: "{}" }; },
         async run() { writes.push(sql); return {}; },
       }),
     };
@@ -404,6 +404,29 @@ describe("handleStartAgcInvitationTest retry", () => {
     expect(writes.some((w) => w.startsWith("DELETE"))).toBe(false);
     expect(writes[0]).toMatch(/^UPDATE market_submissions SET idempotency_key=/);
     expect(writes[1]).toMatch(/^INSERT INTO market_submissions/);
+  });
+
+  it("refuses a package name other than the main channel's before writing", async () => {
+    vi.resetModules();
+    vi.doMock("../src/lib/permissions", () => ({ insertAuditLog: async () => { throw new Error("unexpected audit"); }, ensureAppRole: async () => { throw new Error("unexpected role check"); } }));
+    const routes = await import("../src/routes/agc_testing");
+    const f = fakeDb({ ...base, state: "failed", provider_state_json: "{}" });
+    const res = await routes.handleStartAgcInvitationTest(ctx(f.db, { appId: "app-1", buildId: "b-1" }, { package_name: "com.other.app" }));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/main channel's package name \(build\.raft\.mobile\)/);
+    expect(f.updates).toEqual([]);
+  });
+
+  it("without a main-channel package name, only an app admin may choose the target", async () => {
+    vi.resetModules();
+    const checked: string[] = [];
+    vi.doMock("../src/lib/permissions", () => ({ insertAuditLog: async () => {}, ensureAppRole: async (_c: unknown, _app: string, min: string) => { checked.push(min); return { ok: false, response: new Response(null, { status: 403 }) }; } }));
+    const routes = await import("../src/routes/agc_testing");
+    const f = fakeDb({ ...base, state: "failed", provider_state_json: "{}" }, { channelBundleId: "" });
+    const res = await routes.handleStartAgcInvitationTest(ctx(f.db, { appId: "app-1", buildId: "b-1" }, { package_name: "com.other.app" }));
+    expect(res.status).toBe(403);
+    expect(checked).toEqual(["admin"]);
+    expect(f.updates).toEqual([]);
   });
 
   it.each(["processing", "ready"])("fresh: stops a %s attempt that was never submitted, then starts a new one", async (state) => {
@@ -480,7 +503,7 @@ describe("handleStartAgcInvitationTest retry", () => {
     const db = {
       prepare: (sql: string) => ({
         bind() { return this; },
-        async first() { return sql.includes("build_assets") ? { r2_key: "k", file_hash: "h", size_bytes: 1, filetype: "app" } : { ...base, state: "failed", provider_state_json: "{}" }; },
+        async first() { if (sql.includes("FROM channels")) return { bundle_id: "build.raft.mobile" }; return sql.includes("build_assets") ? { r2_key: "k", file_hash: "h", size_bytes: 1, filetype: "app" } : { ...base, state: "failed", provider_state_json: "{}" }; },
         async run() { writes.push(sql); return { meta: { changes: 0 } }; },
       }),
     };

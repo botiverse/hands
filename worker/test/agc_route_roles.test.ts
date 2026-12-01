@@ -30,6 +30,10 @@ describe("AGC route roles", () => {
       ["put", "/api/apps/:appId/agc-credentials"],
       ["post", "/api/apps/:appId/builds/:buildId/agc-market-package"],
       ["get", "/api/apps/:appId/agc-app-info"],
+      ["get", "/api/apps/:appId/agc-test-groups"],
+      ["get", "/api/apps/:appId/agc-test-groups/:groupId/testers"],
+      ["get", "/api/apps/:appId/agc-credentials"],
+      ["put", "/api/apps/:appId/agc-public-test"],
     ] as const) expect(role(method, path), path).toBe("admin");
   });
 });
