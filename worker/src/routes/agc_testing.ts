@@ -3,7 +3,7 @@ import type { Context } from "hono";
 import { currentActor, type AdminEnv } from "../middleware/auth";
 import { insertAuditLog } from "../lib/permissions";
 import { agcCredentialKind, getAgcCredentials, type AgcApiClientCredential, type AgcServiceAccountCredential } from "../lib/agc_credentials";
-import { addAgcTestPackage, AgcApiError, bindAgcTestPackage, createAgcInvitationVersion, createAgcServiceAccountJwt, exchangeAgcApiClientToken, AGC_PACKAGE_FAILED, AGC_PACKAGE_OK, getAgcCompileStatus, getAgcReviewStatus, getAgcTestVersionStatus, assessAgcTestVersionStatus, agcTestVersionSnapshot, loadAgcBuildExpectation, listAgcTestGroups, requestAgcUpload, resolveAgcAppId, submitAgcTestVersion, updateAgcOpenTest, uploadAgcObject } from "../lib/agc_api";
+import { addAgcTestPackage, AgcApiError, bindAgcTestPackage, createAgcInvitationVersion, createAgcServiceAccountJwt, exchangeAgcApiClientToken, AGC_PACKAGE_FAILED, AGC_PACKAGE_OK, getAgcCompileStatus, getAgcReviewStatus, getAgcTestVersionStatus, assessAgcTestVersionStatus, agcTestVersionSnapshot, loadAgcBuildExpectation, listAgcTestGroups, createAgcTestGroup, deleteAgcTestGroup, listAgcTesters, addAgcTester, removeAgcTesters, AGC_TESTER_DELETE_MAX, type AgcAuth, type AgcTestGroupType, requestAgcUpload, resolveAgcAppId, submitAgcTestVersion, updateAgcOpenTest, uploadAgcObject } from "../lib/agc_api";
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
 type Submission = { id: string; app_id: string; build_id: string; state: string; external_app_id: string; external_version_id: string; external_package_id: string; provider_state_json: string; error_message: string | null; created_at: number; updated_at: number };
@@ -332,16 +332,136 @@ export async function handleGetAgcSubmission(c: AdminContext) {
   const events = await c.env.DB.prepare("SELECT state, detail_json, created_at FROM market_submission_events WHERE submission_id=?1 ORDER BY created_at").bind(id).all();
   return c.json({ submission: publicSubmission(sub), events: events.results, ...(syncError ? { sync_error: syncError } : {}) });
 }
+function parseAgcGroupType(value: unknown): AgcTestGroupType | null {
+  if (value === undefined || value === null || value === "" || value === "external" || value === 0) return 0;
+  if (value === "internal" || value === 1) return 1;
+  return null;
+}
+
+function agcError(c: AdminContext, error: unknown, fallback: string) {
+  const message = error instanceof AgcApiError ? error.message : fallback;
+  return c.json({ error: message }, agcRouteErrorStatus(error) as any);
+}
+
+const AGC_GROUP_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** GET ?type=external|internal (default external). */
 export async function handleListAgcTestGroups(c: AdminContext) {
-  const appId = c.req.param("appId") ?? "";
-  const packageRow = await c.env.DB.prepare(
-    "SELECT bundle_id FROM channels WHERE app_id = ?1 AND slug = 'main' LIMIT 1",
-  ).bind(appId).first<{ bundle_id: string | null }>();
-  const packageName = (packageRow?.bundle_id ?? "").trim() || "build.raft.mobile";
-  const agcAuth = await resolveAgcAuth(c);
-  const externalAppId = await resolveAgcAppId(agcAuth, packageName);
-  const groups = await listAgcTestGroups(agcAuth, externalAppId);
-  return c.json({ agc_app_id: externalAppId, groups });
+  const groupType = parseAgcGroupType(c.req.query("type"));
+  if (groupType === null) return c.json({ error: "type must be external or internal" }, 400);
+  try {
+    const { auth, externalAppId } = await resolveAgcExternalApp(c);
+    const groups = await listAgcTestGroups(auth, externalAppId, fetch, groupType);
+    return c.json({ agc_app_id: externalAppId, group_type: groupType === 1 ? "internal" : "external", groups });
+  } catch (error) {
+    return agcError(c, error, "AppGallery test groups are unavailable");
+  }
+}
+
+/** POST { name, type?: "external"|"internal" } — creates an AGC App Testing group. */
+export async function handleCreateAgcTestGroup(c: AdminContext) {
+  const body = await c.req.json().catch(() => ({})) as { name?: unknown; type?: unknown };
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name || name.length > 50) return c.json({ error: "name is required (1-50 characters)" }, 400);
+  const groupType = parseAgcGroupType(body.type);
+  if (groupType === null) return c.json({ error: "type must be external or internal" }, 400);
+  try {
+    const { auth, externalAppId } = await resolveAgcExternalApp(c);
+    const groupId = await createAgcTestGroup(auth, externalAppId, name, groupType);
+    await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_test_group.create", payload: { agc_app_id: externalAppId, group_id: groupId, group_name: name, group_type: groupType } });
+    return c.json({ agc_app_id: externalAppId, group: { groupId, groupName: name, groupType: groupType === 1 ? "internal" : "external" } }, 201);
+  } catch (error) {
+    return agcError(c, error, "AppGallery test group creation failed");
+  }
+}
+
+export async function handleDeleteAgcTestGroup(c: AdminContext) {
+  const groupId = c.req.param("groupId") ?? "";
+  if (!AGC_GROUP_ID_RE.test(groupId)) return c.json({ error: "invalid group id" }, 400);
+  try {
+    const { auth, externalAppId } = await resolveAgcExternalApp(c);
+    await deleteAgcTestGroup(auth, externalAppId, groupId);
+    await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_test_group.delete", payload: { agc_app_id: externalAppId, group_id: groupId } });
+    return c.json({ agc_app_id: externalAppId, deleted: groupId });
+  } catch (error) {
+    return agcError(c, error, "AppGallery test group deletion failed");
+  }
+}
+
+export async function handleListAgcTesters(c: AdminContext) {
+  const groupId = c.req.param("groupId") ?? "";
+  if (!AGC_GROUP_ID_RE.test(groupId)) return c.json({ error: "invalid group id" }, 400);
+  try {
+    const { auth, externalAppId } = await resolveAgcExternalApp(c);
+    const result = await listAgcTesters(auth, externalAppId, groupId);
+    return c.json({ agc_app_id: externalAppId, group_id: groupId, ...result });
+  } catch (error) {
+    return agcError(c, error, "AppGallery testers are unavailable");
+  }
+}
+
+type TesterInput = { account: string; nickname?: string | undefined; uid?: string | undefined };
+export function parseAgcTesterInputs(value: unknown): TesterInput[] | { error: string } {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 100) return { error: "testers must be an array of 1-100 entries" };
+  const out: TesterInput[] = [];
+  const seen = new Set<string>();
+  for (const raw of value) {
+    const entry = (typeof raw === "string" ? { account: raw } : raw) as Record<string, unknown> | null;
+    const account = typeof entry?.account === "string" ? entry.account.trim() : "";
+    if (!account || account.length > 256) return { error: "each tester needs an account (Huawei account, email or phone; max 256 characters)" };
+    const nickname = typeof entry?.nickname === "string" && entry.nickname.trim() ? entry.nickname.trim() : undefined;
+    if (nickname && nickname.length > 64) return { error: "nickname must be at most 64 characters" };
+    const uid = typeof entry?.uid === "string" && entry.uid.trim() ? entry.uid.trim() : undefined;
+    if (uid && uid.length > 128) return { error: "uid must be at most 128 characters" };
+    if (seen.has(account)) continue;
+    seen.add(account);
+    out.push({ account, nickname, uid });
+  }
+  return out;
+}
+
+/**
+ * POST { testers: [{ account, nickname?, uid? } | "account"] }. Huawei adds one
+ * member per call, so each result is reported; earlier additions stay when a
+ * later one fails. Accounts are not written to the audit log.
+ */
+export async function handleAddAgcTesters(c: AdminContext) {
+  const groupId = c.req.param("groupId") ?? "";
+  if (!AGC_GROUP_ID_RE.test(groupId)) return c.json({ error: "invalid group id" }, 400);
+  const body = await c.req.json().catch(() => ({})) as { testers?: unknown };
+  const testers = parseAgcTesterInputs(body.testers);
+  if ("error" in testers) return c.json(testers, 400);
+  let resolved: { auth: AgcAuth; externalAppId: string };
+  try { resolved = await resolveAgcExternalApp(c); } catch (error) { return agcError(c, error, "AppGallery is unavailable"); }
+  const results: Array<{ account: string; ok: boolean; error?: string }> = [];
+  for (const t of testers) {
+    try {
+      await addAgcTester(resolved.auth, resolved.externalAppId, { groupId, hwAccount: t.account, nickName: t.nickname, uid: t.uid });
+      results.push({ account: t.account, ok: true });
+    } catch (error) {
+      results.push({ account: t.account, ok: false, error: error instanceof AgcApiError ? error.message : "AppGallery tester addition failed" });
+    }
+  }
+  const added = results.filter((r) => r.ok).length;
+  if (added > 0) await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_tester.add", payload: { agc_app_id: resolved.externalAppId, group_id: groupId, added, failed: results.length - added } });
+  return c.json({ agc_app_id: resolved.externalAppId, group_id: groupId, added, failed: results.length - added, results }, added === 0 ? 502 : 200);
+}
+
+/** POST { tester_ids: string[] } — ids from the tester list, not accounts. */
+export async function handleRemoveAgcTesters(c: AdminContext) {
+  const groupId = c.req.param("groupId") ?? "";
+  if (!AGC_GROUP_ID_RE.test(groupId)) return c.json({ error: "invalid group id" }, 400);
+  const body = await c.req.json().catch(() => ({})) as { tester_ids?: unknown };
+  const ids = Array.isArray(body.tester_ids) ? [...new Set(body.tester_ids.map((v) => typeof v === "string" || typeof v === "number" ? String(v).trim() : ""))] : [];
+  if (ids.length === 0 || ids.length > AGC_TESTER_DELETE_MAX || ids.some((id) => !id || id.length > 100)) return c.json({ error: `tester_ids must be 1-${AGC_TESTER_DELETE_MAX} tester ids` }, 400);
+  try {
+    const { auth, externalAppId } = await resolveAgcExternalApp(c);
+    await removeAgcTesters(auth, externalAppId, groupId, ids);
+    await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_tester.remove", payload: { agc_app_id: externalAppId, group_id: groupId, tester_ids: ids } });
+    return c.json({ agc_app_id: externalAppId, group_id: groupId, removed: ids.length });
+  } catch (error) {
+    return agcError(c, error, "AppGallery tester removal failed");
+  }
 }
 
 export async function handleSubmitAgcInvitationTest(c: AdminContext) {

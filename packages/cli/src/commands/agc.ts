@@ -17,11 +17,18 @@ export type AgcSubmission = {
   updated_at: number;
 };
 type AgcGroup = { groupId: string; groupName?: string | null; addedTestersNum?: number | null };
+export type AgcTesterRow = { id: string; hwAccount?: string | null; nickName?: string | null; versionName?: string | null; versionCode?: number | string | null };
+type AgcTesterAddResult = { added: number; failed: number; results: Array<{ account: string; ok: boolean; error?: string }> };
+
+export function formatAgcTester(t: AgcTesterRow): string {
+  const installed = t.versionName ? `${t.versionName}${t.versionCode != null ? ` (${t.versionCode})` : ""}` : "not installed";
+  return [t.id, t.hwAccount ?? "-", t.nickName || "-", installed].join("\t");
+}
 
 /**
  * `hands agc …` — AppGallery Connect invitation testing for OHOS builds
- * (Huawei App Testing, releaseType 6). Store listing / phased release is not
- * automated. Every `status` read makes the server re-read Huawei while the
+ * (Huawei App Testing, releaseType 6), including test groups and testers.
+ * Store listing / phased release is not automated. Every `status` read makes the server re-read Huawei while the
  * review outcome is open.
  */
 export function registerAgcCommands(program: Command): void {
@@ -53,14 +60,100 @@ export function registerAgcCommands(program: Command): void {
 
   agc
     .command("groups <appIdOrSlug>")
-    .description("List AGC test user groups (group id, name, tester count).")
+    .description("List AGC test user groups (group id, name, tester count). External groups by default.")
+    .option("--internal", "List internal (AppTest-only) groups instead.", false)
     .option("--json", "Output JSON.", false)
-    .action(async (appIdOrSlug: string, opts: { json?: boolean }) => {
+    .action(async (appIdOrSlug: string, opts: { internal?: boolean; json?: boolean }) => {
       const appId = await resolveAppId(appIdOrSlug);
-      const res = await apiRequest<{ groups: AgcGroup[] }>(`/api/apps/${appId}/agc-test-groups`);
+      const res = await apiRequest<{ groups: AgcGroup[] }>(`/api/apps/${appId}/agc-test-groups${opts.internal ? "?type=internal" : ""}`);
       if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
-      if (res.groups.length === 0) return void console.log("No AGC test groups. Create one in AppGallery Connect → App Testing.");
+      if (res.groups.length === 0) return void console.log(`No ${opts.internal ? "internal" : "external"} AGC test groups. Create one with \`hands agc group-create ${appIdOrSlug} --name <name>\`.`);
       for (const g of res.groups) console.log([g.groupId, g.groupName ?? "-", `${g.addedTestersNum ?? "?"} testers`].join("\t"));
+    });
+
+  agc
+    .command("group-create <appIdOrSlug>")
+    .description("Create an AGC invitation-test group (external by default; internal groups need AppTest invitations enabled by Huawei).")
+    .requiredOption("--name <name>", "Group name (1-50 characters, unique in the app).")
+    .option("--internal", "Create an internal group instead of an external one.", false)
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, opts: { name: string; internal?: boolean; json?: boolean }) => {
+      const appId = await resolveAppId(appIdOrSlug);
+      const res = await apiRequest<{ group: { groupId: string; groupName: string; groupType: string } }>(`/api/apps/${appId}/agc-test-groups`, {
+        method: "POST",
+        body: { name: opts.name, type: opts.internal ? "internal" : "external" },
+        retryOnUnauthorized: false,
+      });
+      if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
+      console.log(`✔ Created ${res.group.groupType} AGC test group ${res.group.groupId} (${res.group.groupName}).`);
+      console.log(`  Add testers: hands agc tester-add ${appIdOrSlug} ${res.group.groupId} <account...>`);
+    });
+
+  agc
+    .command("group-delete <appIdOrSlug> <groupId>")
+    .description("Delete an AGC test group.")
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, groupId: string, opts: { json?: boolean }) => {
+      const appId = await resolveAppId(appIdOrSlug);
+      const res = await apiRequest(`/api/apps/${appId}/agc-test-groups/${encodeURIComponent(groupId)}`, { method: "DELETE", retryOnUnauthorized: false });
+      if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
+      console.log(`✔ Deleted AGC test group ${groupId}.`);
+    });
+
+  agc
+    .command("testers <appIdOrSlug> <groupId>")
+    .description("List members of an AGC test group (tester id, account, nickname, installed version).")
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, groupId: string, opts: { json?: boolean }) => {
+      const appId = await resolveAppId(appIdOrSlug);
+      const res = await apiRequest<{ testers: AgcTesterRow[]; truncated?: boolean }>(`/api/apps/${appId}/agc-test-groups/${encodeURIComponent(groupId)}/testers`);
+      if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
+      if (res.testers.length === 0) return void console.log("No testers in this group.");
+      for (const t of res.testers) console.log(formatAgcTester(t));
+      if (res.truncated) console.log("(list truncated; more testers exist)");
+    });
+
+  agc
+    .command("tester-add <appIdOrSlug> <groupId> <accounts...>")
+    .description("Add testers to an AGC test group by Huawei account, email or phone (external groups: 86-<phone>; internal groups: 0086<phone> and --uid).")
+    .option("--nickname <name>", "Nickname for the tester (only with a single account).")
+    .option("--uid <uid>", "Huawei account id; required by AGC for internal groups (only with a single account).")
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, groupId: string, accounts: string[], opts: { nickname?: string; uid?: string; json?: boolean }) => {
+      if ((opts.nickname || opts.uid) && accounts.length !== 1) throw new Error("--nickname and --uid apply to a single account; add accounts one at a time to set them.");
+      const testers = accounts.map((account) => ({ account, ...(opts.nickname ? { nickname: opts.nickname } : {}), ...(opts.uid ? { uid: opts.uid } : {}) }));
+      const appId = await resolveAppId(appIdOrSlug);
+      let res: AgcTesterAddResult;
+      try {
+        res = await apiRequest<AgcTesterAddResult>(`/api/apps/${appId}/agc-test-groups/${encodeURIComponent(groupId)}/testers`, {
+          method: "POST",
+          body: { testers },
+          retryOnUnauthorized: false,
+        });
+      } catch (error) {
+        // All additions failed: the server answers 502 with per-account results.
+        const body = error instanceof QuiverApiError ? (error.body as AgcTesterAddResult | undefined) : undefined;
+        if (!body?.results) throw error;
+        res = body;
+      }
+      if (wantsJson(opts)) console.log(JSON.stringify(res, null, 2));
+      else for (const r of res.results) console.log(r.ok ? `✔ ${r.account}` : `✖ ${r.account}: ${r.error ?? "failed"}`);
+      if (res.failed > 0) process.exitCode = 1;
+    });
+
+  agc
+    .command("tester-remove <appIdOrSlug> <groupId> <testerIds...>")
+    .description("Remove testers from an AGC test group by tester id (see `hands agc testers`).")
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, groupId: string, testerIds: string[], opts: { json?: boolean }) => {
+      const appId = await resolveAppId(appIdOrSlug);
+      const res = await apiRequest<{ removed: number }>(`/api/apps/${appId}/agc-test-groups/${encodeURIComponent(groupId)}/testers/remove`, {
+        method: "POST",
+        body: { tester_ids: testerIds },
+        retryOnUnauthorized: false,
+      });
+      if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
+      console.log(`✔ Removed ${res.removed} tester(s) from ${groupId}.`);
     });
 
   agc

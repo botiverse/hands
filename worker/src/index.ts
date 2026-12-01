@@ -71,7 +71,7 @@ import {
   handleSetAgcCredentials,
   handleVerifyAgcCredentials,
 } from "./routes/agc_credentials";
-import { handleAppGalleryReview, handleGetAgcBuildSubmission, handleGetAgcSubmission, handleListAgcTestGroups, handleStartAgcInvitationTest, handleSubmitAgcInvitationTest, handleGetAgcPublicTest, handleUpdateAgcPublicTest, handleBindAgcPublicTestBuild } from "./routes/agc_testing";
+import { handleAppGalleryReview, handleGetAgcBuildSubmission, handleGetAgcSubmission, handleListAgcTestGroups, handleCreateAgcTestGroup, handleDeleteAgcTestGroup, handleListAgcTesters, handleAddAgcTesters, handleRemoveAgcTesters, handleStartAgcInvitationTest, handleSubmitAgcInvitationTest, handleGetAgcPublicTest, handleUpdateAgcPublicTest, handleBindAgcPublicTestBuild } from "./routes/agc_testing";
 import {
   handleListApps,
   handleCreateApp,
@@ -1630,6 +1630,11 @@ bindAdmin("put", "/api/apps/:appId/agc-credentials", requireAppRole("admin"), ha
 bindAdmin("delete", "/api/apps/:appId/agc-credentials", requireAppRole("admin"), handleDeleteAgcCredentials);
 bindAdmin("post", "/api/apps/:appId/agc-credentials/verify", requireAppRole("admin"), handleVerifyAgcCredentials);
 bindAdmin("get", "/api/apps/:appId/agc-test-groups", requireAppRole("admin"), handleListAgcTestGroups);
+bindAdmin("post", "/api/apps/:appId/agc-test-groups", requireAppRole("admin"), handleCreateAgcTestGroup);
+bindAdmin("delete", "/api/apps/:appId/agc-test-groups/:groupId", requireAppRole("admin"), handleDeleteAgcTestGroup);
+bindAdmin("get", "/api/apps/:appId/agc-test-groups/:groupId/testers", requireAppRole("admin"), handleListAgcTesters);
+bindAdmin("post", "/api/apps/:appId/agc-test-groups/:groupId/testers", requireAppRole("admin"), handleAddAgcTesters);
+bindAdmin("post", "/api/apps/:appId/agc-test-groups/:groupId/testers/remove", requireAppRole("admin"), handleRemoveAgcTesters);
 bindAdmin("post", "/api/apps/:appId/builds/:buildId/agc-market-package", requireAppRole("admin"), handleUploadAgcMarketPackage);
 bindAdmin("get", "/api/apps/:appId/builds/:buildId/agc-market-package", requireAppRole("admin"), handleGetAgcMarketPackage);
 bindAdmin("get", "/api/apps/:appId/builds/:buildId/agc-invitation-test", requireAppRole("admin"), handleGetAgcBuildSubmission);

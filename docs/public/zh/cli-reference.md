@@ -740,6 +740,19 @@ hands agc submit raft-ohos <submissionId> --group <groupId>
 hands agc status raft-ohos <submissionId> --events   # 或使用：<buildId> --build
 ```
 
+测试群组和测试人员（命令行 0.5.90 及以上版本，需要应用管理员角色）。群组默认是外部群组；内部群组需要华为为该应用开通 AppTest 邀请测试。测试人员可用华为账号、邮箱或手机号添加（外部群组用 `86-<手机号>`；内部群组用 `0086<手机号>` 并传 `--uid`），删除时使用 `testers` 输出的测试人员 ID：
+
+```bash
+hands agc group-create raft-ohos --name "Deck testers"   # 输出群组 ID
+hands agc tester-add raft-ohos <groupId> alice@example.com 86-13800000000
+hands agc testers raft-ohos <groupId>
+hands agc tester-remove raft-ohos <groupId> <testerId>
+hands agc groups raft-ohos --internal
+hands agc group-delete raft-ohos <groupId>
+```
+
+华为每次请求只添加一名测试人员；`tester-add` 会逐个报告结果，任一失败时以非零状态退出（已添加的不会回滚）。
+
 `upload` 会复用该构建尚未结束的尝试。状态为 `failed`、`rejected` 或 `stopped` 后再次调用会开始新的尝试（新的 AGC 测试版本）；先前提交保留其历史。失败响应可能留下不确定的提供方操作；再次上传前请先检查提交记录和 Huawei。`hands agc market-status` 也可能记录市场包的最终状态并将通知加入队列，因此收到 401 后不会自动重发。
 
 通过 `hands api` 使用管理 API 执行相同流程：
