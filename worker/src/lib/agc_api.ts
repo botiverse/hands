@@ -85,11 +85,18 @@ export async function agcJson(auth: AgcAuth, path: string, init: RequestInit = {
   }
   return body;
 }
-/** `exact` refuses Huawei's first result when no entry names the package exactly (use it before changing AGC state). */
-export async function resolveAgcAppId(auth: AgcAuth, packageName: string, fetchImpl: typeof fetch = fetch, opts: { exact?: boolean } = {}) {
+/**
+ * Huawei answers `appids: [{ key: <app name>, value: <app id> }]` for the
+ * queried package. `key` is the display name, not the package, so it rarely
+ * matches. `unique` (use it before changing AGC state) refuses an ambiguous
+ * answer: several entries and none keyed by the package name.
+ */
+export async function resolveAgcAppId(auth: AgcAuth, packageName: string, fetchImpl: typeof fetch = fetch, opts: { unique?: boolean } = {}) {
   const body = await agcJson(auth, `/api/publish/v2/appid-list?packageName=${encodeURIComponent(packageName)}&packageTypes=7`, {}, fetchImpl);
-  const exactMatch = body?.appids?.find((item: any) => item?.key === packageName);
-  const match = opts.exact ? exactMatch : exactMatch ?? body?.appids?.[0];
+  const entries: any[] = Array.isArray(body?.appids) ? body.appids.filter((item: any) => item?.value) : [];
+  const keyed = entries.find((item) => item?.key === packageName);
+  if (opts.unique && !keyed && entries.length > 1) throw new AgcApiError(409, `AGC returned ${entries.length} apps for package ${packageName}`);
+  const match = keyed ?? entries[0];
   if (!match?.value) throw new AgcApiError(404, `No AGC app found for package ${packageName}`);
   return String(match.value);
 }

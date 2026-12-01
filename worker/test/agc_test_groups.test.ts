@@ -123,8 +123,11 @@ describe("AGC group/tester routes", () => {
     }));
     return { routes: await import("../src/routes/agc_testing"), calls };
   }
-  function ctx(params: Record<string, string>, body: unknown = {}, bundleId: string | null = "build.raft.deck") {
-    const db = { prepare: () => ({ bind: () => ({ first: async () => ({ bundle_id: bundleId }), run: async () => ({ meta: { changes: 1 } }) }) }) };
+  function ctx(params: Record<string, string>, body: unknown = {}, bundleId: string | null = "build.raft.deck", knownAgcApp: string | null = null) {
+    const db = { prepare: (sql: string) => ({ bind: () => ({
+      first: async () => (sql.includes("FROM channels") ? { bundle_id: bundleId } : knownAgcApp ? { external_app_id: knownAgcApp } : null),
+      run: async () => ({ meta: { changes: 1 } }),
+    }) }) };
     return {
       env: { DB: db, AGC_CRED_ENC_KEY: "k" },
       req: { param: (n: string) => params[n] ?? "", query: (n: string) => params[n], json: async () => body },
@@ -132,7 +135,8 @@ describe("AGC group/tester routes", () => {
       get: () => undefined,
     } as never;
   }
-  const appids = (key: string) => ({ ret: { code: 0 }, appids: [{ key, value: "agc-1" }] });
+  // Huawei keys each entry by the app's display name, not its package name.
+  const appids = (key = "Raft Deck") => ({ ret: { code: 0 }, appids: [{ key, value: "agc-1" }] });
 
   it("reports missing AGC credentials instead of a generic failure", async () => {
     const { routes } = await load([], { credential: false });
@@ -141,11 +145,19 @@ describe("AGC group/tester routes", () => {
     expect(await res.json()).toEqual({ error: "no AGC credentials configured for this app" });
   });
 
-  it("refuses to list when the main channel has no package name", async () => {
+  it("refuses when the main channel has no package name and nothing was uploaded", async () => {
     const { routes, calls } = await load([]);
     const res = await routes.handleListAgcTestGroups(ctx({ appId: "a" }, {}, null));
     expect(res.status).toBe(400);
     expect(calls).toEqual([]);
+  });
+
+  it("uses the AGC app of an earlier upload when the main channel has no package name", async () => {
+    const { routes, calls } = await load([{ ret: { rtnCode: 0 }, testerInfo: [], pageInfo: { totalPage: 0 } }]);
+    const res = await routes.handleListAgcTesters(ctx({ appId: "a", groupId: "g1" }, {}, null, "agc-77"));
+    expect(res.status).toBe(200);
+    expect(calls.map((c) => c.url.split("?")[0])).toEqual(["https://connect-api.cloud.huawei.com/api/publish/v2/test/group"]);
+    expect(calls[0]?.init.headers).toMatchObject({ appId: "agc-77" });
   });
 
   it("validates group creation input before calling Huawei", async () => {
@@ -155,15 +167,15 @@ describe("AGC group/tester routes", () => {
     expect(calls).toEqual([]);
   });
 
-  it("does not change groups of a different AGC app when the package does not match exactly", async () => {
-    const { routes, calls } = await load([appids("build.raft.other")]);
+  it("does not change groups when Huawei returns several apps for the package", async () => {
+    const { routes, calls } = await load([{ ret: { code: 0 }, appids: [{ key: "Raft Deck", value: "agc-1" }, { key: "Raft Deck Beta", value: "agc-2" }] }]);
     const res = await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: "Deck" }));
-    expect(res.status).toBe(404);
+    expect(res.status).toBe(409);
     expect(calls.some((c) => c.url.includes("/test-group"))).toBe(false);
   });
 
   it("creates an internal group and audits it", async () => {
-    const { routes, calls } = await load([appids("build.raft.deck"), { rtnCode: 0, groupId: "g9" }]);
+    const { routes, calls } = await load([appids(), { rtnCode: 0, groupId: "g9" }]);
     const res = await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: "Deck", type: "internal" }));
     expect(res.status).toBe(201);
     expect(JSON.parse(String(calls[1]?.init.body))).toEqual({ groupName: "Deck", groupType: 1 });
@@ -171,7 +183,7 @@ describe("AGC group/tester routes", () => {
   });
 
   it("reports each tester, keeps partial success at 200 and never audits accounts", async () => {
-    const { routes } = await load([appids("build.raft.deck"), { ret: { rtnCode: 0 } }, { ret: { rtnCode: 1, rtnDesc: "account not found" } }]);
+    const { routes } = await load([appids(), { ret: { rtnCode: 0 } }, { ret: { rtnCode: 1, rtnDesc: "account not found" } }]);
     const res = await routes.handleAddAgcTesters(ctx({ appId: "a", groupId: "g1" }, { testers: ["a@example.com", "b@example.com"] }));
     expect(res.status).toBe(200);
     const body = await res.json() as { added: number; failed: number; results: Array<{ ok: boolean }> };
@@ -182,7 +194,7 @@ describe("AGC group/tester routes", () => {
   });
 
   it("answers 502 with per-account results when every addition fails", async () => {
-    const { routes } = await load([appids("build.raft.deck"), { ret: { rtnCode: 1, rtnDesc: "account not found" } }]);
+    const { routes } = await load([appids(), { ret: { rtnCode: 1, rtnDesc: "account not found" } }]);
     const res = await routes.handleAddAgcTesters(ctx({ appId: "a", groupId: "g1" }, { testers: ["a@example.com"] }));
     expect(res.status).toBe(502);
     expect(await res.json()).toMatchObject({ added: 0, failed: 1, results: [{ account: "a@example.com", ok: false }] });
@@ -190,7 +202,7 @@ describe("AGC group/tester routes", () => {
   });
 
   it("de-duplicates tester ids and enforces the 100-id limit", async () => {
-    const { routes, calls } = await load([appids("build.raft.deck"), { ret: { rtnCode: 0 } }]);
+    const { routes, calls } = await load([appids(), { ret: { rtnCode: 0 } }]);
     expect((await routes.handleRemoveAgcTesters(ctx({ appId: "a", groupId: "g1" }, { tester_ids: Array.from({ length: 101 }, (_, i) => `t${i}`) }))).status).toBe(400);
     const res = await routes.handleRemoveAgcTesters(ctx({ appId: "a", groupId: "g1" }, { tester_ids: ["41", 41, "42"] }));
     expect(await res.json()).toMatchObject({ removed: 2 });
