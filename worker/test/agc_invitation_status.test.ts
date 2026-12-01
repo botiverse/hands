@@ -442,5 +442,51 @@ describe("handleStartAgcInvitationTest retry", () => {
     expect(((await res.json()) as { submission: { id: string; state: string } }).submission).toMatchObject({ id: "sub-1", state: "ready" });
     expect(f.updates).toEqual([]);
   });
+
+  it("a replaced attempt stays stopped when a status poll finishes after the replacement", async () => {
+    const { routes } = await loadRoutes([{ ret: { code: 0 }, pkgStateList: [{ pkgId: "pkg-1", successStatus: 0 }] }, { ret: { code: 0 } }]);
+    const f = fakeDb({ ...base, state: "processing", provider_state_json: "{}" });
+    const huawei = globalThis.fetch;
+    // `upload --fresh` stops the row while the poll is binding the package on Huawei.
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/test/app/version") && init?.method === "PUT") f.submission.state = "stopped";
+      return huawei(input, init);
+    });
+    const res = await routes.handleGetAgcSubmission(ctx(f.db, { appId: "app-1", submissionId: "sub-1" }));
+    expect(((await res.json()) as { submission: { state: string } }).submission.state).toBe("stopped");
+    expect(f.events).toEqual([]);
+  });
+
+  it("submit reports a conflict instead of reviving an attempt replaced during the Huawei call", async () => {
+    const { routes, calls } = await loadRoutes([{ ret: { code: 0 } }, { ret: { code: 0 } }]);
+    const f = fakeDb({ ...base, state: "ready", provider_state_json: "{}" });
+    const huawei = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/version/submit")) f.submission.state = "stopped";
+      return huawei(input, init);
+    });
+    const res = await routes.handleSubmitAgcInvitationTest(ctx(f.db, { appId: "app-1", submissionId: "sub-1" }, { group_id: "g1" }));
+    expect(calls.some((u) => u.includes("/version/submit"))).toBe(true);
+    expect(res.status).toBe(409);
+    expect(f.submission.state).toBe("stopped");
+    expect(f.events).toEqual([]);
+  });
+
+  it("a concurrent retry that already superseded the key gets 409, not a duplicate insert", async () => {
+    vi.resetModules();
+    vi.doMock("../src/lib/permissions", () => ({ insertAuditLog: async () => {} }));
+    const routes = await import("../src/routes/agc_testing");
+    const writes: string[] = [];
+    const db = {
+      prepare: (sql: string) => ({
+        bind() { return this; },
+        async first() { return sql.includes("build_assets") ? { r2_key: "k", file_hash: "h", size_bytes: 1, filetype: "app" } : { ...base, state: "failed", provider_state_json: "{}" }; },
+        async run() { writes.push(sql); return { meta: { changes: 0 } }; },
+      }),
+    };
+    const res = await routes.handleStartAgcInvitationTest(ctx(db, { appId: "app-1", buildId: "b-1" }, { package_name: "build.raft.mobile" }));
+    expect(res.status).toBe(409);
+    expect(writes.some((w) => w.startsWith("INSERT"))).toBe(false);
+  });
 });
 
