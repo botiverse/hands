@@ -12,7 +12,7 @@ import { handleGetPlayStatsBucket, handlePutPlayStatsBucket, handleIngestPlaySta
 import { handleAppleWebhook, handleCreateAppleWebhook, handleGetAppleWebhook, handleDeleteAppleWebhook, handleRegisterAppleWebhook } from "./routes/apple_webhooks";
 import { handleStartGooglePlayOAuth, handleGooglePlayOAuthCallback } from "./routes/google_play_oauth";
 import { handleUploadAgcMarketPackage, handleGetAgcMarketPackage } from "./routes/agc_market_packages";
-import { handleCopyAgcListingToTest, handleUpdateAgcListingLanguage, handleUploadAgcListingImages } from "./routes/agc_listing";
+import { handleCopyAgcListingToTest, handleUpdateAgcListingInfo, handleUpdateAgcListingLanguage, handleUploadAgcListingImages } from "./routes/agc_listing";
 /**
  * quiver Worker entry
  *
@@ -1634,6 +1634,7 @@ bindAdmin("get", "/api/apps/:appId/agc-test-groups", requireAppRole("admin"), ha
 bindAdmin("get", "/api/apps/:appId/agc-app-info", requireAppRole("admin"), handleGetAgcAppInfo);
 bindAdmin("put", "/api/apps/:appId/agc-listing/languages/:lang", requireAppRole("admin"), handleUpdateAgcListingLanguage);
 bindAdmin("post", "/api/apps/:appId/agc-listing/images", requireAppRole("admin"), handleUploadAgcListingImages);
+bindAdmin("put", "/api/apps/:appId/agc-listing/info", requireAppRole("admin"), handleUpdateAgcListingInfo);
 bindAdmin("post", "/api/apps/:appId/agc-test-groups", requireAppRole("admin"), handleCreateAgcTestGroup);
 bindAdmin("delete", "/api/apps/:appId/agc-test-groups/:groupId", requireAppRole("admin"), handleDeleteAgcTestGroup);
 bindAdmin("get", "/api/apps/:appId/agc-test-groups/:groupId/testers", requireAppRole("admin"), handleListAgcTesters);

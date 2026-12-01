@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAgcDeviceMaterials, formatAgcTester, formatSubmission, type AgcSubmission } from "./agc.js";
+import { formatAgcDeviceMaterials, parseAgcInfoAssignment, pickAgcInfoFields, formatAgcTester, formatSubmission, type AgcSubmission } from "./agc.js";
 
 const base: AgcSubmission = {
   id: "sub-1", build_id: "b-1", state: "rejected", external_app_id: "a", external_version_id: "v",
@@ -36,5 +36,20 @@ describe("formatAgcDeviceMaterials", () => {
   it("says when nothing is there or the readback failed", () => {
     expect(formatAgcDeviceMaterials({ lang: "zh-CN", deviceMaterials: [] })[0]).toMatch(/no icon or screenshots/);
     expect(formatAgcDeviceMaterials(null)[0]).toMatch(/could not read/);
+  });
+});
+
+describe("listing info helpers", () => {
+  it("copies identity and contact fields, not categories, empties or redacted values", () => {
+    expect(pickAgcInfoFields({
+      developerNameCn: "公司", developerWebsite: "https://raft.build/", customInfo: { email: "a@b.c" }, encrypted: 0,
+      kindMainTag: 15000007, contentRate: "{}", aiTypes: [], privacyPolicy: "", testUserPassword: "[redacted]", appReviewName: "[redacted]",
+    })).toEqual({ developerNameCn: "公司", developerWebsite: "https://raft.build/", customInfo: { email: "a@b.c" }, encrypted: 0 });
+  });
+  it("parses JSON values and keeps other text", () => {
+    expect(parseAgcInfoAssignment("kindMainTag=15000007")).toEqual(["kindMainTag", 15000007]);
+    expect(parseAgcInfoAssignment("kindSubTags=[15000005]")).toEqual(["kindSubTags", [15000005]]);
+    expect(parseAgcInfoAssignment("developerWebsite=https://x.y/?a=b")).toEqual(["developerWebsite", "https://x.y/?a=b"]);
+    expect(() => parseAgcInfoAssignment("nope")).toThrow(/field=value/);
   });
 });

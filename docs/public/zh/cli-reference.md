@@ -770,6 +770,14 @@ hands agc listing screenshots raft-ohos t1.png t2.png --lang zh-CN --device-type
 
 应用介绍、一句话简介和新版本特性的内容必须互不相同（Hands 检查同一次提交的字段，AppGallery 还会与已保存的内容比对）。图片为 PNG 或 JPEG，每张不超过 5 MB，每条命令合计不超过 24 MB；HarmonyOS 应用图标为 1024×1024。每条命令执行后会显示 AppGallery 中该语言的当前内容；完整信息用 `hands agc app-info` 查看。
 
+应用级信息（开发者与联系人、备案、发布国家/地区、加密与 AI 声明、分类）用 `listing info` 写入草稿（命令行 0.5.96 及以上版本）。`--from` 从你有管理员权限的另一个应用复制开发者、联系人、备案和发布相关字段；`--set` 设置任一支持的字段，值能解析为 JSON 时按 JSON 处理。Hands 不处理审核测试账号。
+
+```bash
+hands agc listing info raft-deck-ohos --from raft-ohos --dry-run   # 只列出字段
+hands agc listing info raft-deck-ohos --from raft-ohos \
+  --set harmonyChildType=10000000 --set kindMainTag=15000007 --set 'kindSubTags=[15000005]'
+```
+
 邀请测试版本有自己的一份元数据，新应用的测试版本一开始是空的。提交测试版本审核前，先把上架草稿复制过去（命令行 0.5.95 及以上版本）；修改上架信息后再复制一次：
 
 ```bash

@@ -640,3 +640,27 @@ export async function updateAgcTestVersionListing(auth: AgcAuth, appId: string, 
   if (listing.deviceTypes.length) body.deviceTypes = listing.deviceTypes;
   await agcJson(auth, `/api/publish/v2/test/app/version?appId=${encodeURIComponent(appId)}`, { method: "PUT", body: JSON.stringify(body) }, fetchImpl);
 }
+
+/**
+ * App-level fields of the v3 app-info update that Hands lets a caller set.
+ * The review test account (testUserName/testUserPassword) is deliberately
+ * not here: it is a credential.
+ */
+export const AGC_APP_INFO_FIELDS = [
+  "defaultLang", "deviceTypes", "harmonyChildType", "kindMainTag", "kindSubTags", "appNetType", "contentRate",
+  "publishCountry", "encrypted",
+  "developerNameCn", "developerNameEn", "developerWebsite", "customInfo",
+  "privacyPolicy", "privacyRightsUrl", "userAgreementUrl",
+  "registeredDclType", "registeredIdType", "registeredIdNumber", "registeredEntity", "registeredEntityName",
+  "isAiGenerate", "aiTypes", "appRemark", "appReviewName", "appReviewPhoneInfo", "appReviewEmailInfo",
+] as const;
+export type AgcAppInfoField = typeof AGC_APP_INFO_FIELDS[number];
+
+/**
+ * PUT v3 app-info for the store-listing draft. Huawei requires publishCountry
+ * and encrypted on every update, so the caller passes the merged values.
+ * https://developer.huawei.com/consumer/cn/doc/app/agc-help-publish-api-appinfo-update-0000002236201246
+ */
+export async function updateAgcAppInfo(auth: AgcAuth, appId: string, fields: Partial<Record<AgcAppInfoField, unknown>>, fetchImpl: typeof fetch = fetch): Promise<void> {
+  await agcJson(auth, `/api/publish/v3/app-info?appId=${encodeURIComponent(appId)}`, { method: "PUT", body: JSON.stringify(fields) }, fetchImpl);
+}

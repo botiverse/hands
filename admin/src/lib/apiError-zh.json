@@ -608,5 +608,11 @@
   "Huawei accepted the submit, but this attempt was replaced or changed meanwhile; Hands is not tracking its review. Check it in AppGallery Connect.": "华为已接受提审，但该尝试在此期间被替换或已变化；Hands 不会跟踪其审核。请在 AppGallery Connect 中查看。",
   "the listing can only be copied before the test version is submitted for review": "只能在测试版本提交审核前复制上架信息",
   "the store-listing draft has no icon and screenshots yet; fill it in with hands agc listing first": "上架草稿还没有图标和截图；请先用 hands agc listing 填写",
-  "Copying the listing to the AppGallery test version failed": "复制上架信息到 AppGallery 测试版本失败"
+  "Copying the listing to the AppGallery test version failed": "复制上架信息到 AppGallery 测试版本失败",
+  "set at least one app info field": "请至少设置一个应用信息字段",
+  "encrypted must be 0 or 1": "encrypted 必须是 0 或 1",
+  "publishCountry must be comma-separated country codes (not only OTHER)": "publishCountry 必须是逗号分隔的国家/地区代码（不能只有 OTHER）",
+  "publishCountry is required: AppGallery has none for this app yet": "需要提供 publishCountry：AppGallery 中该应用尚未设置",
+  "encrypted is required: AppGallery has none for this app yet": "需要提供 encrypted：AppGallery 中该应用尚未设置",
+  "AppGallery app information update failed": "AppGallery 应用信息更新失败"
 }
