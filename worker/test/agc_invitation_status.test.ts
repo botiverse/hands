@@ -405,4 +405,42 @@ describe("handleStartAgcInvitationTest retry", () => {
     expect(writes[0]).toMatch(/^UPDATE market_submissions SET idempotency_key=/);
     expect(writes[1]).toMatch(/^INSERT INTO market_submissions/);
   });
+
+  it.each(["processing", "ready"])("fresh: stops a %s attempt that was never submitted, then starts a new one", async (state) => {
+    vi.resetModules();
+    const audits: Array<{ action: string; payload: unknown }> = [];
+    vi.doMock("../src/lib/permissions", async (orig) => ({ ...(await orig<typeof import("../src/lib/permissions")>()), insertAuditLog: async (_db: unknown, _c: unknown, entry: { action: string; payload: unknown }) => { audits.push(entry); } }));
+    const routes = await import("../src/routes/agc_testing");
+    const f = fakeDb({ ...base, state, provider_state_json: "{}" });
+    await routes.handleStartAgcInvitationTest(ctx(f.db, { appId: "app-1", buildId: "b-1" }, { package_name: "build.raft.mobile", fresh: true }));
+    const stop = f.updates.find((u) => u.sql.startsWith("UPDATE market_submissions SET state=?1") && u.args[0] === "stopped");
+    expect(stop).toBeDefined();
+    expect(JSON.parse(String(stop!.args[1]))).toMatchObject({ stopped_reason: "replaced_by_fresh_attempt" });
+    const order = f.updates.map((u) => u.sql.slice(0, 50));
+    const stopAt = f.updates.indexOf(stop!);
+    expect(order.findIndex((sql) => sql.startsWith("UPDATE market_submissions SET idempotency_key="))).toBeGreaterThan(stopAt);
+    expect(order.findIndex((sql) => sql.startsWith("INSERT INTO market_submissions ("))).toBeGreaterThan(stopAt);
+    expect(audits[0]).toMatchObject({ action: "agc_test.replace", payload: { build_id: "b-1", submission_id: "sub-1", previous_state: state } });
+  });
+
+  it.each(["uploading", "testing_review", "testing_active"])("fresh: refuses to replace a %s attempt and writes nothing", async (state) => {
+    vi.resetModules();
+    vi.doMock("../src/lib/permissions", () => ({ insertAuditLog: async () => { throw new Error("unexpected audit"); } }));
+    const routes = await import("../src/routes/agc_testing");
+    const f = fakeDb({ ...base, state, provider_state_json: "{}" });
+    const res = await routes.handleStartAgcInvitationTest(ctx(f.db, { appId: "app-1", buildId: "b-1" }, { package_name: "build.raft.mobile", fresh: true }));
+    expect(res.status).toBe(409);
+    expect(f.updates).toEqual([]);
+  });
+
+  it("without fresh, a ready attempt is returned as is", async () => {
+    vi.resetModules();
+    vi.doMock("../src/lib/permissions", () => ({ insertAuditLog: async () => {} }));
+    const routes = await import("../src/routes/agc_testing");
+    const f = fakeDb({ ...base, state: "ready", provider_state_json: "{}" });
+    const res = await routes.handleStartAgcInvitationTest(ctx(f.db, { appId: "app-1", buildId: "b-1" }, { package_name: "build.raft.mobile" }));
+    expect(((await res.json()) as { submission: { id: string; state: string } }).submission).toMatchObject({ id: "sub-1", state: "ready" });
+    expect(f.updates).toEqual([]);
+  });
 });
+

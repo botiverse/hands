@@ -24,7 +24,7 @@ describe("AGC listing library", () => {
     const f = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ ret: { code: 0 } })));
     await updateAgcLanguageInfo(auth, "app 1", { lang: "zh-CN", appName: "Raft Deck", appDesc: undefined, briefInfo: "brief" }, f as unknown as typeof fetch);
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://connect-api.cloud.huawei.com/api/publish/v3/app-language-info?appId=app+1");
+    expect(url).toBe("https://connect-api.cloud.huawei.com/api/publish/v3/app-language-info?appId=app%201");
     expect(init.method).toBe("PUT");
     expect(JSON.parse(String(init.body))).toEqual({ lang: "zh-CN", appName: "Raft Deck", briefInfo: "brief" });
   });
@@ -61,13 +61,9 @@ describe("AGC listing routes", () => {
     }));
     return { routes: await import("../src/routes/agc_listing"), calls };
   }
-  const submissions: Record<string, { external_app_id: string; external_version_id: string | null }> = {
-    "a/sub-1": { external_app_id: "agc-9", external_version_id: "v-6" },
-    "a/sub-uploading": { external_app_id: "agc-9", external_version_id: null },
-  };
   function ctx(params: Record<string, string>, body: unknown = {}, raw?: Request) {
-    const db = { prepare: (sql: string) => ({ bind: (...args: unknown[]) => ({
-      first: async () => (sql.includes("FROM channels") ? { bundle_id: "build.raft.deck" } : sql.includes("FROM market_submissions") ? submissions[`${String(args[1])}/${String(args[0])}`] ?? null : null),
+    const db = { prepare: (sql: string) => ({ bind: () => ({
+      first: async () => (sql.includes("FROM channels") ? { bundle_id: "build.raft.deck" } : null),
       all: async () => ({ results: [] }),
       run: async () => ({ meta: { changes: 1 } }),
     }) }) };
@@ -115,7 +111,7 @@ describe("AGC listing routes", () => {
     expect(JSON.parse(String(calls[1]?.init.body))).toEqual({ lang: "en-US", appName: "Raft Deck", appDesc: "Long text", briefInfo: "Brief", newFeatures: "New" });
     expect(calls[2]?.url).toContain("/api/publish/v3/app-info?appId=agc-1&releaseType=1");
     expect(await res.json()).toMatchObject({ agc_app_id: "agc-1", updated: ["name", "description", "brief", "new_features"], language: { lang: "en-US", briefInfo: "Brief" } });
-    expect(audits).toEqual([{ app_id: "a", action: "agc_listing.language", payload: { agc_app_id: "agc-1", release_type: 1, version_id: null, lang: "en-US", fields: ["name", "description", "brief", "new_features"] } }]);
+    expect(audits).toEqual([{ app_id: "a", action: "agc_listing.language", payload: { agc_app_id: "agc-1", lang: "en-US", fields: ["name", "description", "brief", "new_features"] } }]);
   });
 
   it("language: a Huawei rejection is a 502 with Huawei's message and no audit", async () => {
@@ -182,7 +178,7 @@ describe("AGC listing routes", () => {
       images: [{ file: "a.png", width: 1920, height: 1080, object_id: "obj-1" }, { file: "b.jpg", object_id: "obj-2" }],
       language: { lang: "zh-CN", deviceMaterials: [{ deviceType: 4 }] },
     });
-    expect(audits).toEqual([{ app_id: "a", action: "agc_listing.images", payload: { agc_app_id: "agc-1", release_type: 1, version_id: null, lang: "zh-CN", kind: "screenshots", device_type: 19, show_type: 1, count: 2 } }]);
+    expect(audits).toEqual([{ app_id: "a", action: "agc_listing.images", payload: { agc_app_id: "agc-1", lang: "zh-CN", kind: "screenshots", device_type: 19, show_type: 1, count: 2 } }]);
   });
 
   it("images: an icon goes to appIconList without showType, phone by default", async () => {
@@ -207,36 +203,5 @@ describe("AGC listing routes", () => {
     expect(res.status).toBe(502);
     expect(((await res.json()) as { error: string }).error).toMatch(/icon size invalid/);
     expect(audits).toEqual([]);
-  });
-
-  it("submission: writes the invitation-test version and reads that version back", async () => {
-    const { routes, calls } = await load([{ ret: { code: 0 } }, readback("zh-CN")]);
-    const res = await routes.handleUpdateAgcListingLanguage(ctx({ appId: "a", lang: "zh-CN", submission_id: "sub-1" }, { name: "Raft Deck" }));
-    expect(res.status).toBe(200);
-    expect(calls.map((c) => c.url)).toEqual([
-      "https://connect-api.cloud.huawei.com/api/publish/v3/app-language-info?appId=agc-9&releaseType=6&versionId=v-6",
-      "https://connect-api.cloud.huawei.com/api/publish/v3/app-info?appId=agc-9&releaseType=6&versionId=v-6",
-    ]);
-    expect(await res.json()).toMatchObject({ agc_app_id: "agc-9", release_type: 6, version_id: "v-6" });
-    expect(audits[0]?.payload).toMatchObject({ release_type: 6, version_id: "v-6" });
-  });
-
-  it("submission: images go to the test version's file info", async () => {
-    const { routes, calls } = await load([{ ret: { code: 0 }, urlInfo: { objectId: "obj-i", url: "https://obs.test/i", method: "PUT" } }, {}, { ret: { code: 0 } }, readback("en-US")]);
-    const res = await routes.handleUploadAgcListingImages(ctx({ appId: "a", submission_id: "sub-1" }, {}, await multipart({ lang: "en-US", kind: "icon" }, [{ name: "icon.png", bytes: png(1024, 1024) }])));
-    expect(res.status).toBe(200);
-    expect(calls[2]?.url).toBe("https://connect-api.cloud.huawei.com/api/publish/v3/app-file-info?appId=agc-9&releaseType=6&versionId=v-6");
-  });
-
-  it("submission: another app's or an unknown submission is a 404 before any Huawei call", async () => {
-    const { routes, calls } = await load([]);
-    const other = await routes.handleUpdateAgcListingLanguage(ctx({ appId: "b", lang: "zh-CN", submission_id: "sub-1" }, { name: "x" }));
-    expect(other.status).toBe(404);
-    expect(await other.json()).toEqual({ error: "submission not found or has no AGC test version" });
-    const noVersion = await routes.handleUpdateAgcListingLanguage(ctx({ appId: "a", lang: "zh-CN", submission_id: "sub-uploading" }, { name: "x" }));
-    expect(noVersion.status).toBe(404);
-    const images = await routes.handleUploadAgcListingImages(ctx({ appId: "b", submission_id: "sub-1" }, {}, await multipart({ lang: "en-US", kind: "icon" }, [{ name: "icon.png", bytes: png(1024, 1024) }])));
-    expect(images.status).toBe(404);
-    expect(calls).toEqual([]);
   });
 });

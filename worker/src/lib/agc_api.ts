@@ -556,27 +556,9 @@ export type AgcLanguageInfo = { lang: string; appName?: string | undefined; appD
  * PUT v3 app-language-info: name, description, one-line summary and what's new
  * for one language of the listing draft. Omitted fields are left as they are.
  */
-export async function updateAgcLanguageInfo(auth: AgcAuth, appId: string, info: AgcLanguageInfo, fetchImpl: typeof fetch = fetch, lane: AgcListingLane = AGC_LISTING_DRAFT): Promise<void> {
+export async function updateAgcLanguageInfo(auth: AgcAuth, appId: string, info: AgcLanguageInfo, fetchImpl: typeof fetch = fetch): Promise<void> {
   const body = Object.fromEntries(Object.entries(info).filter(([, v]) => v !== undefined));
-  await agcJson(auth, `/api/publish/v3/app-language-info?${laneQuery(appId, lane)}`, { method: "PUT", body: JSON.stringify(body) }, fetchImpl);
-}
-
-/**
- * Which copy of the metadata a write goes to: the store-listing draft, or an
- * invitation-test version (releaseType 6 + versionId). Huawei documents only
- * releaseType 1/7 for the write APIs, but the v3 app-info read takes 6 +
- * versionId and an invitation-test version keeps its own copy, which is not
- * synced from the draft.
- */
-export type AgcListingLane = { releaseType: 1 } | { releaseType: 6; versionId: string };
-export const AGC_LISTING_DRAFT: AgcListingLane = { releaseType: 1 };
-function laneQuery(appId: string, lane: AgcListingLane) {
-  const query = new URLSearchParams({ appId });
-  if (lane.releaseType === 6) {
-    query.set("releaseType", "6");
-    query.set("versionId", lane.versionId);
-  }
-  return query.toString();
+  await agcJson(auth, `/api/publish/v3/app-language-info?appId=${encodeURIComponent(appId)}`, { method: "PUT", body: JSON.stringify(body) }, fetchImpl);
 }
 
 export type AgcLangFileInfo = { lang: string; fileInfoList: Array<{ deviceType: number; objectIdList: string[]; showType?: number }> };
@@ -585,6 +567,6 @@ export type AgcLangFileInfo = { lang: string; fileInfoList: Array<{ deviceType: 
  * language and device type. objectIds come from requestAgcUpload + uploadAgcObject.
  * https://developer.huawei.com/consumer/cn/doc/app/agc-help-publish-api-app-file-info-update-0000002236041430
  */
-export async function updateAgcFileInfo(auth: AgcAuth, appId: string, files: { appIconList?: AgcLangFileInfo[]; screenShotList?: AgcLangFileInfo[] }, fetchImpl: typeof fetch = fetch, lane: AgcListingLane = AGC_LISTING_DRAFT): Promise<void> {
-  await agcJson(auth, `/api/publish/v3/app-file-info?${laneQuery(appId, lane)}`, { method: "PUT", body: JSON.stringify(files) }, fetchImpl);
+export async function updateAgcFileInfo(auth: AgcAuth, appId: string, files: { appIconList?: AgcLangFileInfo[]; screenShotList?: AgcLangFileInfo[] }, fetchImpl: typeof fetch = fetch): Promise<void> {
+  await agcJson(auth, `/api/publish/v3/app-file-info?appId=${encodeURIComponent(appId)}`, { method: "PUT", body: JSON.stringify(files) }, fetchImpl);
 }

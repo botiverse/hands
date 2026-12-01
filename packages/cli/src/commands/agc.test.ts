@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAgcDeviceMaterials, submissionQuery, formatAgcTester, formatSubmission, type AgcSubmission } from "./agc.js";
+import { formatAgcDeviceMaterials, formatAgcTester, formatSubmission, type AgcSubmission } from "./agc.js";
 
 const base: AgcSubmission = {
   id: "sub-1", build_id: "b-1", state: "rejected", external_app_id: "a", external_version_id: "v",
@@ -36,13 +36,5 @@ describe("formatAgcDeviceMaterials", () => {
   it("says when nothing is there or the readback failed", () => {
     expect(formatAgcDeviceMaterials({ lang: "zh-CN", deviceMaterials: [] })[0]).toMatch(/no icon or screenshots/);
     expect(formatAgcDeviceMaterials(null)[0]).toMatch(/could not read/);
-  });
-});
-
-describe("submissionQuery", () => {
-  it("targets the draft without --submission and refuses a blank id", () => {
-    expect(submissionQuery(undefined)).toBe("");
-    expect(submissionQuery("sub 1")).toBe("?submission_id=sub%201");
-    expect(() => submissionQuery(" ")).toThrow(/needs a submission id/);
   });
 });

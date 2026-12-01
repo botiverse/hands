@@ -79,6 +79,13 @@ async function event(db: D1Database, submissionId: string, state: string, detail
 }
 /** Terminal states from which a new upload of the same build may start. */
 const RETRYABLE_STATES = new Set(["failed", "rejected", "stopped"]);
+/**
+ * States an attempt can be replaced from with `fresh`: its test version exists
+ * on Huawei but was never submitted for review. A test version keeps its own
+ * copy of the store-listing metadata, and Huawei refuses metadata writes to it
+ * (releaseType 6), so listing changes made later need a new test version.
+ */
+const REPLACEABLE_STATES = new Set(["processing", "ready"]);
 /** States whose outcome is decided on Huawei's side and must be re-read. */
 const TRACKED_REVIEW_STATES = new Set(["testing_review", "testing_scheduled", "testing_active"]);
 async function failSubmission(db: D1Database, submissionId: string, message: string, detail: Record<string, unknown> = {}) {
@@ -165,7 +172,7 @@ export async function handleAppGalleryReview(c: AdminContext) {
 
 export async function handleStartAgcInvitationTest(c: AdminContext) {
   const appId = c.req.param("appId") ?? ""; const buildId = c.req.param("buildId") ?? "";
-  const body = await c.req.json().catch(() => ({})) as { package_name?: unknown; test_desc?: unknown; onshelf_self_detect?: unknown };
+  const body = await c.req.json().catch(() => ({})) as { package_name?: unknown; test_desc?: unknown; onshelf_self_detect?: unknown; fresh?: unknown };
   const packageName = typeof body.package_name === "string" ? body.package_name.trim() : "";
   const description = typeof body.test_desc === "string" ? body.test_desc.trim() : "Hands invitation test";
   if (!packageName) return c.json({ error: "package_name is required" }, 400);
@@ -173,7 +180,17 @@ export async function handleStartAgcInvitationTest(c: AdminContext) {
     FROM builds b JOIN build_assets ba ON ba.build_id=b.id
     WHERE b.id=?1 AND b.app_id=?2 AND ba.platform='ohos' AND ba.filetype='app'`).bind(buildId, appId).first<{ r2_key: string; file_hash: string; size_bytes: number; filetype: string }>();
   if (!row) return c.json({ error: "signed OHOS .app asset not found for build" }, 404);
-  const existing = await c.env.DB.prepare("SELECT * FROM market_submissions WHERE idempotency_key=?1").bind(`agc-invitation:${buildId}`).first<Submission>();
+  let existing = await c.env.DB.prepare("SELECT * FROM market_submissions WHERE idempotency_key=?1").bind(`agc-invitation:${buildId}`).first<Submission>();
+  if (existing && body.fresh === true && !RETRYABLE_STATES.has(existing.state)) {
+    if (!REPLACEABLE_STATES.has(existing.state)) {
+      return c.json({ error: "this attempt cannot be replaced: it is still uploading or was already submitted for review", submission: publicSubmission(existing) }, 409);
+    }
+    // The old AGC test version stays on Huawei, unsubmitted; Hands stops tracking it.
+    const stopped = await recordAgcTransition(c.env.DB, existing, "stopped", { stopped_reason: "replaced_by_fresh_attempt" });
+    if (!stopped) return c.json({ error: "this attempt changed while being replaced; check its status and retry" }, 409);
+    await insertAuditLog(c.env.DB, c, { app_id: appId, action: "agc_test.replace", payload: { build_id: buildId, submission_id: existing.id, previous_state: existing.state } });
+    existing = { ...existing, state: "stopped" };
+  }
   if (existing && !RETRYABLE_STATES.has(existing.state)) return c.json({ submission: publicSubmission(existing) });
   // Retry after failed / rejected / stopped: a fresh AGC test version is
   // created. The old row keeps its events for history; it only gives up the

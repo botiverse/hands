@@ -88,7 +88,7 @@ export function registerAgcCommands(program: Command): void {
       console.log(JSON.stringify(await apiRequest(`/api/apps/${appId}/agc-app-info${qs ? `?${qs}` : ""}`), null, 2));
     });
 
-  const listing = agc.command("listing").description("Edit AppGallery store text, icon and screenshots per language: the store-listing draft, or an invitation-test version with --submission. Does not submit for review.");
+  const listing = agc.command("listing").description("Edit the AppGallery store-listing draft: store text, icon and screenshots per language. Does not submit for review.");
   listing
     .command("language <appIdOrSlug>")
     .description("Set the store text of one language (only the options given change). Description, brief and new features must differ from each other.")
@@ -99,9 +99,8 @@ export function registerAgcCommands(program: Command): void {
     .option("--brief <text>", "One-line summary (up to 80 characters).")
     .option("--new-features <text>", "What's new in this version (up to 1000 characters).")
     .option("--new-features-file <path>", "Read what's new from a UTF-8 file.")
-    .option("--submission <submissionId>", "Write the invitation-test version of this Hands submission instead of the store-listing draft (each test version keeps its own copy).")
     .option("--json", "Output JSON.", false)
-    .action(async (appIdOrSlug: string, opts: { lang: string; submission?: string; name?: string; description?: string; descriptionFile?: string; brief?: string; newFeatures?: string; newFeaturesFile?: string; json?: boolean }) => {
+    .action(async (appIdOrSlug: string, opts: { lang: string; name?: string; description?: string; descriptionFile?: string; brief?: string; newFeatures?: string; newFeaturesFile?: string; json?: boolean }) => {
       if (opts.description !== undefined && opts.descriptionFile) throw new Error("Use --description or --description-file, not both.");
       if (opts.newFeatures !== undefined && opts.newFeaturesFile) throw new Error("Use --new-features or --new-features-file, not both.");
       const body: Record<string, string> = {};
@@ -113,24 +112,24 @@ export function registerAgcCommands(program: Command): void {
       if (newFeatures !== undefined) body.new_features = newFeatures;
       if (Object.keys(body).length === 0) throw new Error("Give at least one of --name, --description, --brief, --new-features.");
       const appId = await resolveAppId(appIdOrSlug);
-      const res = await apiRequest<{ updated: string[]; language: AgcListingLanguage | null }>(`/api/apps/${appId}/agc-listing/languages/${encodeURIComponent(opts.lang)}${submissionQuery(opts.submission)}`, {
+      const res = await apiRequest<{ updated: string[]; language: AgcListingLanguage | null }>(`/api/apps/${appId}/agc-listing/languages/${encodeURIComponent(opts.lang)}`, {
         method: "PUT", body,
       });
       if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
-      console.log(`✔ Updated ${res.updated.join(", ")} for ${opts.lang} in ${opts.submission ? "the invitation-test version" : "the AppGallery listing draft"}.`);
+      console.log(`✔ Updated ${res.updated.join(", ")} for ${opts.lang} in the AppGallery listing draft.`);
       if (!res.language) console.log("  (could not read the listing back from AppGallery; check with hands agc app-info)");
     });
-  const uploadImages = async (appIdOrSlug: string, files: string[], request: Record<string, unknown>, submission: string | undefined, json: boolean) => {
+  const uploadImages = async (appIdOrSlug: string, files: string[], request: Record<string, unknown>, json: boolean) => {
     const appId = await resolveAppId(appIdOrSlug);
     const res = await apiPostMultipart<{ images: Array<{ file: string; width?: number; height?: number; object_id: string }>; language: AgcListingLanguage | null }>(
-      `/api/apps/${appId}/agc-listing/images${submissionQuery(submission)}`,
+      `/api/apps/${appId}/agc-listing/images`,
       { request: JSON.stringify(request) },
       files.map((path) => ({ field: "file", path })),
       { retryOnUnauthorized: false },
     );
     if (json) return void console.log(JSON.stringify(res, null, 2));
     for (const image of res.images) console.log(`✔ ${image.file}${image.width ? ` (${image.width}×${image.height})` : ""} → ${image.object_id}`);
-    console.log(`${submission ? "Invitation-test version" : "AppGallery listing draft"}, ${String(request.lang)}:`);
+    console.log(`AppGallery listing draft, ${String(request.lang)}:`);
     for (const line of formatAgcDeviceMaterials(res.language)) console.log(line);
   };
   listing
@@ -138,10 +137,9 @@ export function registerAgcCommands(program: Command): void {
     .description("Upload the store icon (PNG/JPEG, 1024×1024 for HarmonyOS apps) for one language and device type. Prints what AppGallery holds afterwards.")
     .requiredOption("--lang <code>", "Language code, e.g. zh-CN or en-US.")
     .option("--device-type <n>", "AGC device type (4 = phone).", "4")
-    .option("--submission <submissionId>", "Write the invitation-test version of this Hands submission instead of the store-listing draft (each test version keeps its own copy).")
     .option("--json", "Output JSON.", false)
-    .action(async (appIdOrSlug: string, file: string, opts: { lang: string; deviceType: string; submission?: string; json?: boolean }) => {
-      await uploadImages(appIdOrSlug, [file], { lang: opts.lang, kind: "icon", device_type: parseDeviceType(opts.deviceType) }, opts.submission, wantsJson(opts));
+    .action(async (appIdOrSlug: string, file: string, opts: { lang: string; deviceType: string; json?: boolean }) => {
+      await uploadImages(appIdOrSlug, [file], { lang: opts.lang, kind: "icon", device_type: parseDeviceType(opts.deviceType) }, wantsJson(opts));
     });
   listing
     .command("screenshots <appIdOrSlug> <files...>")
@@ -149,10 +147,9 @@ export function registerAgcCommands(program: Command): void {
     .requiredOption("--lang <code>", "Language code, e.g. zh-CN or en-US.")
     .option("--device-type <n>", "AGC device type (4 = phone).", "4")
     .option("--landscape", "Screenshots are landscape (default portrait).", false)
-    .option("--submission <submissionId>", "Write the invitation-test version of this Hands submission instead of the store-listing draft (each test version keeps its own copy).")
     .option("--json", "Output JSON.", false)
-    .action(async (appIdOrSlug: string, files: string[], opts: { lang: string; deviceType: string; landscape?: boolean; submission?: string; json?: boolean }) => {
-      await uploadImages(appIdOrSlug, files, { lang: opts.lang, kind: "screenshots", device_type: parseDeviceType(opts.deviceType), show_type: opts.landscape ? 1 : 0 }, opts.submission, wantsJson(opts));
+    .action(async (appIdOrSlug: string, files: string[], opts: { lang: string; deviceType: string; landscape?: boolean; json?: boolean }) => {
+      await uploadImages(appIdOrSlug, files, { lang: opts.lang, kind: "screenshots", device_type: parseDeviceType(opts.deviceType), show_type: opts.landscape ? 1 : 0 }, wantsJson(opts));
     });
 
   agc
@@ -242,21 +239,24 @@ export function registerAgcCommands(program: Command): void {
 
   agc
     .command("upload <appIdOrSlug> <buildId>")
-    .description("Upload the build's signed .app to AGC and create an invitation-test version (reuse open attempt; repeats after failed/rejected/stopped start a new attempt).")
+    .description("Upload the build's signed .app to AGC and create an invitation-test version (reuse open attempt; repeats after failed/rejected/stopped start a new attempt). A test version copies the store listing when it is created; use --fresh after changing the listing.")
     .requiredOption("--package-name <name>", "HarmonyOS bundle name, e.g. build.raft.mobile.")
     .option("--test-desc <text>", "Test description shown to testers.")
+    .option("--fresh", "Replace an attempt that was never submitted for review (processing/ready) with a new AGC test version; Hands stops tracking the old one.", false)
     .option("--wait", "Poll until Huawei finishes compiling (ready or failed).", false)
     .option("--timeout <seconds>", "Max seconds for --wait.", "600")
     .option("--json", "Output JSON.", false)
-    .action(async (appIdOrSlug: string, buildId: string, opts: { packageName: string; testDesc?: string; wait?: boolean; timeout: string; json?: boolean }) => {
+    .action(async (appIdOrSlug: string, buildId: string, opts: { packageName: string; testDesc?: string; fresh?: boolean; wait?: boolean; timeout: string; json?: boolean }) => {
       const appId = await resolveAppId(appIdOrSlug);
       let started: { submission_id?: string; submission?: AgcSubmission; state?: string };
       try {
         started = await apiRequest(
           `/api/apps/${appId}/builds/${encodeURIComponent(buildId)}/agc-invitation-test`,
-          { method: "POST", body: { package_name: opts.packageName, ...(opts.testDesc ? { test_desc: opts.testDesc } : {}) }, retryOnUnauthorized: false },
+          { method: "POST", body: { package_name: opts.packageName, ...(opts.testDesc ? { test_desc: opts.testDesc } : {}), ...(opts.fresh ? { fresh: true } : {}) }, retryOnUnauthorized: false },
         );
       } catch (error) {
+        // A 409 refusal changed nothing; no recovery hint needed.
+        if (error instanceof QuiverApiError && error.status === 409) throw error;
         const body = error instanceof QuiverApiError && error.body && typeof error.body === "object"
           ? error.body as { submission_id?: unknown } : null;
         const knownId = typeof body?.submission_id === "string" && body.submission_id ? body.submission_id : null;
@@ -361,13 +361,6 @@ export function formatSubmission(sub: AgcSubmission, syncError?: string): string
   if (sub.error_message) lines.push(`  error:              ${sub.error_message}`);
   if (syncError) lines.push(`  (could not refresh from Huawei: ${syncError})`);
   return lines.join("\n");
-}
-
-export function submissionQuery(submission: string | undefined): string {
-  if (submission === undefined) return "";
-  // A blank value (e.g. an unset shell variable) must not silently fall back to the store-listing draft.
-  if (!submission.trim()) throw new Error("--submission needs a submission id.");
-  return `?submission_id=${encodeURIComponent(submission.trim())}`;
 }
 
 function parseDeviceType(raw: string): number {

@@ -770,7 +770,11 @@ hands agc listing screenshots raft-ohos t1.png t2.png --lang zh-CN --device-type
 
 应用介绍、一句话简介和新版本特性的内容必须互不相同（Hands 检查同一次提交的字段，AppGallery 还会与已保存的内容比对）。图片为 PNG 或 JPEG，每张不超过 5 MB，每条命令合计不超过 24 MB；HarmonyOS 应用图标为 1024×1024。每条命令执行后会显示 AppGallery 中该语言的当前内容；完整信息用 `hands agc app-info` 查看。
 
-邀请测试版本有自己的一份元数据，不会从上架草稿同步。要填写某次 Hands 提交对应的测试版本，在任一 `listing` 命令后加 `--submission <submissionId>`（命令行 0.5.93 及以上版本），再用 `hands agc app-info <app> --submission <submissionId>` 核对。
+邀请测试版本有自己的一份元数据，之后对上架信息的修改不会同步过去；华为也不接受直接写入测试版本。修改上架信息后，可把尚未提交审核的尝试替换为新的测试版本（命令行 0.5.94 及以上版本），Hands 不再跟踪旧版本：
+
+```bash
+hands agc upload raft-ohos <buildId> --package-name build.raft.mobile --fresh --wait
+```
 
 华为每次请求只添加一名测试人员；`tester-add` 会逐个报告结果，任一失败时以非零状态退出（已添加的不会回滚）。
 

@@ -601,5 +601,7 @@
   "AppGallery image upload failed": "AppGallery 图片上传失败",
   "AGC image upload failed": "AGC 图片上传失败",
   "Content-Length is required": "需要 Content-Length 请求头",
-  "request is larger than 24 MB; upload fewer images at a time": "请求超过 24 MB；请分批上传图片"
+  "request is larger than 24 MB; upload fewer images at a time": "请求超过 24 MB；请分批上传图片",
+  "this attempt cannot be replaced: it is still uploading or was already submitted for review": "无法替换该尝试：它仍在上传，或已提交审核",
+  "this attempt changed while being replaced; check its status and retry": "替换过程中该尝试状态已变化；请检查状态后重试"
 }
