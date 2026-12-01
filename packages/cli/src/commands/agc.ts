@@ -185,18 +185,19 @@ export function registerAgcCommands(program: Command): void {
     });
   listing
     .command("copy-to-test <appIdOrSlug>")
-    .description("Copy the store-listing draft (text, icon, screenshots, device types) into the invitation-test version of a submission, before it is submitted. A test version keeps its own copy; run this after editing the listing.")
+    .description("Copy the store-listing draft (text, icon, screenshots, device types, privacy policy links) into the invitation-test version of a submission, before it is submitted. A test version keeps its own copy; run this after editing the listing.")
     .requiredOption("--submission <submissionId>", "Hands submission whose AGC test version receives the listing (state processing or ready).")
     .option("--json", "Output JSON.", false)
     .action(async (appIdOrSlug: string, opts: { submission: string; json?: boolean }) => {
       if (!opts.submission.trim()) throw new Error("--submission needs a submission id.");
       const appId = await resolveAppId(appIdOrSlug);
-      const res = await apiRequest<{ version_id: string; copied: Array<{ lang: string; device_types: number[] }>; languages: AgcListingLanguage[] | null }>(
+      const res = await apiRequest<{ version_id: string; copied: Array<{ lang: string; device_types: number[] }>; ext_info?: string[]; languages: AgcListingLanguage[] | null }>(
         `/api/apps/${appId}/agc-submissions/${encodeURIComponent(opts.submission.trim())}/copy-listing`,
         { method: "POST", body: {}, retryOnUnauthorized: false },
       );
       if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
       console.log(`✔ Copied ${res.copied.map((l) => l.lang).join(", ")} to AGC test version ${res.version_id}.`);
+      if (res.ext_info?.length) console.log(`  Also copied: ${res.ext_info.join(", ")}`);
       if (!res.languages) console.log("  (could not read the test version back; check with hands agc app-info --submission)");
       for (const language of res.languages ?? []) {
         console.log(`${String(language.lang ?? "?")}:`);

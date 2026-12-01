@@ -1245,7 +1245,9 @@ hands agc listing info raft-deck-ohos --from raft-ohos \
 
 An invitation-test version keeps its own copy of this metadata, and a new app's
 test version starts empty. Copy the draft into a test version before submitting
-it (CLI 0.5.95+), and again after editing the listing:
+it (CLI 0.5.95+), and again after editing the listing. From CLI 0.5.97 this
+also copies the privacy policy links (`privacyPolicy`, `privacyRightsUrl`) set
+with `listing info`; Huawei checks them on the test version:
 
 ```bash
 hands agc listing copy-to-test raft-ohos --submission <submissionId>

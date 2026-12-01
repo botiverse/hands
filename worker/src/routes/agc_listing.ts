@@ -180,6 +180,7 @@ export async function handleCopyAgcListingToTest(c: AdminContext) {
       submission_id: c.req.param("submissionId"), version_id: sub.external_version_id,
       languages: listing.languages.map((l) => ({ lang: l.language, devices: (l.deviceMaterials ?? []).map((m) => m.deviceType) })),
       device_types: listing.deviceTypes.map((d) => d.deviceType),
+      ext_info: Object.keys(listing.extInfo),
     } });
     let languages: unknown = null;
     try {
@@ -189,7 +190,7 @@ export async function handleCopyAgcListingToTest(c: AdminContext) {
     return c.json({
       agc_app_id: sub.external_app_id, version_id: sub.external_version_id,
       copied: listing.languages.map((l) => ({ lang: l.language, device_types: (l.deviceMaterials ?? []).map((m) => m.deviceType) })),
-      device_types: listing.deviceTypes, languages,
+      device_types: listing.deviceTypes, ext_info: Object.keys(listing.extInfo), languages,
     });
   } catch (error) {
     return agcError(c, error, "Copying the listing to the AppGallery test version failed");
