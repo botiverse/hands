@@ -327,6 +327,16 @@ describe("handleSubmitAgcInvitationTest group selection", () => {
     expect(f.submission.state).toBe("ready");
   });
 
+  it("returns Huawei's error and keeps the submission ready when the submit is rejected", async () => {
+    const { routes } = await loadRoutes([{ ret: { code: 0 } }, { ret: { code: 204144660, msg: "version info incomplete" } }]);
+    const f = fakeDb({ ...base, state: "ready", provider_state_json: "{}" });
+    const res = await routes.handleSubmitAgcInvitationTest(ctx(f.db, { appId: "app-1", submissionId: "sub-1" }, { group_id: "g1" }));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "Submitting the test version for review failed: version info incomplete (HTTP 200, code 204144660)" });
+    expect(f.submission.state).toBe("ready");
+    expect(f.events).toEqual([]);
+  });
+
   it("defaults to the only group when exactly one exists", async () => {
     const { routes } = await loadRoutes([
       { rtnCode: 0, groups: [{ groupId: "g1", groupName: "Botiverse" }] },

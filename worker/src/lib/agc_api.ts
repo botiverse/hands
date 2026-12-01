@@ -512,6 +512,12 @@ export async function setAgcInvitationTestWindow(auth: AgcAuth, appId: string, v
 }
 
 export async function submitAgcTestVersion(auth: AgcAuth, appId: string, versionId: string, fetchImpl: typeof fetch = fetch, now = Date.now(), groupIds: string[] = []) {
-  await setAgcInvitationTestWindow(auth, appId, versionId, fetchImpl, now, groupIds);
-  await agcJson(auth, `/api/publish/v2/test/app/version/submit?appId=${encodeURIComponent(appId)}`, { method: "POST", body: JSON.stringify({ versionId }) }, fetchImpl);
+  const step = async (name: string, run: () => Promise<unknown>) => {
+    try { await run(); } catch (error) {
+      if (error instanceof AgcApiError) throw new AgcApiError(error.status, `${name}: ${error.message}`);
+      throw error;
+    }
+  };
+  await step("Setting the invitation-test window and groups failed", () => setAgcInvitationTestWindow(auth, appId, versionId, fetchImpl, now, groupIds));
+  await step("Submitting the test version for review failed", () => agcJson(auth, `/api/publish/v2/test/app/version/submit?appId=${encodeURIComponent(appId)}`, { method: "POST", body: JSON.stringify({ versionId }) }, fetchImpl));
 }
