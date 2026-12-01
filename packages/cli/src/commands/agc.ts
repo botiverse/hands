@@ -185,7 +185,7 @@ export function registerAgcCommands(program: Command): void {
     });
   listing
     .command("copy-to-test <appIdOrSlug>")
-    .description("Copy the store-listing draft (text, icon, screenshots, device types, privacy policy links) into the invitation-test version of a submission, before it is submitted. A test version keeps its own copy; run this after editing the listing.")
+    .description("Copy the store-listing draft (text, icon, screenshots, device types, privacy policy links, release countries) into the invitation-test version of a submission, before it is submitted. A test version keeps its own copy; run this after editing the listing.")
     .requiredOption("--submission <submissionId>", "Hands submission whose AGC test version receives the listing (state processing or ready).")
     .option("--json", "Output JSON.", false)
     .action(async (appIdOrSlug: string, opts: { submission: string; json?: boolean }) => {

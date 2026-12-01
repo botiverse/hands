@@ -208,7 +208,7 @@ describe("AGC listing routes", () => {
 
 const signed = (path: string) => `https://nsp-appgallery-agcfs-drcn.obs.cn-north-2.myhuaweicloud.cn/${path}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=300&X-Amz-Signature=abc`;
 const draft = {
-  appInfo: { deviceTypes: [{ deviceType: 4, appAdapters: "5" }], privacyPolicy: "https://deck.example/privacy", privacyRightsUrl: "" },
+  appInfo: { deviceTypes: [{ deviceType: 4, appAdapters: "5" }], privacyPolicy: "https://deck.example/privacy", privacyRightsUrl: "", publishCountry: "CN,HK" },
   languages: [
     { lang: "zh-CN", appName: "Raft Deck", appDesc: "描述", briefInfo: "简介", newFeatures: "新功能", icon: signed("CN/1/i.png"), deviceMaterials: [
       { deviceType: 4, appIcon: signed("CN/1/i.png"), screenShots: [signed("CN/1/a.png"), signed("CN/1/b.png")], showType: 0, introVedios: [], promoGraphics: [], rcmdPics: "" },
@@ -235,6 +235,7 @@ describe("test-version listing copy", () => {
       ],
       deviceTypes: [{ deviceType: 4, appAdapters: "5" }],
       extInfo: { privacyPolicy: "https://deck.example/privacy" },
+      distCountryList: "CN,HK",
     });
     expect(testVersionListingFromDraft({ languages: [] }).extInfo).toEqual({});
   });
@@ -283,7 +284,7 @@ describe("copy-listing route", () => {
     expect(calls[1]?.url).toBe("https://connect-api.cloud.huawei.com/api/publish/v2/test/app/version?appId=agc-1");
     expect(calls[1]?.init.method).toBe("PUT");
     const body = JSON.parse(String(calls[1]?.init.body));
-    expect(body).toMatchObject({ versionId: "v-6", pkgId: "pkg-1", deviceTypes: [{ deviceType: 4, appAdapters: "5" }], extInfo: { privacyPolicy: "https://deck.example/privacy" } });
+    expect(body).toMatchObject({ versionId: "v-6", pkgId: "pkg-1", deviceTypes: [{ deviceType: 4, appAdapters: "5" }], extInfo: { privacyPolicy: "https://deck.example/privacy" }, distCountryList: "CN,HK" });
     expect(body.languages[1]).toEqual({ language: "en-US", appName: "Raft Deck" });
     expect(body.languages[0].deviceMaterials[0]).toEqual({ deviceType: 4, showType: 0, appIcon: "CN/1/i.png", screenShots: ["CN/1/a.png", "CN/1/b.png"] });
     expect(calls[2]?.url).toContain("releaseType=6&versionId=v-6");
@@ -302,6 +303,7 @@ describe("copy-listing route", () => {
     const { routes, calls } = await load([{ ret: { code: 0 }, ...bare }, { ret: { code: 0 } }, { ret: { code: 0 } }]);
     expect((await routes.handleCopyAgcListingToTest(ctx({ appId: "a", submissionId: "sub-ready" }))).status).toBe(200);
     expect("extInfo" in JSON.parse(String(calls[1]?.init.body))).toBe(false);
+    expect("distCountryList" in JSON.parse(String(calls[1]?.init.body))).toBe(false);
   });
 
   it("refuses unknown, other-app and already-submitted attempts before calling Huawei", async () => {
