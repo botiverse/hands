@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAgcTester, formatSubmission, type AgcSubmission } from "./agc.js";
+import { formatAgcDeviceMaterials, formatAgcTester, formatSubmission, type AgcSubmission } from "./agc.js";
 
 const base: AgcSubmission = {
   id: "sub-1", build_id: "b-1", state: "rejected", external_app_id: "a", external_version_id: "v",
@@ -25,5 +25,16 @@ describe("agc tester output", () => {
   it("shows id, account, nickname and installed version", () => {
     expect(formatAgcTester({ id: "41", hwAccount: "a@example.com", nickName: "A", versionName: "0.1.3", versionCode: 103 })).toBe("41\ta@example.com\tA\t0.1.3 (103)");
     expect(formatAgcTester({ id: "42" })).toBe("42\t-\t-\tnot installed");
+  });
+});
+
+describe("formatAgcDeviceMaterials", () => {
+  it("lists filled materials per device type", () => {
+    expect(formatAgcDeviceMaterials({ lang: "zh-CN", deviceMaterials: [{ deviceType: 4, icon: "u", introPic: ["a", "b", "c"], introVideo: [], showType: 0 }] }))
+      .toEqual(["  device type 4: icon, introPic×3, showType"]);
+  });
+  it("says when nothing is there or the readback failed", () => {
+    expect(formatAgcDeviceMaterials({ lang: "zh-CN", deviceMaterials: [] })[0]).toMatch(/no icon or screenshots/);
+    expect(formatAgcDeviceMaterials(null)[0]).toMatch(/could not read/);
   });
 });

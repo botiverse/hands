@@ -1210,6 +1210,24 @@ hands agc app-info raft-ohos                              # store listing (relea
 hands agc app-info raft-ohos --submission <submissionId>  # invitation-test version
 ```
 
+To fill in the store-listing draft (store text, icon and screenshots per
+language and device type) without the AGC console (CLI 0.5.92+). Huawei checks
+these before it accepts an invitation-test or store review ("version multidevice
+info is empty" means they are missing). Nothing is submitted for review:
+
+```bash
+hands agc listing language raft-ohos --lang zh-CN --name "Raft" \
+  --description-file desc-zh.txt --brief "One-line summary" --new-features "What's new"
+hands agc listing icon raft-ohos icon-1024.png --lang zh-CN               # phone (device type 4)
+hands agc listing screenshots raft-ohos s1.png s2.png s3.png --lang zh-CN  # portrait, display order
+hands agc listing screenshots raft-ohos t1.png t2.png --lang zh-CN --device-type 19 --landscape
+```
+
+Description, brief and new features must differ from each other. Images are PNG
+or JPEG, up to 5 MB each; HarmonyOS apps use a 1024×1024 icon. Each command
+prints what AppGallery holds for that language afterwards; `hands agc app-info`
+shows the full listing.
+
 Huawei adds one tester per request; `tester-add` reports each account and exits
 non-zero when any failed (accounts already added stay added).
 

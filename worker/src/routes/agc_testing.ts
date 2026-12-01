@@ -5,7 +5,7 @@ import { insertAuditLog } from "../lib/permissions";
 import { agcCredentialKind, getAgcCredentials, type AgcApiClientCredential, type AgcServiceAccountCredential } from "../lib/agc_credentials";
 import { addAgcTestPackage, AgcApiError, bindAgcTestPackage, createAgcInvitationVersion, createAgcServiceAccountJwt, exchangeAgcApiClientToken, AGC_PACKAGE_FAILED, AGC_PACKAGE_OK, getAgcCompileStatus, getAgcReviewStatus, getAgcTestVersionStatus, assessAgcTestVersionStatus, agcTestVersionSnapshot, loadAgcBuildExpectation, listAgcTestGroups, getAgcAppInfo, createAgcTestGroup, deleteAgcTestGroup, listAgcTesters, addAgcTester, removeAgcTesters, AGC_TESTER_DELETE_MAX, type AgcAuth, type AgcTestGroupType, requestAgcUpload, resolveAgcAppId, submitAgcTestVersion, updateAgcOpenTest, uploadAgcObject } from "../lib/agc_api";
 
-type AdminContext = Context<AdminEnv & { Bindings: Env }>;
+export type AdminContext = Context<AdminEnv & { Bindings: Env }>;
 type Submission = { id: string; app_id: string; build_id: string; state: string; external_app_id: string; external_version_id: string; external_package_id: string; provider_state_json: string; error_message: string | null; created_at: number; updated_at: number };
 function publicSubmission(sub: Submission) {
   return { ...sub, provider_state: JSON.parse(sub.provider_state_json || "{}"), provider_state_json: undefined };
@@ -24,7 +24,7 @@ export function agcRouteErrorStatus(error: unknown) {
  * name, or, when that is unset, the AGC app this Hands app already uploaded to
  * (the latest invitation-test or market-package attempt).
  */
-async function resolveAgcExternalApp(c: AdminContext, opts: { unique?: boolean } = {}) {
+export async function resolveAgcExternalApp(c: AdminContext, opts: { unique?: boolean } = {}) {
   const appId = c.req.param("appId") ?? "";
   const packageRow = await c.env.DB.prepare(
     "SELECT bundle_id FROM channels WHERE app_id = ?1 AND slug = 'main' LIMIT 1",
@@ -357,7 +357,7 @@ function parseAgcGroupType(value: unknown): AgcTestGroupType | null {
   return null;
 }
 
-function agcError(c: AdminContext, error: unknown, fallback: string) {
+export function agcError(c: AdminContext, error: unknown, fallback: string) {
   const message = error instanceof AgcApiError ? error.message : fallback;
   return c.json({ error: message }, agcRouteErrorStatus(error) as any);
 }

@@ -1,5 +1,6 @@
 import type { Command } from "commander";
-import { apiRequest, QuiverApiError } from "../lib/api.js";
+import { readFile } from "node:fs/promises";
+import { apiPostMultipart, apiRequest, QuiverApiError } from "../lib/api.js";
 import { jsonRequested } from "../lib/json_output.js";
 import { recoveryGuidance } from "../lib/recovery_guidance.js";
 
@@ -28,7 +29,7 @@ export function formatAgcTester(t: AgcTesterRow): string {
 /**
  * `hands agc …` — AppGallery Connect invitation testing for OHOS builds
  * (Huawei App Testing, releaseType 6), including test groups and testers.
- * Store listing / phased release is not automated. Every `status` read makes the server re-read Huawei while the
+ * `agc listing` edits the store-listing draft; store review submission and phased release are not automated. Every `status` read makes the server re-read Huawei while the
  * review outcome is open.
  */
 export function registerAgcCommands(program: Command): void {
@@ -85,6 +86,70 @@ export function registerAgcCommands(program: Command): void {
       if (opts.versionId) query.set("version_id", opts.versionId);
       const qs = query.toString();
       console.log(JSON.stringify(await apiRequest(`/api/apps/${appId}/agc-app-info${qs ? `?${qs}` : ""}`), null, 2));
+    });
+
+  const listing = agc.command("listing").description("Edit the AppGallery store-listing draft: store text, icon and screenshots per language. Does not submit for review.");
+  listing
+    .command("language <appIdOrSlug>")
+    .description("Set the store text of one language (only the options given change). Description, brief and new features must differ from each other.")
+    .requiredOption("--lang <code>", "Language code, e.g. zh-CN or en-US.")
+    .option("--name <text>", "App name (up to 64 characters).")
+    .option("--description <text>", "Full description (up to 8000 characters).")
+    .option("--description-file <path>", "Read the full description from a UTF-8 file.")
+    .option("--brief <text>", "One-line summary (up to 80 characters).")
+    .option("--new-features <text>", "What's new in this version (up to 1000 characters).")
+    .option("--new-features-file <path>", "Read what's new from a UTF-8 file.")
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, opts: { lang: string; name?: string; description?: string; descriptionFile?: string; brief?: string; newFeatures?: string; newFeaturesFile?: string; json?: boolean }) => {
+      if (opts.description !== undefined && opts.descriptionFile) throw new Error("Use --description or --description-file, not both.");
+      if (opts.newFeatures !== undefined && opts.newFeaturesFile) throw new Error("Use --new-features or --new-features-file, not both.");
+      const body: Record<string, string> = {};
+      if (opts.name !== undefined) body.name = opts.name;
+      const description = opts.descriptionFile ? (await readFile(opts.descriptionFile, "utf8")).trim() : opts.description;
+      if (description !== undefined) body.description = description;
+      if (opts.brief !== undefined) body.brief = opts.brief;
+      const newFeatures = opts.newFeaturesFile ? (await readFile(opts.newFeaturesFile, "utf8")).trim() : opts.newFeatures;
+      if (newFeatures !== undefined) body.new_features = newFeatures;
+      if (Object.keys(body).length === 0) throw new Error("Give at least one of --name, --description, --brief, --new-features.");
+      const appId = await resolveAppId(appIdOrSlug);
+      const res = await apiRequest<{ updated: string[]; language: AgcListingLanguage | null }>(`/api/apps/${appId}/agc-listing/languages/${encodeURIComponent(opts.lang)}`, {
+        method: "PUT", body, retryOnUnauthorized: false,
+      });
+      if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
+      console.log(`✔ Updated ${res.updated.join(", ")} for ${opts.lang} in the AppGallery listing draft.`);
+      if (!res.language) console.log("  (could not read the listing back from AppGallery; check with hands agc app-info)");
+    });
+  const uploadImages = async (appIdOrSlug: string, files: string[], request: Record<string, unknown>, json: boolean) => {
+    const appId = await resolveAppId(appIdOrSlug);
+    const res = await apiPostMultipart<{ images: Array<{ file: string; width?: number; height?: number; object_id: string }>; language: AgcListingLanguage | null }>(
+      `/api/apps/${appId}/agc-listing/images`,
+      { request: JSON.stringify(request) },
+      files.map((path) => ({ field: "file", path })),
+      { retryOnUnauthorized: false },
+    );
+    if (json) return void console.log(JSON.stringify(res, null, 2));
+    for (const image of res.images) console.log(`✔ ${image.file}${image.width ? ` (${image.width}×${image.height})` : ""} → ${image.object_id}`);
+    console.log(`AppGallery listing draft, ${String(request.lang)}:`);
+    for (const line of formatAgcDeviceMaterials(res.language)) console.log(line);
+  };
+  listing
+    .command("icon <appIdOrSlug> <file>")
+    .description("Upload the store icon (PNG/JPEG, 1024×1024 for HarmonyOS apps) for one language and device type. Prints what AppGallery holds afterwards.")
+    .requiredOption("--lang <code>", "Language code, e.g. zh-CN or en-US.")
+    .option("--device-type <n>", "AGC device type (4 = phone).", "4")
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, file: string, opts: { lang: string; deviceType: string; json?: boolean }) => {
+      await uploadImages(appIdOrSlug, [file], { lang: opts.lang, kind: "icon", device_type: parseDeviceType(opts.deviceType) }, wantsJson(opts));
+    });
+  listing
+    .command("screenshots <appIdOrSlug> <files...>")
+    .description("Upload the store screenshots (PNG/JPEG, up to 5 MB each, in display order) for one language and device type. Prints what AppGallery holds afterwards.")
+    .requiredOption("--lang <code>", "Language code, e.g. zh-CN or en-US.")
+    .option("--device-type <n>", "AGC device type (4 = phone).", "4")
+    .option("--landscape", "Screenshots are landscape (default portrait).", false)
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, files: string[], opts: { lang: string; deviceType: string; landscape?: boolean; json?: boolean }) => {
+      await uploadImages(appIdOrSlug, files, { lang: opts.lang, kind: "screenshots", device_type: parseDeviceType(opts.deviceType), show_type: opts.landscape ? 1 : 0 }, wantsJson(opts));
     });
 
   agc
@@ -270,6 +335,20 @@ async function waitFor(appId: string, submissionId: string, done: (state: string
   }
 }
 
+type AgcListingLanguage = Record<string, unknown> & { deviceMaterials?: Array<Record<string, unknown>> };
+/** One line per device type from AGC's readback: which materials it now holds. */
+export function formatAgcDeviceMaterials(language: AgcListingLanguage | null): string[] {
+  if (!language) return ["  (could not read the listing back from AppGallery; check with hands agc app-info)"];
+  const materials = Array.isArray(language.deviceMaterials) ? language.deviceMaterials : [];
+  if (materials.length === 0) return ["  AppGallery shows no icon or screenshots for this language yet."];
+  return materials.map((m) => {
+    const filled = Object.entries(m)
+      .filter(([key, value]) => key !== "deviceType" && value !== null && value !== "" && !(Array.isArray(value) && value.length === 0))
+      .map(([key, value]) => (Array.isArray(value) ? `${key}×${value.length}` : key));
+    return `  device type ${String(m.deviceType)}: ${filled.length ? filled.join(", ") : "empty"}`;
+  });
+}
+
 export function formatSubmission(sub: AgcSubmission, syncError?: string): string {
   const ps = sub.provider_state ?? {};
   const lines = [`${sub.id}\t${sub.state}\tbuild ${sub.build_id}`];
@@ -279,6 +358,11 @@ export function formatSubmission(sub: AgcSubmission, syncError?: string): string
   if (sub.error_message) lines.push(`  error:              ${sub.error_message}`);
   if (syncError) lines.push(`  (could not refresh from Huawei: ${syncError})`);
   return lines.join("\n");
+}
+
+function parseDeviceType(raw: string): number {
+  if (!/^[1-9][0-9]{0,2}$/.test(raw)) throw new Error(`--device-type must be a positive integer, got ${raw}`);
+  return Number(raw);
 }
 
 async function resolveAppId(input: string): Promise<string> {
