@@ -1203,7 +1203,7 @@ hands agc group-delete raft-ohos <groupId>
 ```
 
 To see the metadata AppGallery holds for the app or a test version (languages,
-device types, files, audit state), read-only with secrets redacted (CLI 0.5.91+):
+device types, files, audit state), read-only; values under secret-named keys such as the reviewer test password are redacted (CLI 0.5.91+):
 
 ```bash
 hands agc app-info raft-ohos                              # store listing (release type 1)

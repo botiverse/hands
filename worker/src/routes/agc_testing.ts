@@ -372,9 +372,13 @@ const AGC_GROUP_ID_RE = /^[^\s/?#]{1,128}$/;
  */
 export async function handleGetAgcAppInfo(c: AdminContext) {
   const submissionId = (c.req.query("submission_id") ?? "").trim();
-  let releaseType = Number(c.req.query("release_type") ?? (submissionId ? "6" : "1"));
+  const releaseTypeRaw = (c.req.query("release_type") ?? "").trim();
   let versionId = (c.req.query("version_id") ?? "").trim() || undefined;
-  if (releaseType !== 1 && releaseType !== 6) return c.json({ error: "release_type must be 1 or 6" }, 400);
+  if (releaseTypeRaw && releaseTypeRaw !== "1" && releaseTypeRaw !== "6") return c.json({ error: "release_type must be 1 or 6" }, 400);
+  if (submissionId && (versionId || releaseTypeRaw === "1")) return c.json({ error: "submission_id cannot be combined with version_id or release_type 1" }, 400);
+  let releaseType = releaseTypeRaw ? Number(releaseTypeRaw) : submissionId ? 6 : 1;
+  if (releaseType === 1 && versionId) return c.json({ error: "version_id applies to release_type 6 only" }, 400);
+  if (releaseType === 6 && !versionId && !submissionId) return c.json({ error: "release_type 6 needs version_id or submission_id" }, 400);
   try {
     let externalAppId: string;
     let auth: AgcAuth;
@@ -389,7 +393,6 @@ export async function handleGetAgcAppInfo(c: AdminContext) {
     } else {
       ({ auth, externalAppId } = await resolveAgcExternalApp(c));
     }
-    if (releaseType === 6 && !versionId) return c.json({ error: "release_type 6 needs version_id or submission_id" }, 400);
     const info = await getAgcAppInfo(auth, externalAppId, releaseType, versionId);
     return c.json({ agc_app_id: externalAppId, release_type: releaseType, version_id: versionId ?? null, app_info: info });
   } catch (error) {

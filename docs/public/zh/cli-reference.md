@@ -751,7 +751,7 @@ hands agc groups raft-ohos --internal
 hands agc group-delete raft-ohos <groupId>
 ```
 
-查看 AppGallery 中该应用或测试版本的元数据（语言、设备类型、文件、审核状态），只读，敏感字段已脱敏（命令行 0.5.91 及以上版本）：
+查看 AppGallery 中该应用或测试版本的元数据（语言、设备类型、文件、审核状态），只读；评审测试账号密码等名称含敏感词的字段已脱敏（命令行 0.5.91 及以上版本）：
 
 ```bash
 hands agc app-info raft-ohos                              # 应用市场上架信息（releaseType 1）

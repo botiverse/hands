@@ -73,7 +73,7 @@ export function registerAgcCommands(program: Command): void {
 
   agc
     .command("app-info <appIdOrSlug>")
-    .description("Show AppGallery's app/version metadata (languages, device types, files, audit) as JSON. Read-only; secrets are redacted.")
+    .description("Show AppGallery's app/version metadata (languages, device types, files, audit) as JSON. Read-only; secret-named fields are redacted, contact details are shown.")
     .option("--submission <submissionId>", "Read the invitation-test version of this Hands submission (release type 6).")
     .option("--release-type <n>", "1 = store listing (default), 6 = invitation test (needs --version-id or --submission).")
     .option("--version-id <id>", "AGC version id (for release type 6).")

@@ -100,14 +100,14 @@ export async function resolveAgcAppId(auth: AgcAuth, packageName: string, fetchI
   if (!match?.value) throw new AgcApiError(404, `No AGC app found for package ${packageName}`);
   return String(match.value);
 }
-const AGC_SECRET_KEY_RE = /password|secret|token/i;
-/** Deep copy with password/secret/token-named values replaced by "[redacted]" (only whether they are set stays visible). */
+const AGC_SECRET_KEY_RE = /passw|pwd|secret|token|credential|private|signature/i;
+/** Deep copy with non-empty string/number values under secret-named keys replaced by "[redacted]" (only whether they are set stays visible). */
 export function redactAgcSecrets(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(redactAgcSecrets);
   if (value && typeof value === "object") {
     return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [
       k,
-      AGC_SECRET_KEY_RE.test(k) && v !== null && v !== undefined && v !== "" ? "[redacted]" : redactAgcSecrets(v),
+      AGC_SECRET_KEY_RE.test(k) && ((typeof v === "string" && v !== "") || typeof v === "number") ? "[redacted]" : redactAgcSecrets(v),
     ]));
   }
   return value;
@@ -116,7 +116,8 @@ export function redactAgcSecrets(value: unknown): unknown {
 /**
  * Huawei's full v3 app-info answer (app, language, device and audit info) for
  * one release lane: 1 = store listing, 6 = invitation test (needs versionId).
- * Read-only; secrets such as the reviewer test-account password are redacted.
+ * Read-only; values under secret-named keys (e.g. the reviewer test-account
+ * password) are redacted. Other fields, including contact details, are returned.
  * https://developer.huawei.com/consumer/cn/doc/app/agc-help-publish-api-appinfo-query-0000002236041422
  */
 export async function getAgcAppInfo(auth: AgcAuth, appId: string, releaseType: number, versionId?: string, fetchImpl: typeof fetch = fetch) {
