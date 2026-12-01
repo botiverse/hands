@@ -509,6 +509,9 @@ export async function handleSubmitAgcInvitationTest(c: AdminContext) {
   } catch (error) {
     // Huawei's own message (and code) is what the caller needs to act on; the
     // submission stays `ready`, so the request can be repeated once fixed.
+    // Anything else (e.g. a D1 failure after Huawei accepted) keeps the
+    // logged 500, which does not claim Huawei rejected the submit.
+    if (!(error instanceof AgcApiError)) throw error;
     return agcError(c, error, "AppGallery invitation-test submission failed");
   }
 }

@@ -337,6 +337,22 @@ describe("handleSubmitAgcInvitationTest group selection", () => {
     expect(f.events).toEqual([]);
   });
 
+  it("names the test-window step when Huawei rejects the group update", async () => {
+    const { routes, calls } = await loadRoutes([{ ret: { code: 1, msg: "group invalid" } }]);
+    const f = fakeDb({ ...base, state: "ready", provider_state_json: "{}" });
+    const res = await routes.handleSubmitAgcInvitationTest(ctx(f.db, { appId: "app-1", submissionId: "sub-1" }, { group_id: "g1" }));
+    expect(await res.json()).toEqual({ error: "Setting the invitation-test window and groups failed: group invalid (HTTP 200, code 1)" });
+    expect(calls.some((u) => u.includes("/version/submit"))).toBe(false);
+    expect(f.submission.state).toBe("ready");
+  });
+
+  it("does not report a local failure after Huawei accepted as a Huawei rejection", async () => {
+    const { routes } = await loadRoutes([{ ret: { code: 0 } }, { ret: { code: 0 } }]);
+    const f = fakeDb({ ...base, state: "ready", provider_state_json: "{}" });
+    const failing = { ...f.db, batch: async () => { throw new Error("D1 unavailable"); } };
+    await expect(routes.handleSubmitAgcInvitationTest(ctx(failing, { appId: "app-1", submissionId: "sub-1" }, { group_id: "g1" }))).rejects.toThrow("D1 unavailable");
+  });
+
   it("defaults to the only group when exactly one exists", async () => {
     const { routes } = await loadRoutes([
       { rtnCode: 0, groups: [{ groupId: "g1", groupName: "Botiverse" }] },
