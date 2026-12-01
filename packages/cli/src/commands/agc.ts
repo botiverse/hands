@@ -156,8 +156,8 @@ export function registerAgcCommands(program: Command): void {
     .command("info <appIdOrSlug>")
     .description("Set app-level store information of the listing draft: developer and contacts, filing, distribution countries, encryption, AI declaration, categories. Copy from another app with --from and/or set fields with --set.")
     .option("--from <appIdOrSlug>", `Copy these fields from another app's AppGallery listing (you need admin on both): ${AGC_INFO_COPY_FIELDS.join(", ")}.`)
-    .option("--set <field=value...>", "Set a field; the value is JSON when it parses (numbers, arrays, objects), text otherwise. E.g. kindMainTag=15000007 'kindSubTags=[15000005]'.")
-    .option("--dry-run", "Only list the fields that would be written.", false)
+    .option("--set <field=value...>", "Set a field. Number, array and object fields take JSON (kindMainTag=15000007 'kindSubTags=[15000005]'); text fields take the text as is.")
+    .option("--dry-run", "Only print the fields and values that would be written.", false)
     .option("--json", "Output JSON.", false)
     .action(async (appIdOrSlug: string, opts: { from?: string; set?: string[]; dryRun?: boolean; json?: boolean }) => {
       const fields: Record<string, unknown> = {};
@@ -172,7 +172,8 @@ export function registerAgcCommands(program: Command): void {
       }
       if (Object.keys(fields).length === 0) throw new Error("Nothing to set: give --from and/or --set.");
       if (opts.dryRun) {
-        console.log(`Would set on ${appIdOrSlug}: ${Object.keys(fields).join(", ")}`);
+        console.log(`Would set on ${appIdOrSlug}:`);
+        for (const [key, value] of Object.entries(fields)) console.log(`  ${key} = ${JSON.stringify(value)}`);
         return;
       }
       const appId = await resolveAppId(appIdOrSlug);
@@ -435,12 +436,18 @@ export function pickAgcInfoFields(info: Record<string, unknown>): Record<string,
   return out;
 }
 
+/** Fields whose `--set` value is JSON (numbers, arrays, objects); every other field keeps the text as is, so an ID number stays exact. */
+const AGC_INFO_JSON_FIELDS = new Set([
+  "deviceTypes", "harmonyChildType", "kindMainTag", "kindSubTags", "appNetType", "encrypted", "customInfo",
+  "registeredDclType", "registeredIdType", "registeredEntity", "isAiGenerate", "aiTypes", "appReviewPhoneInfo", "appReviewEmailInfo",
+]);
 export function parseAgcInfoAssignment(entry: string): [string, unknown] {
   const at = entry.indexOf("=");
   if (at <= 0) throw new Error(`--set expects field=value, got ${entry}`);
   const key = entry.slice(0, at).trim();
   const raw = entry.slice(at + 1);
-  try { return [key, JSON.parse(raw)]; } catch { return [key, raw]; }
+  if (!AGC_INFO_JSON_FIELDS.has(key)) return [key, raw];
+  try { return [key, JSON.parse(raw)]; } catch { throw new Error(`--set ${key} needs a JSON value (number, array or object), got ${raw}`); }
 }
 
 function parseDeviceType(raw: string): number {

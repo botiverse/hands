@@ -50,6 +50,9 @@ describe("listing info helpers", () => {
     expect(parseAgcInfoAssignment("kindMainTag=15000007")).toEqual(["kindMainTag", 15000007]);
     expect(parseAgcInfoAssignment("kindSubTags=[15000005]")).toEqual(["kindSubTags", [15000005]]);
     expect(parseAgcInfoAssignment("developerWebsite=https://x.y/?a=b")).toEqual(["developerWebsite", "https://x.y/?a=b"]);
+    expect(parseAgcInfoAssignment("registeredIdNumber=110101199003071234")).toEqual(["registeredIdNumber", "110101199003071234"]);
+    expect(parseAgcInfoAssignment("developerNameEn=true")).toEqual(["developerNameEn", "true"]);
+    expect(() => parseAgcInfoAssignment("kindMainTag=abc")).toThrow(/needs a JSON value/);
     expect(() => parseAgcInfoAssignment("nope")).toThrow(/field=value/);
   });
 });

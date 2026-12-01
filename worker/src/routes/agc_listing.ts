@@ -1,5 +1,5 @@
 import { insertAuditLog } from "../lib/permissions";
-import { AGC_APP_INFO_FIELDS, getAgcAppInfo, requestAgcUpload, testVersionListingFromDraft, updateAgcAppInfo, updateAgcFileInfo, updateAgcLanguageInfo, updateAgcTestVersionListing, uploadAgcObject, type AgcAppInfoField, type AgcAuth } from "../lib/agc_api";
+import { AGC_APP_INFO_FIELDS, agcAppInfoTypeError, containsRedactedPlaceholder, getAgcAppInfo, requestAgcUpload, testVersionListingFromDraft, updateAgcAppInfo, updateAgcFileInfo, updateAgcLanguageInfo, updateAgcTestVersionListing, uploadAgcObject, type AgcAppInfoField, type AgcAuth } from "../lib/agc_api";
 import { agcError, resolveAgcAuth, resolveAgcExternalApp, type AdminContext } from "./agc_testing";
 
 /**
@@ -212,6 +212,12 @@ export async function handleUpdateAgcListingInfo(c: AdminContext) {
   if (unknown.length) return c.json({ error: `unknown or unsupported field: ${unknown[0]}` }, 400);
   const fields = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined && v !== null)) as Partial<Record<AgcAppInfoField, unknown>>;
   if (Object.keys(fields).length === 0) return c.json({ error: "set at least one app info field" }, 400);
+  for (const [key, value] of Object.entries(fields)) {
+    const typeError = agcAppInfoTypeError(key, value);
+    if (typeError) return c.json({ error: typeError }, 400);
+  }
+  // A value copied from a redacted read must never be written back as the placeholder.
+  if (containsRedactedPlaceholder(fields)) return c.json({ error: "a value is a [redacted] placeholder; set that field explicitly" }, 400);
   if (fields.encrypted !== undefined && fields.encrypted !== 0 && fields.encrypted !== 1) return c.json({ error: "encrypted must be 0 or 1" }, 400);
   if (fields.publishCountry !== undefined && (typeof fields.publishCountry !== "string" || !fields.publishCountry.trim() || fields.publishCountry.trim() === "OTHER")) {
     return c.json({ error: "publishCountry must be comma-separated country codes (not only OTHER)" }, 400);
@@ -233,10 +239,18 @@ export async function handleUpdateAgcListingInfo(c: AdminContext) {
       const info = (await getAgcAppInfo(auth, externalAppId, 1)).appInfo;
       after = info && typeof info === "object" ? info as Record<string, unknown> : null;
     } catch { /* the write succeeded */ }
-    // Fields Huawei did not keep (it may ignore a field silently).
-    const missing = after ? Object.keys(fields).filter((key) => after![key] === undefined || after![key] === null || after![key] === "") : null;
+    // Fields whose read-back value differs from what was sent (Huawei may ignore a field silently).
+    const missing = after ? Object.keys(fields).filter((key) => canonicalJson(after![key]) !== canonicalJson((fields as Record<string, unknown>)[key])) : null;
     return c.json({ agc_app_id: externalAppId, updated: Object.keys(fields), not_kept: missing, app_info: after });
   } catch (error) {
     return agcError(c, error, "AppGallery app information update failed");
   }
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson((value as Record<string, unknown>)[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
 }

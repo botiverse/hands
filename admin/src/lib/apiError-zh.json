@@ -614,5 +614,6 @@
   "publishCountry must be comma-separated country codes (not only OTHER)": "publishCountry 必须是逗号分隔的国家/地区代码（不能只有 OTHER）",
   "publishCountry is required: AppGallery has none for this app yet": "需要提供 publishCountry：AppGallery 中该应用尚未设置",
   "encrypted is required: AppGallery has none for this app yet": "需要提供 encrypted：AppGallery 中该应用尚未设置",
-  "AppGallery app information update failed": "AppGallery 应用信息更新失败"
+  "AppGallery app information update failed": "AppGallery 应用信息更新失败",
+  "a value is a [redacted] placeholder; set that field explicitly": "某个值是 [redacted] 占位符；请显式设置该字段"
 }

@@ -353,7 +353,9 @@ describe("listing info route", () => {
 
   it("refuses unknown fields, the review test account and bad values before calling Huawei", async () => {
     const { routes, calls } = await load([]);
-    for (const body of [{}, [], { testUserPassword: "x" }, { foo: 1 }, { encrypted: 2 }, { publishCountry: "OTHER" }]) {
+    for (const body of [{}, [], { testUserPassword: "x" }, { foo: 1 }, { encrypted: 2 }, { publishCountry: "OTHER" },
+      { registeredIdNumber: 110101199003071234 }, { kindMainTag: "15000007" }, { kindSubTags: 1 }, { customInfo: "x" },
+      { customInfo: { phone: "1", token: "[redacted]" } }]) {
       expect((await routes.handleUpdateAgcListingInfo(ctx(body))).status).toBe(400);
     }
     expect(calls).toEqual([]);
@@ -364,15 +366,16 @@ describe("listing info route", () => {
       appids,
       { ret: { code: 0 }, appInfo: { publishCountry: "CN", encrypted: 1, deviceTypes: [{ deviceType: 4, appAdapters: "5" }] } },
       { ret: { code: 0 } },
-      { ret: { code: 0 }, appInfo: { publishCountry: "CN", encrypted: 1, developerNameCn: "公司", kindMainTag: 15000007 } },
+      { ret: { code: 0 }, appInfo: { publishCountry: "CN", encrypted: 1, developerNameCn: "旧公司", kindMainTag: 15000007, customInfo: { phone: "1", email: "e" } } },
     ]);
-    const res = await routes.handleUpdateAgcListingInfo(ctx({ developerNameCn: "公司", kindMainTag: 15000007, contentRate: "{}" }));
+    const res = await routes.handleUpdateAgcListingInfo(ctx({ developerNameCn: "公司", kindMainTag: 15000007, contentRate: "{}", customInfo: { email: "e", phone: "1" } }));
     expect(res.status).toBe(200);
     expect(calls[2]?.url).toBe("https://connect-api.cloud.huawei.com/api/publish/v3/app-info?appId=agc-1");
     expect(calls[2]?.init.method).toBe("PUT");
-    expect(JSON.parse(String(calls[2]?.init.body))).toEqual({ deviceTypes: [{ deviceType: 4, appAdapters: "5" }], developerNameCn: "公司", kindMainTag: 15000007, contentRate: "{}", publishCountry: "CN", encrypted: 1 });
-    expect(await res.json()).toMatchObject({ updated: ["developerNameCn", "kindMainTag", "contentRate"], not_kept: ["contentRate"] });
-    expect(audits).toEqual([{ app_id: "a", action: "agc_listing.info", payload: { agc_app_id: "agc-1", fields: ["developerNameCn", "kindMainTag", "contentRate"] } }]);
+    expect(JSON.parse(String(calls[2]?.init.body))).toEqual({ deviceTypes: [{ deviceType: 4, appAdapters: "5" }], developerNameCn: "公司", kindMainTag: 15000007, contentRate: "{}", customInfo: { email: "e", phone: "1" }, publishCountry: "CN", encrypted: 1 });
+    // A stale value counts as not kept; key order does not matter.
+    expect(await res.json()).toMatchObject({ updated: ["developerNameCn", "kindMainTag", "contentRate", "customInfo"], not_kept: ["developerNameCn", "contentRate"] });
+    expect(audits).toEqual([{ app_id: "a", action: "agc_listing.info", payload: { agc_app_id: "agc-1", fields: ["developerNameCn", "kindMainTag", "contentRate", "customInfo"] } }]);
   });
 
   it("asks for publishCountry and encrypted when AppGallery has none", async () => {

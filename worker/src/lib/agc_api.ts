@@ -646,15 +646,33 @@ export async function updateAgcTestVersionListing(auth: AgcAuth, appId: string, 
  * The review test account (testUserName/testUserPassword) is deliberately
  * not here: it is a credential.
  */
-export const AGC_APP_INFO_FIELDS = [
-  "defaultLang", "deviceTypes", "harmonyChildType", "kindMainTag", "kindSubTags", "appNetType", "contentRate",
-  "publishCountry", "encrypted",
-  "developerNameCn", "developerNameEn", "developerWebsite", "customInfo",
-  "privacyPolicy", "privacyRightsUrl", "userAgreementUrl",
-  "registeredDclType", "registeredIdType", "registeredIdNumber", "registeredEntity", "registeredEntityName",
-  "isAiGenerate", "aiTypes", "appRemark", "appReviewName", "appReviewPhoneInfo", "appReviewEmailInfo",
-] as const;
-export type AgcAppInfoField = typeof AGC_APP_INFO_FIELDS[number];
+export const AGC_APP_INFO_FIELD_TYPES = {
+  defaultLang: "string", deviceTypes: "array", harmonyChildType: "integer", kindMainTag: "integer", kindSubTags: "array",
+  appNetType: "integer", contentRate: "string", publishCountry: "string", encrypted: "integer",
+  developerNameCn: "string", developerNameEn: "string", developerWebsite: "string", customInfo: "object",
+  privacyPolicy: "string", privacyRightsUrl: "string", userAgreementUrl: "string",
+  registeredDclType: "integer", registeredIdType: "integer", registeredIdNumber: "string", registeredEntity: "integer", registeredEntityName: "string",
+  isAiGenerate: "integer", aiTypes: "array", appRemark: "string", appReviewName: "string", appReviewPhoneInfo: "object", appReviewEmailInfo: "object",
+} as const;
+export const AGC_APP_INFO_FIELDS = Object.keys(AGC_APP_INFO_FIELD_TYPES) as Array<keyof typeof AGC_APP_INFO_FIELD_TYPES>;
+/** The value's type matches the field's; null when it does. */
+export function agcAppInfoTypeError(field: string, value: unknown): string | null {
+  const type = (AGC_APP_INFO_FIELD_TYPES as Record<string, string>)[field];
+  const ok = type === "string" ? typeof value === "string"
+    : type === "integer" ? Number.isSafeInteger(value)
+    : type === "array" ? Array.isArray(value)
+    : type === "object" ? value !== null && typeof value === "object" && !Array.isArray(value)
+    : false;
+  return ok ? null : `${field} must be ${type === "integer" ? "an integer" : `a${type === "array" || type === "object" ? "n" : ""} ${type}`}`;
+}
+/** True when a "[redacted]" placeholder from a redacted read appears anywhere in the value. */
+export function containsRedactedPlaceholder(value: unknown): boolean {
+  if (value === "[redacted]") return true;
+  if (Array.isArray(value)) return value.some(containsRedactedPlaceholder);
+  if (value && typeof value === "object") return Object.values(value).some(containsRedactedPlaceholder);
+  return false;
+}
+export type AgcAppInfoField = keyof typeof AGC_APP_INFO_FIELD_TYPES;
 
 /**
  * PUT v3 app-info for the store-listing draft. Huawei requires publishCountry
