@@ -72,6 +72,22 @@ export function registerAgcCommands(program: Command): void {
     });
 
   agc
+    .command("app-info <appIdOrSlug>")
+    .description("Show AppGallery's app/version metadata (languages, device types, files, audit) as JSON. Read-only; secret-named fields are redacted, contact details are shown.")
+    .option("--submission <submissionId>", "Read the invitation-test version of this Hands submission (release type 6).")
+    .option("--release-type <n>", "1 = store listing (default), 6 = invitation test (needs --version-id or --submission).")
+    .option("--version-id <id>", "AGC version id (for release type 6).")
+    .action(async (appIdOrSlug: string, opts: { submission?: string; releaseType?: string; versionId?: string }) => {
+      const appId = await resolveAppId(appIdOrSlug);
+      const query = new URLSearchParams();
+      if (opts.submission) query.set("submission_id", opts.submission);
+      if (opts.releaseType) query.set("release_type", opts.releaseType);
+      if (opts.versionId) query.set("version_id", opts.versionId);
+      const qs = query.toString();
+      console.log(JSON.stringify(await apiRequest(`/api/apps/${appId}/agc-app-info${qs ? `?${qs}` : ""}`), null, 2));
+    });
+
+  agc
     .command("group-create <appIdOrSlug>")
     .description("Create an AGC invitation-test group (external by default; internal groups need AppTest invitations enabled by Huawei).")
     .requiredOption("--name <name>", "Group name (1-50 characters, unique in the app).")

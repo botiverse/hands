@@ -223,9 +223,46 @@ describe("AGC group/tester routes", () => {
     expect(JSON.parse(String(calls[1]?.init.body))).toEqual({ deleteTesterIds: ["41", "42"], groupId: "g1" });
   });
 
+  it("app-info: rejects bad or conflicting parameters before calling Huawei", async () => {
+    const { routes, calls } = await load([]);
+    for (const q of [{ release_type: "abc" }, { release_type: "2" }, { release_type: "6.0" }, { release_type: "6" }, { release_type: "1", version_id: "v" }, { submission_id: "s", release_type: "1" }, { submission_id: "s", version_id: "v" }]) {
+      expect((await routes.handleGetAgcAppInfo(ctx({ appId: "a", ...q }))).status).toBe(400);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("app-info: a submission reads its own test version; another app's submission is not found", async () => {
+    const { routes, calls } = await load([{ ret: { code: 0 }, appInfo: { releaseState: 4 } }]);
+    const db = (row: unknown) => ({ prepare: () => ({ bind: (...args: unknown[]) => ({ first: async () => (args[1] === "a" ? row : null) }) }) });
+    const c = (appId: string) => ({ ...(ctx({ appId, submission_id: "s1" }) as object), env: { DB: db({ external_app_id: "agc-1", external_version_id: "ver-9" }), AGC_CRED_ENC_KEY: "k" } }) as never;
+    expect((await routes.handleGetAgcAppInfo(c("other"))).status).toBe(404);
+    const res = await routes.handleGetAgcAppInfo(c("a"));
+    expect(await res.json()).toEqual({ agc_app_id: "agc-1", release_type: 6, version_id: "ver-9", app_info: { appInfo: { releaseState: 4 } } });
+    expect(calls[0]?.url).toBe("https://connect-api.cloud.huawei.com/api/publish/v3/app-info?appId=agc-1&releaseType=6&versionId=ver-9");
+  });
+
+  it("app-info: Huawei failures surface through the AGC error path", async () => {
+    const { routes } = await load([appids(), { ret: { code: 1, msg: "no permission" } }]);
+    const res = await routes.handleGetAgcAppInfo(ctx({ appId: "a" }));
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "no permission (HTTP 200, code 1)" });
+  });
+
   it("rejects a group id that cannot be a Huawei id", async () => {
     const { routes, calls } = await load([]);
     expect((await routes.handleListAgcTesters(ctx({ appId: "a", groupId: "a/b" }))).status).toBe(400);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("AGC app info", () => {
+  it("reads the v3 app-info lane and redacts secrets", async () => {
+    const { getAgcAppInfo, redactAgcSecrets } = await import("../src/lib/agc_api");
+    const f = mock({ ret: { code: 0 }, appInfo: { defaultLang: "zh-CN", testUserName: "reviewer", testUserPassword: "hunter2", deviceTypes: [] }, languages: [{ lang: "zh-CN" }] });
+    const info = await getAgcAppInfo(auth, "app-1", 6, "ver-1", f as unknown as typeof fetch);
+    expect(call(f)[0]).toBe("https://connect-api.cloud.huawei.com/api/publish/v3/app-info?appId=app-1&releaseType=6&versionId=ver-1");
+    expect(info).toEqual({ appInfo: { defaultLang: "zh-CN", testUserName: "reviewer", testUserPassword: "[redacted]", deviceTypes: [] }, languages: [{ lang: "zh-CN" }] });
+    expect(redactAgcSecrets({ a: [{ clientSecret: "x", accessToken: "", testPwd: "p", privateKey: "k", pwdRequired: false }] }))
+      .toEqual({ a: [{ clientSecret: "[redacted]", accessToken: "", testPwd: "[redacted]", privateKey: "[redacted]", pwdRequired: false }] });
   });
 });

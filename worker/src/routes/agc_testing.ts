@@ -3,7 +3,7 @@ import type { Context } from "hono";
 import { currentActor, type AdminEnv } from "../middleware/auth";
 import { insertAuditLog } from "../lib/permissions";
 import { agcCredentialKind, getAgcCredentials, type AgcApiClientCredential, type AgcServiceAccountCredential } from "../lib/agc_credentials";
-import { addAgcTestPackage, AgcApiError, bindAgcTestPackage, createAgcInvitationVersion, createAgcServiceAccountJwt, exchangeAgcApiClientToken, AGC_PACKAGE_FAILED, AGC_PACKAGE_OK, getAgcCompileStatus, getAgcReviewStatus, getAgcTestVersionStatus, assessAgcTestVersionStatus, agcTestVersionSnapshot, loadAgcBuildExpectation, listAgcTestGroups, createAgcTestGroup, deleteAgcTestGroup, listAgcTesters, addAgcTester, removeAgcTesters, AGC_TESTER_DELETE_MAX, type AgcAuth, type AgcTestGroupType, requestAgcUpload, resolveAgcAppId, submitAgcTestVersion, updateAgcOpenTest, uploadAgcObject } from "../lib/agc_api";
+import { addAgcTestPackage, AgcApiError, bindAgcTestPackage, createAgcInvitationVersion, createAgcServiceAccountJwt, exchangeAgcApiClientToken, AGC_PACKAGE_FAILED, AGC_PACKAGE_OK, getAgcCompileStatus, getAgcReviewStatus, getAgcTestVersionStatus, assessAgcTestVersionStatus, agcTestVersionSnapshot, loadAgcBuildExpectation, listAgcTestGroups, getAgcAppInfo, createAgcTestGroup, deleteAgcTestGroup, listAgcTesters, addAgcTester, removeAgcTesters, AGC_TESTER_DELETE_MAX, type AgcAuth, type AgcTestGroupType, requestAgcUpload, resolveAgcAppId, submitAgcTestVersion, updateAgcOpenTest, uploadAgcObject } from "../lib/agc_api";
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
 type Submission = { id: string; app_id: string; build_id: string; state: string; external_app_id: string; external_version_id: string; external_package_id: string; provider_state_json: string; error_message: string | null; created_at: number; updated_at: number };
@@ -364,6 +364,41 @@ function agcError(c: AdminContext, error: unknown, fallback: string) {
 
 // Huawei documents String(32) ids; allow some slack, the value is always URL-encoded.
 const AGC_GROUP_ID_RE = /^[^\s/?#]{1,128}$/;
+
+/**
+ * GET ?release_type=1|6&version_id=…|submission_id=… — Huawei's app/version
+ * metadata as AGC holds it (read-only). `submission_id` reads the invitation
+ * test version of that Hands submission.
+ */
+export async function handleGetAgcAppInfo(c: AdminContext) {
+  const submissionId = (c.req.query("submission_id") ?? "").trim();
+  const releaseTypeRaw = (c.req.query("release_type") ?? "").trim();
+  let versionId = (c.req.query("version_id") ?? "").trim() || undefined;
+  if (releaseTypeRaw && releaseTypeRaw !== "1" && releaseTypeRaw !== "6") return c.json({ error: "release_type must be 1 or 6" }, 400);
+  if (submissionId && (versionId || releaseTypeRaw === "1")) return c.json({ error: "submission_id cannot be combined with version_id or release_type 1" }, 400);
+  let releaseType = releaseTypeRaw ? Number(releaseTypeRaw) : submissionId ? 6 : 1;
+  if (releaseType === 1 && versionId) return c.json({ error: "version_id applies to release_type 6 only" }, 400);
+  if (releaseType === 6 && !versionId && !submissionId) return c.json({ error: "release_type 6 needs version_id or submission_id" }, 400);
+  try {
+    let externalAppId: string;
+    let auth: AgcAuth;
+    if (submissionId) {
+      const sub = await c.env.DB.prepare("SELECT external_app_id, external_version_id FROM market_submissions WHERE id=?1 AND app_id=?2")
+        .bind(submissionId, c.req.param("appId") ?? "").first<{ external_app_id: string | null; external_version_id: string | null }>();
+      if (!sub?.external_app_id || !sub.external_version_id) return c.json({ error: "submission not found or has no AGC test version" }, 404);
+      auth = await resolveAgcAuth(c);
+      externalAppId = sub.external_app_id;
+      versionId = sub.external_version_id;
+      releaseType = 6;
+    } else {
+      ({ auth, externalAppId } = await resolveAgcExternalApp(c));
+    }
+    const info = await getAgcAppInfo(auth, externalAppId, releaseType, versionId);
+    return c.json({ agc_app_id: externalAppId, release_type: releaseType, version_id: versionId ?? null, app_info: info });
+  } catch (error) {
+    return agcError(c, error, "AppGallery app information is unavailable");
+  }
+}
 
 /** GET ?type=external|internal (default external). */
 export async function handleListAgcTestGroups(c: AdminContext) {

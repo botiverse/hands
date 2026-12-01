@@ -1202,6 +1202,14 @@ hands agc groups raft-ohos --internal
 hands agc group-delete raft-ohos <groupId>
 ```
 
+To see the metadata AppGallery holds for the app or a test version (languages,
+device types, files, audit state), read-only; values under secret-named keys such as the reviewer test password are redacted (CLI 0.5.91+):
+
+```bash
+hands agc app-info raft-ohos                              # store listing (release type 1)
+hands agc app-info raft-ohos --submission <submissionId>  # invitation-test version
+```
+
 Huawei adds one tester per request; `tester-add` reports each account and exits
 non-zero when any failed (accounts already added stay added).
 

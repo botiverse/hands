@@ -751,6 +751,13 @@ hands agc groups raft-ohos --internal
 hands agc group-delete raft-ohos <groupId>
 ```
 
+查看 AppGallery 中该应用或测试版本的元数据（语言、设备类型、文件、审核状态），只读；评审测试账号密码等名称含敏感词的字段已脱敏（命令行 0.5.91 及以上版本）：
+
+```bash
+hands agc app-info raft-ohos                              # 应用市场上架信息（releaseType 1）
+hands agc app-info raft-ohos --submission <submissionId>  # 邀请测试版本
+```
+
 华为每次请求只添加一名测试人员；`tester-add` 会逐个报告结果，任一失败时以非零状态退出（已添加的不会回滚）。
 
 `upload` 会复用该构建尚未结束的尝试。状态为 `failed`、`rejected` 或 `stopped` 后再次调用会开始新的尝试（新的 AGC 测试版本）；先前提交保留其历史。失败响应可能留下不确定的提供方操作；再次上传前请先检查提交记录和 Huawei。`hands agc market-status` 也可能记录市场包的最终状态并将通知加入队列，因此收到 401 后不会自动重发。
