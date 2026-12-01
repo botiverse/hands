@@ -19,13 +19,32 @@ export function agcRouteErrorStatus(error: unknown) {
   return 502;
 }
 
-async function resolveAgcExternalApp(c: AdminContext, opts: { exact?: boolean } = {}) {
+/**
+ * The AGC app for group/public-test routes: from the main channel's package
+ * name, or, when that is unset, the AGC app this Hands app already uploaded to
+ * (the latest invitation-test or market-package attempt).
+ */
+async function resolveAgcExternalApp(c: AdminContext, opts: { unique?: boolean } = {}) {
   const appId = c.req.param("appId") ?? "";
   const packageRow = await c.env.DB.prepare(
     "SELECT bundle_id FROM channels WHERE app_id = ?1 AND slug = 'main' LIMIT 1",
   ).bind(appId).first<{ bundle_id: string | null }>();
   const packageName = (packageRow?.bundle_id ?? "").trim();
-  if (!packageName) throw new AgcApiError(400, "No AppGallery package name is set on the main channel.");
+  if (!packageName) {
+    // Distinct AGC apps this Hands app uploaded to, newest first. Changes
+    // refuse when the history names more than one.
+    const known = await c.env.DB.prepare(
+      `SELECT external_app_id, MAX(created_at) AS last_created FROM (
+         SELECT external_app_id, created_at FROM market_submissions WHERE app_id = ?1 AND external_app_id IS NOT NULL AND external_app_id <> ''
+         UNION ALL
+         SELECT external_app_id, created_at FROM agc_market_packages WHERE app_id = ?1 AND external_app_id IS NOT NULL AND external_app_id <> ''
+       ) GROUP BY external_app_id ORDER BY last_created DESC LIMIT 2`,
+    ).bind(appId).all<{ external_app_id: string }>();
+    const ids = (known.results ?? []).map((row) => row.external_app_id);
+    if (ids.length === 0) throw new AgcApiError(400, "No AppGallery package name is set on the main channel.");
+    if (opts.unique && ids.length > 1) throw new AgcApiError(409, "Earlier AGC uploads of this app went to several AGC apps; set the AppGallery package name on the main channel.");
+    return { auth: await resolveAgcAuth(c), externalAppId: ids[0]! };
+  }
   const auth = await resolveAgcAuth(c);
   return { auth, externalAppId: await resolveAgcAppId(auth, packageName, fetch, opts) };
 }
@@ -367,7 +386,7 @@ export async function handleCreateAgcTestGroup(c: AdminContext) {
   const groupType = parseAgcGroupType(body.type);
   if (groupType === null) return c.json({ error: "type must be external or internal" }, 400);
   try {
-    const { auth, externalAppId } = await resolveAgcExternalApp(c, { exact: true });
+    const { auth, externalAppId } = await resolveAgcExternalApp(c, { unique: true });
     const groupId = await createAgcTestGroup(auth, externalAppId, name, groupType);
     await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_test_group.create", payload: { agc_app_id: externalAppId, group_id: groupId, group_name: name, group_type: groupType } });
     return c.json({ agc_app_id: externalAppId, group: { groupId, groupName: name, groupType: groupType === 1 ? "internal" : "external" } }, 201);
@@ -380,7 +399,7 @@ export async function handleDeleteAgcTestGroup(c: AdminContext) {
   const groupId = c.req.param("groupId") ?? "";
   if (!AGC_GROUP_ID_RE.test(groupId)) return c.json({ error: "invalid group id" }, 400);
   try {
-    const { auth, externalAppId } = await resolveAgcExternalApp(c, { exact: true });
+    const { auth, externalAppId } = await resolveAgcExternalApp(c, { unique: true });
     await deleteAgcTestGroup(auth, externalAppId, groupId);
     await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_test_group.delete", payload: { agc_app_id: externalAppId, group_id: groupId } });
     return c.json({ agc_app_id: externalAppId, deleted: groupId });
@@ -435,7 +454,7 @@ export async function handleAddAgcTesters(c: AdminContext) {
   const testers = parseAgcTesterInputs(body.testers);
   if ("error" in testers) return c.json(testers, 400);
   let resolved: { auth: AgcAuth; externalAppId: string };
-  try { resolved = await resolveAgcExternalApp(c, { exact: true }); } catch (error) { return agcError(c, error, "AppGallery is unavailable"); }
+  try { resolved = await resolveAgcExternalApp(c, { unique: true }); } catch (error) { return agcError(c, error, "AppGallery is unavailable"); }
   const results: Array<{ account: string; ok: boolean; error?: string }> = [];
   for (const t of testers) {
     try {
@@ -458,7 +477,7 @@ export async function handleRemoveAgcTesters(c: AdminContext) {
   const ids = Array.isArray(body.tester_ids) ? [...new Set(body.tester_ids.map((v) => typeof v === "string" || typeof v === "number" ? String(v).trim() : ""))] : [];
   if (ids.length === 0 || ids.length > AGC_TESTER_DELETE_MAX || ids.some((id) => !id || id.length > 100)) return c.json({ error: `tester_ids must be 1-${AGC_TESTER_DELETE_MAX} tester ids` }, 400);
   try {
-    const { auth, externalAppId } = await resolveAgcExternalApp(c, { exact: true });
+    const { auth, externalAppId } = await resolveAgcExternalApp(c, { unique: true });
     await removeAgcTesters(auth, externalAppId, groupId, ids);
     await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_tester.remove", payload: { agc_app_id: externalAppId, group_id: groupId, tester_ids: ids } });
     return c.json({ agc_app_id: externalAppId, group_id: groupId, removed: ids.length });
