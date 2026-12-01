@@ -1187,6 +1187,24 @@ hands agc submit raft-ohos <submissionId> --group <groupId>
 hands agc status raft-ohos <submissionId> --events   # or: <buildId> --build
 ```
 
+Test groups and testers (CLI 0.5.90+, app admin role). Groups are external by
+default; internal groups need Huawei to enable AppTest invitations for the app.
+Testers are added by Huawei account, email or phone (`86-<phone>` for external
+groups; `0086<phone>` plus `--uid` for internal groups) and removed by the tester
+id that `testers` prints:
+
+```bash
+hands agc group-create raft-ohos --name "Deck testers"   # prints the group id
+hands agc tester-add raft-ohos <groupId> alice@example.com 86-13800000000
+hands agc testers raft-ohos <groupId>
+hands agc tester-remove raft-ohos <groupId> <testerId>
+hands agc groups raft-ohos --internal
+hands agc group-delete raft-ohos <groupId>
+```
+
+Huawei adds one tester per request; `tester-add` reports each account and exits
+non-zero when any failed (accounts already added stay added).
+
 `upload` reuses an open attempt for the build. After `failed`, `rejected`, or
 `stopped`, it starts a new attempt (a new AGC test version); the earlier
 submission keeps its history. A failed response can leave a provider operation

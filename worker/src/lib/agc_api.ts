@@ -72,18 +72,24 @@ export async function agcJson(auth: AgcAuth, path: string, init: RequestInit = {
     headers: { "content-type": "application/json", ...(auth.clientId ? { client_id: auth.clientId } : {}), authorization: `Bearer ${auth.accessToken}`, ...(init.headers ?? {}) },
   });
   const body = await response.json().catch(() => null) as any;
-  const providerCode = body?.ret?.code ?? body?.rtnCode;
+  // Publishing APIs answer `ret.code`; App Testing member APIs answer `ret.rtnCode`;
+  // App Testing group APIs answer a top-level `rtnCode`.
+  const providerCode = body?.ret?.code ?? body?.ret?.rtnCode ?? body?.rtnCode;
   if (response.status === 401 && auth.clientId) forgetAgcTokens(auth.clientId);
   if (!response.ok || (providerCode !== undefined && String(providerCode) !== "0")) {
-    const providerMessage = body?.ret?.msg || body?.rtnDesc || body?.error_description || body?.error;
-    const suffix = providerCode !== undefined ? `, code ${String(providerCode)}` : "";
+    const providerMessage = body?.ret?.msg || body?.ret?.rtnDesc || body?.rtnDesc || body?.error_description || body?.error;
+    const businessCode = body?.ret?.businessCode ?? body?.businessCode;
+    const business = businessCode !== undefined && businessCode !== null && String(businessCode) !== "0" ? `, business code ${String(businessCode)}` : "";
+    const suffix = providerCode !== undefined ? `, code ${String(providerCode)}${business}` : "";
     throw new AgcApiError(response.status, `${providerMessage || "AGC API request failed"} (HTTP ${response.status}${suffix})`);
   }
   return body;
 }
-export async function resolveAgcAppId(auth: AgcAuth, packageName: string, fetchImpl: typeof fetch = fetch) {
+/** `exact` refuses Huawei's first result when no entry names the package exactly (use it before changing AGC state). */
+export async function resolveAgcAppId(auth: AgcAuth, packageName: string, fetchImpl: typeof fetch = fetch, opts: { exact?: boolean } = {}) {
   const body = await agcJson(auth, `/api/publish/v2/appid-list?packageName=${encodeURIComponent(packageName)}&packageTypes=7`, {}, fetchImpl);
-  const match = body?.appids?.find((item: any) => item?.key === packageName) ?? body?.appids?.[0];
+  const exactMatch = body?.appids?.find((item: any) => item?.key === packageName);
+  const match = opts.exact ? exactMatch : exactMatch ?? body?.appids?.[0];
   if (!match?.value) throw new AgcApiError(404, `No AGC app found for package ${packageName}`);
   return String(match.value);
 }
@@ -338,11 +344,90 @@ export type AgcTestGroup = {
   addedTestersNum?: number;
 };
 
-export async function listAgcTestGroups(auth: AgcAuth, appId: string, fetchImpl: typeof fetch = fetch): Promise<AgcTestGroup[]> {
-  const body = await agcJson(auth, `/api/app-test/v1/test-group/list?current=1&pageSize=100`, {
+/** AGC group type: 0 external (default, any Huawei account), 1 internal (AppTest-only). */
+export type AgcTestGroupType = 0 | 1;
+
+export async function listAgcTestGroups(auth: AgcAuth, appId: string, fetchImpl: typeof fetch = fetch, groupType: AgcTestGroupType = 0): Promise<AgcTestGroup[]> {
+  const body = await agcJson(auth, `/api/app-test/v1/test-group/list?groupType=${groupType}&current=1&pageSize=100`, {
     headers: { appId },
   }, fetchImpl);
   return (body?.groups ?? []) as AgcTestGroup[];
+}
+
+/** https://developer.huawei.com/consumer/cn/doc/app/agc-help-test-api-add-test-group-0000002271160661 */
+export async function createAgcTestGroup(auth: AgcAuth, appId: string, groupName: string, groupType: AgcTestGroupType, fetchImpl: typeof fetch = fetch): Promise<string> {
+  const body = await agcJson(auth, `/api/app-test/v1/test-group`, {
+    method: "POST",
+    headers: { appId },
+    body: JSON.stringify({ groupName, groupType }),
+  }, fetchImpl);
+  const groupId = typeof body?.groupId === "string" ? body.groupId : body?.groupId != null ? String(body.groupId) : "";
+  if (!groupId) throw new AgcApiError(502, "AGC did not return a test group id");
+  return groupId;
+}
+
+/** https://developer.huawei.com/consumer/cn/doc/app/agc-help-test-api-delete-test-group-0000002236041534 */
+export async function deleteAgcTestGroup(auth: AgcAuth, appId: string, groupId: string, fetchImpl: typeof fetch = fetch): Promise<void> {
+  await agcJson(auth, `/api/app-test/v1/publish-api/test-group?groupId=${encodeURIComponent(groupId)}`, {
+    method: "DELETE",
+    headers: { appId },
+  }, fetchImpl);
+}
+
+export type AgcTester = {
+  id: string;
+  hwAccount?: string;
+  nickName?: string;
+  joinType?: number;
+  joinTime?: number | string;
+  latestInstallTime?: number | string;
+  versionName?: string;
+  versionCode?: number | string;
+};
+
+export const AGC_TESTER_PAGE_SIZE = 100;
+export const AGC_TESTER_MAX_PAGES = 50;
+
+/** https://developer.huawei.com/consumer/cn/doc/app/agc-help-test-api-query-test-group-user-0000002271160665 */
+export async function listAgcTesters(auth: AgcAuth, appId: string, groupId: string, fetchImpl: typeof fetch = fetch): Promise<{ group: AgcTestGroup | null; testers: AgcTester[]; truncated: boolean }> {
+  const testers: AgcTester[] = [];
+  let group: AgcTestGroup | null = null;
+  for (let current = 1; current <= AGC_TESTER_MAX_PAGES; current++) {
+    const query = new URLSearchParams({ groupId, current: String(current), pageSize: String(AGC_TESTER_PAGE_SIZE), orderByAddTime: "1" });
+    const body = await agcJson(auth, `/api/publish/v2/test/group?${query}`, { headers: { appId } }, fetchImpl);
+    group ??= body?.groupInfo ?? null;
+    const page = Array.isArray(body?.testerInfo) ? body.testerInfo as AgcTester[] : [];
+    testers.push(...page.map((t) => ({ ...t, id: String(t.id) })));
+    const totalPage = Number(body?.pageInfo?.totalPage ?? 0);
+    if (page.length === 0 || !Number.isFinite(totalPage) || current >= totalPage) return { group, testers, truncated: false };
+  }
+  return { group, testers, truncated: true };
+}
+
+/** https://developer.huawei.com/consumer/cn/doc/app/agc-help-test-api-add-test-group-user-0000002236201338 — one account per call. */
+export async function addAgcTester(auth: AgcAuth, appId: string, input: { groupId: string; hwAccount: string; nickName?: string | undefined; uid?: string | undefined }, fetchImpl: typeof fetch = fetch): Promise<void> {
+  await agcJson(auth, `/api/publish/v2/test/user`, {
+    method: "POST",
+    headers: { appId },
+    body: JSON.stringify({
+      groupId: input.groupId,
+      hwAccount: input.hwAccount,
+      ...(input.nickName ? { nickName: input.nickName } : {}),
+      ...(input.uid ? { uid: input.uid } : {}),
+    }),
+  }, fetchImpl);
+}
+
+export const AGC_TESTER_DELETE_MAX = 100;
+
+/** https://developer.huawei.com/consumer/cn/doc/app/agc-help-test-api-delete-test-group-user-0000002271000721 */
+export async function removeAgcTesters(auth: AgcAuth, appId: string, groupId: string, testerIds: string[], fetchImpl: typeof fetch = fetch): Promise<void> {
+  if (testerIds.length === 0 || testerIds.length > AGC_TESTER_DELETE_MAX) throw new AgcApiError(400, `Pass 1-${AGC_TESTER_DELETE_MAX} tester ids`);
+  await agcJson(auth, `/api/publish/v2/test/user`, {
+    method: "DELETE",
+    headers: { appId },
+    body: JSON.stringify({ deleteTesterIds: testerIds, groupId }),
+  }, fetchImpl);
 }
 
 export function invitationTestWindow(now = Date.now(), groupIds: string[] = []) {

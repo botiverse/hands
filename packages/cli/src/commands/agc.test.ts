@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatSubmission, type AgcSubmission } from "./agc.js";
+import { formatAgcTester, formatSubmission, type AgcSubmission } from "./agc.js";
 
 const base: AgcSubmission = {
   id: "sub-1", build_id: "b-1", state: "rejected", external_app_id: "a", external_version_id: "v",
@@ -18,5 +18,12 @@ describe("agc status output", () => {
     const out = formatSubmission({ ...base, state: "failed", error_message: "compile failed" }, "timeout");
     expect(out).toContain("error:              compile failed");
     expect(out).toContain("could not refresh from Huawei: timeout");
+  });
+});
+
+describe("agc tester output", () => {
+  it("shows id, account, nickname and installed version", () => {
+    expect(formatAgcTester({ id: "41", hwAccount: "a@example.com", nickName: "A", versionName: "0.1.3", versionCode: 103 })).toBe("41\ta@example.com\tA\t0.1.3 (103)");
+    expect(formatAgcTester({ id: "42" })).toBe("42\t-\t-\tnot installed");
   });
 });
