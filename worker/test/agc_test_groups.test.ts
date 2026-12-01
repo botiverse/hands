@@ -123,9 +123,10 @@ describe("AGC group/tester routes", () => {
     }));
     return { routes: await import("../src/routes/agc_testing"), calls };
   }
-  function ctx(params: Record<string, string>, body: unknown = {}, bundleId: string | null = "build.raft.deck", knownAgcApp: string | null = null) {
+  function ctx(params: Record<string, string>, body: unknown = {}, bundleId: string | null = "build.raft.deck", knownAgcApps: string[] = []) {
     const db = { prepare: (sql: string) => ({ bind: () => ({
-      first: async () => (sql.includes("FROM channels") ? { bundle_id: bundleId } : knownAgcApp ? { external_app_id: knownAgcApp } : null),
+      first: async () => (sql.includes("FROM channels") ? { bundle_id: bundleId } : null),
+      all: async () => ({ results: knownAgcApps.map((external_app_id) => ({ external_app_id })) }),
       run: async () => ({ meta: { changes: 1 } }),
     }) }) };
     return {
@@ -154,7 +155,7 @@ describe("AGC group/tester routes", () => {
 
   it("uses the AGC app of an earlier upload when the main channel has no package name", async () => {
     const { routes, calls } = await load([{ ret: { rtnCode: 0 }, testerInfo: [], pageInfo: { totalPage: 0 } }]);
-    const res = await routes.handleListAgcTesters(ctx({ appId: "a", groupId: "g1" }, {}, null, "agc-77"));
+    const res = await routes.handleListAgcTesters(ctx({ appId: "a", groupId: "g1" }, {}, null, ["agc-77"]));
     expect(res.status).toBe(200);
     expect(calls.map((c) => c.url.split("?")[0])).toEqual(["https://connect-api.cloud.huawei.com/api/publish/v2/test/group"]);
     expect(calls[0]?.init.headers).toMatchObject({ appId: "agc-77" });
@@ -165,6 +166,19 @@ describe("AGC group/tester routes", () => {
     expect((await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: " " }))).status).toBe(400);
     expect((await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: "x", type: "other" }))).status).toBe(400);
     expect(calls).toEqual([]);
+  });
+
+  it("refuses changes when earlier uploads went to several AGC apps and no package name is set", async () => {
+    const { routes, calls } = await load([]);
+    const res = await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: "Deck" }, null, ["agc-new", "agc-old"]));
+    expect(res.status).toBe(409);
+    expect(calls).toEqual([]);
+  });
+
+  it("accepts the entry keyed by the package name among several", async () => {
+    const { routes, calls } = await load([{ ret: { code: 0 }, appids: [{ key: "Other", value: "agc-2" }, { key: "build.raft.deck", value: "agc-1" }] }, { rtnCode: 0, groupId: "g9" }]);
+    expect((await routes.handleCreateAgcTestGroup(ctx({ appId: "a" }, { name: "Deck" }))).status).toBe(201);
+    expect(calls[1]?.init.headers).toMatchObject({ appId: "agc-1" });
   });
 
   it("does not change groups when Huawei returns several apps for the package", async () => {

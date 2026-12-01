@@ -31,15 +31,19 @@ async function resolveAgcExternalApp(c: AdminContext, opts: { unique?: boolean }
   ).bind(appId).first<{ bundle_id: string | null }>();
   const packageName = (packageRow?.bundle_id ?? "").trim();
   if (!packageName) {
+    // Distinct AGC apps this Hands app uploaded to, newest first. Changes
+    // refuse when the history names more than one.
     const known = await c.env.DB.prepare(
-      `SELECT external_app_id FROM (
-         SELECT external_app_id, updated_at FROM market_submissions WHERE app_id = ?1 AND external_app_id IS NOT NULL AND external_app_id <> ''
+      `SELECT external_app_id, MAX(created_at) AS last_created FROM (
+         SELECT external_app_id, created_at FROM market_submissions WHERE app_id = ?1 AND external_app_id IS NOT NULL AND external_app_id <> ''
          UNION ALL
-         SELECT external_app_id, updated_at FROM agc_market_packages WHERE app_id = ?1 AND external_app_id IS NOT NULL AND external_app_id <> ''
-       ) ORDER BY updated_at DESC LIMIT 1`,
-    ).bind(appId).first<{ external_app_id: string }>();
-    if (!known?.external_app_id) throw new AgcApiError(400, "No AppGallery package name is set on the main channel, and no earlier AGC upload names the AGC app.");
-    return { auth: await resolveAgcAuth(c), externalAppId: known.external_app_id };
+         SELECT external_app_id, created_at FROM agc_market_packages WHERE app_id = ?1 AND external_app_id IS NOT NULL AND external_app_id <> ''
+       ) GROUP BY external_app_id ORDER BY last_created DESC LIMIT 2`,
+    ).bind(appId).all<{ external_app_id: string }>();
+    const ids = (known.results ?? []).map((row) => row.external_app_id);
+    if (ids.length === 0) throw new AgcApiError(400, "No AppGallery package name is set on the main channel.");
+    if (opts.unique && ids.length > 1) throw new AgcApiError(409, "Earlier AGC uploads of this app went to several AGC apps; set the AppGallery package name on the main channel.");
+    return { auth: await resolveAgcAuth(c), externalAppId: ids[0]! };
   }
   const auth = await resolveAgcAuth(c);
   return { auth, externalAppId: await resolveAgcAppId(auth, packageName, fetch, opts) };
