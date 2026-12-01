@@ -1223,8 +1223,10 @@ hands agc listing screenshots raft-ohos s1.png s2.png s3.png --lang zh-CN  # por
 hands agc listing screenshots raft-ohos t1.png t2.png --lang zh-CN --device-type 19 --landscape
 ```
 
-Description, brief and new features must differ from each other. Images are PNG
-or JPEG, up to 5 MB each; HarmonyOS apps use a 1024×1024 icon. Each command
+Description, brief and new features must differ from each other (Hands checks
+the fields sent together; AppGallery checks against what it already holds).
+Images are PNG or JPEG, up to 5 MB each and 24 MB per command; HarmonyOS apps
+use a 1024×1024 icon. Each command
 prints what AppGallery holds for that language afterwards; `hands agc app-info`
 shows the full listing.
 

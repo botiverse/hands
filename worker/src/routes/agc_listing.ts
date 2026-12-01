@@ -48,7 +48,9 @@ export async function handleUpdateAgcListingLanguage(c: AdminContext) {
 
 export const AGC_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
 export const AGC_SCREENSHOT_MAX = 10;
-const AGC_IMAGES_REQUEST_MAX_BYTES = AGC_SCREENSHOT_MAX * AGC_IMAGE_MAX_BYTES + 1024 * 1024;
+// The whole multipart body is buffered by formData(); keep it well inside the
+// Worker's 128 MB isolate (each image is then read once more while uploading).
+export const AGC_IMAGES_REQUEST_MAX_BYTES = 24 * 1024 * 1024;
 
 function imageType(bytes: Uint8Array): "png" | "jpg" | null {
   if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "png";
@@ -76,8 +78,9 @@ async function sha256Hex(bytes: Uint8Array) {
 export async function handleUploadAgcListingImages(c: AdminContext) {
   const contentType = c.req.header("content-type") ?? "";
   if (!contentType.toLowerCase().startsWith("multipart/form-data")) return c.json({ error: "send the images as multipart/form-data" }, 400);
-  const declared = Number(c.req.header("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > AGC_IMAGES_REQUEST_MAX_BYTES) return c.json({ error: "request is too large; send at most 10 images of 5 MB each" }, 413);
+  const declared = Number(c.req.header("content-length") ?? "");
+  if (!Number.isFinite(declared) || declared <= 0) return c.json({ error: "Content-Length is required" }, 411);
+  if (declared > AGC_IMAGES_REQUEST_MAX_BYTES) return c.json({ error: "request is larger than 24 MB; upload fewer images at a time" }, 413);
   let form: FormData;
   try {
     form = await c.req.raw.formData();
@@ -99,26 +102,31 @@ export async function handleUploadAgcListingImages(c: AdminContext) {
   const showType = request.show_type ?? 0;
   if (showType !== 0 && showType !== 1) return c.json({ error: "show_type must be 0 (portrait) or 1 (landscape)" }, 400);
 
-  const files: Array<{ name: string; bytes: Uint8Array; ext: "png" | "jpg" }> = [];
+  // Only the header bytes are read here; each image is read in full once, while uploading.
+  const files: Array<{ name: string; file: File; ext: "png" | "jpg"; size: { width: number; height: number } | null }> = [];
   for (const entry of form.getAll("file")) {
     const value = entry as unknown as string | File;
     if (typeof value === "string") return c.json({ error: "file parts must be files" }, 400);
     if (value.size > AGC_IMAGE_MAX_BYTES) return c.json({ error: `${value.name || "image"} is larger than 5 MB` }, 413);
-    const bytes = new Uint8Array(await value.arrayBuffer());
-    const ext = imageType(bytes);
+    const head = new Uint8Array(await value.slice(0, 32).arrayBuffer());
+    const ext = imageType(head);
     if (!ext) return c.json({ error: `${value.name || "image"} is not a PNG or JPEG image` }, 400);
-    files.push({ name: value.name || `image.${ext}`, bytes, ext });
+    files.push({ name: value.name || `image.${ext}`, file: value, ext, size: pngSize(head) });
   }
   if (kind === "icon" && files.length !== 1) return c.json({ error: "send exactly one icon file" }, 400);
   if (kind === "screenshots" && (files.length < 1 || files.length > AGC_SCREENSHOT_MAX)) return c.json({ error: "send 1-10 screenshot files" }, 400);
+  // HarmonyOS apps take a 1024×1024 icon; refuse early instead of leaving an orphaned upload.
+  const iconSize = kind === "icon" ? files[0]?.size : null;
+  if (iconSize && (iconSize.width !== 1024 || iconSize.height !== 1024)) return c.json({ error: `the icon is ${iconSize.width}×${iconSize.height}; AppGallery needs 1024×1024` }, 400);
 
   try {
     const { auth, externalAppId } = await resolveAgcExternalApp(c, { unique: true });
     const objectIds: string[] = [];
     for (const [index, file] of files.entries()) {
       const fileName = `${kind === "icon" ? "icon" : "screenshot"}-${lang}-${deviceType}-${index + 1}.${file.ext}`;
-      const upload = await requestAgcUpload(auth, externalAppId, fileName, await sha256Hex(file.bytes), file.bytes.byteLength);
-      await uploadAgcObject(upload, file.bytes, fetch, "image");
+      const bytes = new Uint8Array(await file.file.arrayBuffer());
+      const upload = await requestAgcUpload(auth, externalAppId, fileName, await sha256Hex(bytes), bytes.byteLength);
+      await uploadAgcObject(upload, bytes, fetch, "image");
       objectIds.push(upload.objectId);
     }
     const entry = { lang, fileInfoList: [{ deviceType, objectIdList: objectIds, ...(kind === "screenshots" ? { showType } : {}) }] };
@@ -126,7 +134,7 @@ export async function handleUploadAgcListingImages(c: AdminContext) {
     await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_listing.images", payload: { agc_app_id: externalAppId, lang, kind, device_type: deviceType, show_type: kind === "screenshots" ? showType : null, count: files.length } });
     return c.json({
       agc_app_id: externalAppId, lang, kind, device_type: deviceType,
-      images: files.map((file, index) => ({ file: file.name, bytes: file.bytes.byteLength, ...pngSize(file.bytes), object_id: objectIds[index] })),
+      images: files.map((file, index) => ({ file: file.name, bytes: file.file.size, ...file.size, object_id: objectIds[index] })),
       language: await readBackLanguage(auth, externalAppId, lang),
     });
   } catch (error) {

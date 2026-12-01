@@ -53,6 +53,8 @@ describe("public-test route error mapping", () => {
     const { AgcApiError } = await import("../src/lib/agc_api");
     expect(agcRouteErrorStatus(new AgcApiError(200, "provider rejected"))).toBe(502);
     expect(agcRouteErrorStatus(new AgcApiError(429, "rate limited"))).toBe(429);
+    expect(agcRouteErrorStatus(new AgcApiError(401, "token expired"))).toBe(502);
+    expect(agcRouteErrorStatus(new AgcApiError(403, "no permission"))).toBe(502);
   });
 });
 

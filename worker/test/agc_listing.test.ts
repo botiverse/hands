@@ -74,11 +74,16 @@ describe("AGC listing routes", () => {
       get: () => undefined,
     } as never;
   }
-  function multipart(request: unknown, files: Array<{ name: string; bytes: Uint8Array }>) {
+  async function multipart(request: unknown, files: Array<{ name: string; bytes: Uint8Array }>, headers: Record<string, string> = {}) {
     const form = new FormData();
     form.append("request", typeof request === "string" ? request : JSON.stringify(request));
     for (const file of files) form.append("file", new Blob([file.bytes]), file.name);
-    return new Request("https://hands.test/x", { method: "POST", body: form });
+    const encoded = new Request("https://hands.test/x", { method: "POST", body: form });
+    const body = await encoded.arrayBuffer();
+    return new Request("https://hands.test/x", {
+      method: "POST", body,
+      headers: { "content-type": encoded.headers.get("content-type")!, "content-length": String(body.byteLength), ...headers },
+    });
   }
   const appids = { ret: { code: 0 }, appids: [{ key: "Raft Deck", value: "agc-1" }] };
   const readback = (lang: string, extra: Record<string, unknown> = {}) => ({ ret: { code: 0 }, appInfo: {}, languages: [{ lang, appName: "Raft Deck", ...extra }, { lang: "xx-XX" }] });
@@ -127,7 +132,7 @@ describe("AGC listing routes", () => {
   it("images: rejects bad requests before calling Huawei", async () => {
     const { routes, calls } = await load([]);
     const icon = { name: "icon.png", bytes: png(1024, 1024) };
-    const cases: Request[] = [
+    const cases: Request[] = await Promise.all([
       multipart("{not json", [icon]),
       multipart({ lang: "zh-CN", kind: "banner" }, [icon]),
       multipart({ lang: "zh", kind: "icon", device_type: 0 }, [icon]),
@@ -136,11 +141,19 @@ describe("AGC listing routes", () => {
       multipart({ lang: "zh-CN", kind: "screenshots" }, []),
       multipart({ lang: "zh-CN", kind: "screenshots" }, Array.from({ length: 11 }, () => icon)),
       multipart({ lang: "zh-CN", kind: "icon" }, [{ name: "icon.gif", bytes: new TextEncoder().encode("GIF89a........") }]),
-      new Request("https://hands.test/x", { method: "POST", body: "{}", headers: { "content-type": "application/json" } }),
-    ];
+      multipart({ lang: "zh-CN", kind: "icon" }, [{ name: "icon.png", bytes: png(512, 512) }]),
+      Promise.resolve(new Request("https://hands.test/x", { method: "POST", body: "{}", headers: { "content-type": "application/json" } })),
+    ]);
     for (const raw of cases) expect((await routes.handleUploadAgcListingImages(ctx({ appId: "a" }, {}, raw))).status).toBe(400);
-    const tooBig = multipart({ lang: "zh-CN", kind: "icon" }, [{ name: "big.png", bytes: png(10, 10, 5 * 1024 * 1024) }]);
+    const tooBig = await multipart({ lang: "zh-CN", kind: "icon" }, [{ name: "big.png", bytes: png(10, 10, 5 * 1024 * 1024) }]);
     expect((await routes.handleUploadAgcListingImages(ctx({ appId: "a" }, {}, tooBig))).status).toBe(413);
+    const declaredTooBig = await multipart({ lang: "zh-CN", kind: "icon" }, [icon], { "content-length": String(routes.AGC_IMAGES_REQUEST_MAX_BYTES + 1) });
+    expect((await routes.handleUploadAgcListingImages(ctx({ appId: "a" }, {}, declaredTooBig))).status).toBe(413);
+    const form = new FormData();
+    form.append("request", JSON.stringify({ lang: "zh-CN", kind: "icon" }));
+    const unsized = new Request("https://hands.test/x", { method: "POST", body: form });
+    expect(unsized.headers.get("content-length")).toBeNull();
+    expect((await routes.handleUploadAgcListingImages(ctx({ appId: "a" }, {}, unsized))).status).toBe(411);
     expect(calls).toEqual([]);
   });
 
@@ -150,7 +163,7 @@ describe("AGC listing routes", () => {
       appids, upload(1), {}, upload(2), {}, { ret: { code: 0 } },
       readback("zh-CN", { deviceMaterials: [{ deviceType: 4, introPic: ["u1", "u2"], showType: 1 }] }),
     ]);
-    const raw = multipart({ lang: "zh-CN", kind: "screenshots", device_type: 19, show_type: 1 }, [
+    const raw = await multipart({ lang: "zh-CN", kind: "screenshots", device_type: 19, show_type: 1 }, [
       { name: "a.png", bytes: png(1920, 1080) },
       { name: "b.jpg", bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]) },
     ]);
@@ -170,17 +183,25 @@ describe("AGC listing routes", () => {
 
   it("images: an icon goes to appIconList without showType, phone by default", async () => {
     const { routes, calls } = await load([appids, { ret: { code: 0 }, urlInfo: { objectId: "obj-i", url: "https://obs.test/i", method: "PUT" } }, {}, { ret: { code: 0 } }, readback("en-US")]);
-    const res = await routes.handleUploadAgcListingImages(ctx({ appId: "a" }, {}, multipart({ lang: "en-US", kind: "icon" }, [{ name: "icon.png", bytes: png(1024, 1024) }])));
+    const res = await routes.handleUploadAgcListingImages(ctx({ appId: "a" }, {}, await multipart({ lang: "en-US", kind: "icon" }, [{ name: "icon.png", bytes: png(1024, 1024) }])));
     expect(res.status).toBe(200);
     expect(JSON.parse(String(calls[3]?.init.body))).toEqual({ appIconList: [{ lang: "en-US", fileInfoList: [{ deviceType: 4, objectIdList: ["obj-i"] }] }] });
   });
 
   it("images: a failed OBS upload stops before the file info is changed", async () => {
-    const { routes, calls } = await load([appids, { ret: { code: 0 }, urlInfo: { objectId: "obj-i", url: "https://obs.test/i", method: "PUT" } }, {}], { status: (url) => (url.startsWith("https://obs.test") ? 500 : 200) });
-    const res = await routes.handleUploadAgcListingImages(ctx({ appId: "a" }, {}, multipart({ lang: "en-US", kind: "icon" }, [{ name: "icon.png", bytes: png(1024, 1024) }])));
+    const { routes, calls } = await load([appids, { ret: { code: 0 }, urlInfo: { objectId: "obj-i", url: "https://obs.test/i", method: "PUT" } }, {}], { status: (url) => (new URL(url).host === "obs.test" ? 500 : 200) });
+    const res = await routes.handleUploadAgcListingImages(ctx({ appId: "a" }, {}, await multipart({ lang: "en-US", kind: "icon" }, [{ name: "icon.png", bytes: png(1024, 1024) }])));
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "AGC image upload failed" });
     expect(calls.some((c) => c.url.includes("app-file-info"))).toBe(false);
+    expect(audits).toEqual([]);
+  });
+
+  it("images: a rejected file info update is a 502 and not audited", async () => {
+    const { routes } = await load([appids, { ret: { code: 0 }, urlInfo: { objectId: "obj-i", url: "https://obs.test/i", method: "PUT" } }, {}, { ret: { code: 204144660, msg: "icon size invalid" } }]);
+    const res = await routes.handleUploadAgcListingImages(ctx({ appId: "a" }, {}, await multipart({ lang: "en-US", kind: "icon" }, [{ name: "icon.png", bytes: png(1024, 1024) }])));
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as { error: string }).error).toMatch(/icon size invalid/);
     expect(audits).toEqual([]);
   });
 });

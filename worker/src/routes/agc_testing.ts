@@ -15,6 +15,8 @@ export async function resolveAgcAuth(c: AdminContext) {
 }
 
 export function agcRouteErrorStatus(error: unknown) {
+  // Huawei's 401/403 is about the AGC credential, not the caller's Hands session.
+  if (error instanceof AgcApiError && (error.status === 401 || error.status === 403)) return 502;
   if (error instanceof AgcApiError && error.status >= 400 && error.status < 600) return error.status;
   return 502;
 }

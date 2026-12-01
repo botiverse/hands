@@ -113,7 +113,7 @@ export function registerAgcCommands(program: Command): void {
       if (Object.keys(body).length === 0) throw new Error("Give at least one of --name, --description, --brief, --new-features.");
       const appId = await resolveAppId(appIdOrSlug);
       const res = await apiRequest<{ updated: string[]; language: AgcListingLanguage | null }>(`/api/apps/${appId}/agc-listing/languages/${encodeURIComponent(opts.lang)}`, {
-        method: "PUT", body, retryOnUnauthorized: false,
+        method: "PUT", body,
       });
       if (wantsJson(opts)) return void console.log(JSON.stringify(res, null, 2));
       console.log(`✔ Updated ${res.updated.join(", ")} for ${opts.lang} in the AppGallery listing draft.`);

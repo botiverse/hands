@@ -768,7 +768,7 @@ hands agc listing screenshots raft-ohos s1.png s2.png s3.png --lang zh-CN  # 竖
 hands agc listing screenshots raft-ohos t1.png t2.png --lang zh-CN --device-type 19 --landscape
 ```
 
-应用介绍、一句话简介和新版本特性的内容必须互不相同。图片为 PNG 或 JPEG，每张不超过 5 MB；HarmonyOS 应用图标为 1024×1024。每条命令执行后会显示 AppGallery 中该语言的当前内容；完整信息用 `hands agc app-info` 查看。
+应用介绍、一句话简介和新版本特性的内容必须互不相同（Hands 检查同一次提交的字段，AppGallery 还会与已保存的内容比对）。图片为 PNG 或 JPEG，每张不超过 5 MB，每条命令合计不超过 24 MB；HarmonyOS 应用图标为 1024×1024。每条命令执行后会显示 AppGallery 中该语言的当前内容；完整信息用 `hands agc app-info` 查看。
 
 华为每次请求只添加一名测试人员；`tester-add` 会逐个报告结果，任一失败时以非零状态退出（已添加的不会回滚）。
 
