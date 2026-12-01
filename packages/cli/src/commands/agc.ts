@@ -293,7 +293,7 @@ export function registerAgcCommands(program: Command): void {
 
   agc
     .command("upload <appIdOrSlug> <buildId>")
-    .description("Upload the build's signed .app to AGC and create an invitation-test version (reuse open attempt; repeats after failed/rejected/stopped start a new attempt). A test version copies the store listing when it is created; use --fresh after changing the listing.")
+    .description("Upload the build's signed .app to AGC and create an invitation-test version (reuse open attempt; repeats after failed/rejected/stopped start a new attempt). A new test version starts without the store listing; copy it with hands agc listing copy-to-test before submitting.")
     .requiredOption("--package-name <name>", "HarmonyOS bundle name, e.g. build.raft.mobile.")
     .option("--test-desc <text>", "Test description shown to testers.")
     .option("--fresh", "Replace an attempt that was never submitted for review (processing/ready) with a new AGC test version; Hands stops tracking the old one.", false)
