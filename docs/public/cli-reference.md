@@ -1230,10 +1230,14 @@ use a 1024×1024 icon. Each command
 prints what AppGallery holds for that language afterwards; `hands agc app-info`
 shows the full listing.
 
-An invitation-test version keeps its own copy of this metadata; it is not
-synced from the draft. To fill in the test version of a Hands submission, add
-`--submission <submissionId>` to any `listing` command (CLI 0.5.93+), then
-check it with `hands agc app-info <app> --submission <submissionId>`.
+An invitation-test version keeps its own copy of this metadata: later listing
+changes do not reach it, and Huawei refuses listing writes to a test version.
+After changing the listing, replace an attempt that was not yet submitted for review
+with a new test version (CLI 0.5.94+); Hands stops tracking the old one:
+
+```bash
+hands agc upload raft-ohos <buildId> --package-name build.raft.mobile --fresh --wait
+```
 
 Huawei adds one tester per request; `tester-add` reports each account and exits
 non-zero when any failed (accounts already added stay added).

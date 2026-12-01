@@ -1,33 +1,13 @@
 import { insertAuditLog } from "../lib/permissions";
-import { AGC_LISTING_DRAFT, getAgcAppInfo, requestAgcUpload, updateAgcFileInfo, updateAgcLanguageInfo, uploadAgcObject, type AgcAuth, type AgcListingLane } from "../lib/agc_api";
-import { agcError, resolveAgcAuth, resolveAgcExternalApp, type AdminContext } from "./agc_testing";
+import { getAgcAppInfo, requestAgcUpload, updateAgcFileInfo, updateAgcLanguageInfo, uploadAgcObject, type AgcAuth } from "../lib/agc_api";
+import { agcError, resolveAgcExternalApp, type AdminContext } from "./agc_testing";
 
 /**
  * AppGallery store-listing draft (releaseType 1): per-language store text and
  * per-device icon/screenshots. These are the metadata Huawei checks before it
  * accepts an invitation-test or store review ("version multidevice info is empty").
  * Nothing here submits anything for review.
- *
- * `?submission_id=` writes the invitation-test version of that Hands
- * submission instead of the draft: Huawei gives each test version its own
- * copy of this metadata.
  */
-
-class ListingTargetError extends Error {}
-/** The AGC app and metadata copy a write goes to; ListingTargetError = 404 before any Huawei call. */
-async function resolveListingTarget(c: AdminContext): Promise<{ auth: AgcAuth; externalAppId: string; lane: AgcListingLane }> {
-  const submissionId = (c.req.query("submission_id") ?? "").trim();
-  if (!submissionId) return { ...(await resolveAgcExternalApp(c, { unique: true })), lane: AGC_LISTING_DRAFT };
-  const sub = await c.env.DB.prepare("SELECT external_app_id, external_version_id FROM market_submissions WHERE id=?1 AND app_id=?2")
-    .bind(submissionId, c.req.param("appId") ?? "").first<{ external_app_id: string | null; external_version_id: string | null }>();
-  if (!sub?.external_app_id || !sub.external_version_id) throw new ListingTargetError("submission not found or has no AGC test version");
-  return { auth: await resolveAgcAuth(c), externalAppId: sub.external_app_id, lane: { releaseType: 6, versionId: sub.external_version_id } };
-}
-function listingError(c: AdminContext, error: unknown, fallback: string) {
-  if (error instanceof ListingTargetError) return c.json({ error: error.message }, 404);
-  return agcError(c, error, fallback);
-}
-const laneJson = (lane: AgcListingLane) => ({ release_type: lane.releaseType, version_id: lane.releaseType === 6 ? lane.versionId : null });
 
 // Huawei documents lang as String(8): zh-CN, en-US, ...
 const AGC_LANG_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,4})?$/;
@@ -55,14 +35,14 @@ export async function handleUpdateAgcListingLanguage(c: AdminContext) {
   const longTexts = [text.description, text.brief, text.new_features].filter((v): v is string => v !== undefined).map((v) => v.trim());
   if (new Set(longTexts).size !== longTexts.length) return c.json({ error: "description, brief and new_features must differ from each other" }, 400);
   try {
-    const { auth, externalAppId, lane } = await resolveListingTarget(c);
+    const { auth, externalAppId } = await resolveAgcExternalApp(c, { unique: true });
     await updateAgcLanguageInfo(auth, externalAppId, {
       lang, appName: text.name, appDesc: text.description, briefInfo: text.brief, newFeatures: text.new_features,
-    }, fetch, lane);
-    await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_listing.language", payload: { agc_app_id: externalAppId, ...laneJson(lane), lang, fields: Object.keys(text) } });
-    return c.json({ agc_app_id: externalAppId, ...laneJson(lane), lang, updated: Object.keys(text), language: await readBackLanguage(auth, externalAppId, lane, lang) });
+    });
+    await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_listing.language", payload: { agc_app_id: externalAppId, lang, fields: Object.keys(text) } });
+    return c.json({ agc_app_id: externalAppId, lang, updated: Object.keys(text), language: await readBackLanguage(auth, externalAppId, lang) });
   } catch (error) {
-    return listingError(c, error, "AppGallery store text update failed");
+    return agcError(c, error, "AppGallery store text update failed");
   }
 }
 
@@ -140,7 +120,7 @@ export async function handleUploadAgcListingImages(c: AdminContext) {
   if (iconSize && (iconSize.width !== 1024 || iconSize.height !== 1024)) return c.json({ error: `the icon is ${iconSize.width}×${iconSize.height}; AppGallery needs 1024×1024` }, 400);
 
   try {
-    const { auth, externalAppId, lane } = await resolveListingTarget(c);
+    const { auth, externalAppId } = await resolveAgcExternalApp(c, { unique: true });
     const objectIds: string[] = [];
     for (const [index, file] of files.entries()) {
       const fileName = `${kind === "icon" ? "icon" : "screenshot"}-${lang}-${deviceType}-${index + 1}.${file.ext}`;
@@ -150,22 +130,22 @@ export async function handleUploadAgcListingImages(c: AdminContext) {
       objectIds.push(upload.objectId);
     }
     const entry = { lang, fileInfoList: [{ deviceType, objectIdList: objectIds, ...(kind === "screenshots" ? { showType } : {}) }] };
-    await updateAgcFileInfo(auth, externalAppId, kind === "icon" ? { appIconList: [entry] } : { screenShotList: [entry] }, fetch, lane);
-    await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_listing.images", payload: { agc_app_id: externalAppId, ...laneJson(lane), lang, kind, device_type: deviceType, show_type: kind === "screenshots" ? showType : null, count: files.length } });
+    await updateAgcFileInfo(auth, externalAppId, kind === "icon" ? { appIconList: [entry] } : { screenShotList: [entry] });
+    await insertAuditLog(c.env.DB, c, { app_id: c.req.param("appId") ?? "", action: "agc_listing.images", payload: { agc_app_id: externalAppId, lang, kind, device_type: deviceType, show_type: kind === "screenshots" ? showType : null, count: files.length } });
     return c.json({
-      agc_app_id: externalAppId, ...laneJson(lane), lang, kind, device_type: deviceType,
+      agc_app_id: externalAppId, lang, kind, device_type: deviceType,
       images: files.map((file, index) => ({ file: file.name, bytes: file.file.size, ...file.size, object_id: objectIds[index] })),
-      language: await readBackLanguage(auth, externalAppId, lane, lang),
+      language: await readBackLanguage(auth, externalAppId, lang),
     });
   } catch (error) {
-    return listingError(c, error, "AppGallery image upload failed");
+    return agcError(c, error, "AppGallery image upload failed");
   }
 }
 
-/** The written copy's entry for one language after a write; null when the read fails (the write itself succeeded). */
-async function readBackLanguage(auth: AgcAuth, appId: string, lane: AgcListingLane, lang: string) {
+/** The listing draft's entry for one language after a write; null when the read fails (the write itself succeeded). */
+async function readBackLanguage(auth: AgcAuth, appId: string, lang: string) {
   try {
-    const info = await getAgcAppInfo(auth, appId, lane.releaseType, lane.releaseType === 6 ? lane.versionId : undefined);
+    const info = await getAgcAppInfo(auth, appId, 1);
     const languages = Array.isArray(info.languages) ? info.languages as Array<Record<string, unknown>> : [];
     return languages.find((item) => item?.lang === lang) ?? null;
   } catch {

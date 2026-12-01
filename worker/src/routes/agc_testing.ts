@@ -72,13 +72,26 @@ export async function resolveAgcAppAuth(env: Env, appId: string) {
   const token = await exchangeAgcApiClientToken(api);
   return { clientId: api.client_id, accessToken: token.access_token };
 }
-async function event(db: D1Database, submissionId: string, state: string, detail: Record<string, unknown> = {}) {
+/**
+ * Record a transition from `from`. Returns false, writing nothing, when the
+ * row has meanwhile left that state: e.g. `upload --fresh` stopped it while
+ * this request was waiting on Huawei, and a stopped attempt must stay stopped.
+ */
+async function event(db: D1Database, submissionId: string, from: string, state: string, detail: Record<string, unknown> = {}) {
   const old = await db.prepare("SELECT * FROM market_submissions WHERE id=?1").bind(submissionId).first<Submission>();
   if (!old) throw new Error("AGC submission not found");
+  if (old.state !== from) return false;
   return recordAgcTransition(db, old, state, detail);
 }
 /** Terminal states from which a new upload of the same build may start. */
 const RETRYABLE_STATES = new Set(["failed", "rejected", "stopped"]);
+/**
+ * States an attempt can be replaced from with `fresh`: its test version exists
+ * on Huawei but was never submitted for review. A test version keeps its own
+ * copy of the store-listing metadata, and Huawei refuses metadata writes to it
+ * (releaseType 6), so listing changes made later need a new test version.
+ */
+const REPLACEABLE_STATES = new Set(["processing", "ready"]);
 /** States whose outcome is decided on Huawei's side and must be re-read. */
 const TRACKED_REVIEW_STATES = new Set(["testing_review", "testing_scheduled", "testing_active"]);
 async function failSubmission(db: D1Database, submissionId: string, message: string, detail: Record<string, unknown> = {}) {
@@ -165,7 +178,7 @@ export async function handleAppGalleryReview(c: AdminContext) {
 
 export async function handleStartAgcInvitationTest(c: AdminContext) {
   const appId = c.req.param("appId") ?? ""; const buildId = c.req.param("buildId") ?? "";
-  const body = await c.req.json().catch(() => ({})) as { package_name?: unknown; test_desc?: unknown; onshelf_self_detect?: unknown };
+  const body = await c.req.json().catch(() => ({})) as { package_name?: unknown; test_desc?: unknown; onshelf_self_detect?: unknown; fresh?: unknown };
   const packageName = typeof body.package_name === "string" ? body.package_name.trim() : "";
   const description = typeof body.test_desc === "string" ? body.test_desc.trim() : "Hands invitation test";
   if (!packageName) return c.json({ error: "package_name is required" }, 400);
@@ -173,12 +186,27 @@ export async function handleStartAgcInvitationTest(c: AdminContext) {
     FROM builds b JOIN build_assets ba ON ba.build_id=b.id
     WHERE b.id=?1 AND b.app_id=?2 AND ba.platform='ohos' AND ba.filetype='app'`).bind(buildId, appId).first<{ r2_key: string; file_hash: string; size_bytes: number; filetype: string }>();
   if (!row) return c.json({ error: "signed OHOS .app asset not found for build" }, 404);
-  const existing = await c.env.DB.prepare("SELECT * FROM market_submissions WHERE idempotency_key=?1").bind(`agc-invitation:${buildId}`).first<Submission>();
+  let existing = await c.env.DB.prepare("SELECT * FROM market_submissions WHERE idempotency_key=?1").bind(`agc-invitation:${buildId}`).first<Submission>();
+  if (existing && body.fresh === true && !RETRYABLE_STATES.has(existing.state)) {
+    if (!REPLACEABLE_STATES.has(existing.state)) {
+      return c.json({ error: "this attempt cannot be replaced: it is still uploading or was already submitted for review", submission: publicSubmission(existing) }, 409);
+    }
+    // The old AGC test version stays on Huawei, unsubmitted; Hands stops tracking it.
+    const stopped = await recordAgcTransition(c.env.DB, existing, "stopped", { stopped_reason: "replaced_by_fresh_attempt" });
+    if (!stopped) return c.json({ error: "this attempt changed while being replaced; check its status and retry" }, 409);
+    await insertAuditLog(c.env.DB, c, { app_id: appId, action: "agc_test.replace", payload: { build_id: buildId, submission_id: existing.id, previous_state: existing.state } });
+    existing = { ...existing, state: "stopped" };
+  }
   if (existing && !RETRYABLE_STATES.has(existing.state)) return c.json({ submission: publicSubmission(existing) });
   // Retry after failed / rejected / stopped: a fresh AGC test version is
   // created. The old row keeps its events for history; it only gives up the
   // per-build idempotency key so the new attempt can claim it.
-  if (existing) await c.env.DB.prepare("UPDATE market_submissions SET idempotency_key=?1, updated_at=?2 WHERE id=?3").bind(`agc-invitation:${buildId}:superseded:${existing.id}`, Date.now(), existing.id).run();
+  if (existing) {
+    // Guarded on the key: a concurrent retry that superseded the row first wins.
+    const superseded = await c.env.DB.prepare("UPDATE market_submissions SET idempotency_key=?1, updated_at=?2 WHERE id=?3 AND idempotency_key=?4")
+      .bind(`agc-invitation:${buildId}:superseded:${existing.id}`, Date.now(), existing.id, `agc-invitation:${buildId}`).run();
+    if (superseded?.meta?.changes === 0) return c.json({ error: "another upload of this build started at the same time; check its status" }, 409);
+  }
   const id = crypto.randomUUID(); const now = Date.now();
   await c.env.DB.prepare(`INSERT INTO market_submissions (id,app_id,build_id,provider,lane,state,idempotency_key,created_by_actor,created_at,updated_at)
     VALUES (?1,?2,?3,'appgallery','invitation_test','uploading',?4,?5,?6,?6)`).bind(id, appId, buildId, `agc-invitation:${buildId}`, currentActor(c), now).run();
@@ -194,7 +222,7 @@ export async function handleStartAgcInvitationTest(c: AdminContext) {
     await uploadAgcObject(upload, await object.arrayBuffer());
     const packageId = await addAgcTestPackage(agcAuth, externalAppId, fileName, upload.objectId);
     await c.env.DB.prepare("UPDATE market_submissions SET external_app_id=?1, external_version_id=?2, external_package_id=?3 WHERE id=?4").bind(externalAppId, versionId, packageId, id).run();
-    await event(c.env.DB, id, "processing", { package_name: packageName, external_app_id: externalAppId, version_id: versionId, package_id: packageId });
+    await event(c.env.DB, id, "uploading", "processing", { package_name: packageName, external_app_id: externalAppId, version_id: versionId, package_id: packageId });
     await insertAuditLog(c.env.DB, c, { app_id: appId, action: "agc_test.upload", payload: { build_id: buildId, submission_id: id, package_name: packageName } });
     return c.json({ submission_id: id, state: "processing", external_app_id: externalAppId, version_id: versionId, package_id: packageId }, 202);
   } catch (e) {
@@ -321,7 +349,12 @@ export async function handleGetAgcSubmission(c: AdminContext) {
       const compile = status ? Number(status.successStatus) : NaN;
       if (compile === AGC_PACKAGE_OK) {
         await bindAgcTestPackage(agcAuth, sub.external_app_id, sub.external_version_id, sub.external_package_id);
-        await event(c.env.DB, id, "ready", { compile_status: status, package_bound: true }); sub.state = "ready";
+        const moved = await event(c.env.DB, id, "processing", "ready", { compile_status: status, package_bound: true });
+        if (moved) sub.state = "ready";
+        else {
+          const current = await c.env.DB.prepare("SELECT * FROM market_submissions WHERE id=?1").bind(id).first<Submission>();
+          if (current) Object.assign(sub, current);
+        }
       } else if (compile === AGC_PACKAGE_FAILED) {
         // Huawei marks the package unusable; without this the row stayed in
         // `processing` forever and the UI never offered a retry.
@@ -575,7 +608,10 @@ async function submitInvitationTest(c: AdminContext, sub: Submission, requestedG
   }
 
   await submitAgcTestVersion(agcAuth, sub.external_app_id, sub.external_version_id, undefined, undefined, effectiveGroupIds);
-  await event(c.env.DB, id, "testing_review", { submitted: true, group_ids: effectiveGroupIds, release_state: null });
-  await insertAuditLog(c.env.DB, c, { app_id: appId, action: "agc_test.submit", payload: { submission_id: id, build_id: sub.build_id, group_ids: effectiveGroupIds } });
+  const moved = await event(c.env.DB, id, "ready", "testing_review", { submitted: true, group_ids: effectiveGroupIds, release_state: null });
+  await insertAuditLog(c.env.DB, c, { app_id: appId, action: "agc_test.submit", payload: { submission_id: id, build_id: sub.build_id, group_ids: effectiveGroupIds, ...(moved ? {} : { attempt_changed: true }) } });
+  if (!moved) {
+    return c.json({ error: "Huawei accepted the submit, but this attempt was replaced or changed meanwhile; Hands is not tracking its review. Check it in AppGallery Connect.", submission_id: id }, 409);
+  }
   return c.json({ ok: true, submission_id: id, state: "testing_review", group_ids: effectiveGroupIds });
 }
