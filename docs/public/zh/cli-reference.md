@@ -778,7 +778,7 @@ hands agc listing info raft-deck-ohos --from raft-ohos \
   --set harmonyChildType=10000000 --set kindMainTag=15000007 --set 'kindSubTags=[15000005]'
 ```
 
-邀请测试版本有自己的一份元数据，新应用的测试版本一开始是空的。提交测试版本审核前，先把上架草稿复制过去（命令行 0.5.95 及以上版本）；修改上架信息后再复制一次。从命令行 0.5.97 起还会复制用 `listing info` 设置的隐私政策链接（`privacyPolicy`、`privacyRightsUrl`），华为会在测试版本上校验它们：
+邀请测试版本有自己的一份元数据，新应用的测试版本一开始是空的。提交测试版本审核前，先把上架草稿复制过去（命令行 0.5.95 及以上版本）；修改上架信息后再复制一次。从命令行 0.5.97 起还会复制用 `listing info` 设置的隐私政策链接（`privacyPolicy`、`privacyRightsUrl`），从 0.5.98 起还会复制发布国家（`publishCountry`），华为会在测试版本上校验这些字段：
 
 ```bash
 hands agc listing copy-to-test raft-ohos --submission <submissionId>

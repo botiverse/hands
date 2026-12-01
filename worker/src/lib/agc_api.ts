@@ -596,7 +596,7 @@ export type AgcVersionExtInfo = { privacyPolicy?: string; privacyRightsUrl?: str
  * and its device types, shaped for the test-version update. A test version
  * keeps its own copy and does not inherit from a draft that was never released.
  */
-export function testVersionListingFromDraft(draft: Record<string, unknown>): { languages: AgcTestVersionLanguage[]; deviceTypes: AgcDeviceTypeInfo[]; extInfo: AgcVersionExtInfo } {
+export function testVersionListingFromDraft(draft: Record<string, unknown>): { languages: AgcTestVersionLanguage[]; deviceTypes: AgcDeviceTypeInfo[]; extInfo: AgcVersionExtInfo; distCountryList?: string } {
   const text = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
   const languages: AgcTestVersionLanguage[] = [];
   for (const raw of Array.isArray(draft.languages) ? draft.languages as Array<Record<string, unknown>> : []) {
@@ -632,21 +632,25 @@ export function testVersionListingFromDraft(draft: Record<string, unknown>): { l
     const value = text(appInfo[key]);
     if (value) extInfo[key] = value;
   }
-  return { languages, deviceTypes, extInfo };
+  // The test version checks its own release countries ("version distCountryList can not be null").
+  const countries = text(appInfo.publishCountry);
+  return { languages, deviceTypes, extInfo, ...(countries ? { distCountryList: countries } : {}) };
 }
 
 /**
  * PUT v2 test/app/version: a test version's languages (text + device
- * materials), device types and privacy links (extInfo). Huawei refuses v3 listing writes with
+ * materials), device types, privacy links (extInfo) and release countries
+ * (distCountryList). Huawei refuses v3 listing writes with
  * releaseType 6, so this is the only way to fill in a test version.
  * https://developer.huawei.com/consumer/cn/doc/App/agc-help-test-api-modify-test-version-0000002271160657
  */
-export async function updateAgcTestVersionListing(auth: AgcAuth, appId: string, versionId: string, packageId: string | null, listing: { languages: AgcTestVersionLanguage[]; deviceTypes: AgcDeviceTypeInfo[]; extInfo?: AgcVersionExtInfo }, fetchImpl: typeof fetch = fetch): Promise<void> {
+export async function updateAgcTestVersionListing(auth: AgcAuth, appId: string, versionId: string, packageId: string | null, listing: { languages: AgcTestVersionLanguage[]; deviceTypes: AgcDeviceTypeInfo[]; extInfo?: AgcVersionExtInfo; distCountryList?: string }, fetchImpl: typeof fetch = fetch): Promise<void> {
   // The package already bound to the version is sent again so the update cannot leave the version without it.
   const body: Record<string, unknown> = { versionId, ...(packageId ? { pkgId: packageId } : {}), languages: listing.languages };
   if (listing.deviceTypes.length) body.deviceTypes = listing.deviceTypes;
   // The draft's privacy links (set with hands agc listing info) are not inherited by a test version.
   if (listing.extInfo && Object.keys(listing.extInfo).length) body.extInfo = listing.extInfo;
+  if (listing.distCountryList) body.distCountryList = listing.distCountryList;
   await agcJson(auth, `/api/publish/v2/test/app/version?appId=${encodeURIComponent(appId)}`, { method: "PUT", body: JSON.stringify(body) }, fetchImpl);
 }
 
