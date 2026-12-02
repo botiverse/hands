@@ -263,6 +263,30 @@ export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
     },
     protect_high_risk: true,
   },
+  {
+    // EMUI/HarmonyOS/MagicOS (iAware) record a low-memory kill of a background
+    // app holding a foreground service as REASON_SIGNALED (2), status 9
+    // (SIGKILL), importance 125 (foreground service), description
+    // "iAwareF[LowMem](fg-service) -1ms": the system reclaimed memory while the
+    // app was in the background; nothing in the app failed.
+    key: "huawei-honor-lowmem-fg-service",
+    version: 1,
+    platforms: ["android"],
+    name: "HUAWEI/HONOR background iAwareF LowMem (fg-service)",
+    action: "close",
+    category: null,
+    match: {
+      crash_types: ["system_kill"],
+      device_brands: ["HUAWEI", "HONOR"],
+      exit_reason_codes: [2],
+      exit_statuses: [9],
+      exit_importance_min: 125,
+      exit_importance_max: 125,
+      exit_descriptions: ["iAwareF[LowMem](fg-service) -1ms"],
+      foreground: false,
+    },
+    protect_high_risk: true,
+  },
 ];
 
 export function defaultRuleId(key: string): string {
