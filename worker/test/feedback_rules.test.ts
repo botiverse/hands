@@ -123,7 +123,7 @@ describe("feedback rule routes", () => {
     expect((await call("PATCH", "/r/ios/default:xiaomi-swipe-up-clean", { enabled: false })).status).toBe(404);
     const [rule] = ((await (await call("GET", "/r/app")).json()) as any).rules;
     expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => [r.id, r.version])).toEqual([
-      ["default:xiaomi-swipe-up-clean", 1], ["default:huawei-honor-lowmem-fg-service", 1]]);
+      ["default:xiaomi-swipe-up-clean", 1], ["default:huawei-honor-lowmem-fg-service", 2]]);
     expect(rule).toMatchObject({ id: "default:xiaomi-swipe-up-clean", source: "default", version: 1, enabled: true, action: "close",
       category: "user_cleanup", hits: 0, match: { exit_descriptions: ["SwipeUpClean"], device_brands: ["Xiaomi", "Redmi"] } });
     expect((await call("PATCH", "/r/app/default:xiaomi-swipe-up-clean", { name: "x" })).status).toBe(400);
