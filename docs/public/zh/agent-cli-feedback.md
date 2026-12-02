@@ -80,6 +80,10 @@ hands feedback comment raft-android 389d855b-0000-0000-0000-000000000000 "root c
 
 经过认证的 `/api/apps/:appId/feedback/material-delta` 流保留所有报告和原有游标语义。启用时其 `build_origin` 为 `configured`、`external` 或 `unknown`，停用时为 `null`。消费者可以跳过外部报告，但只能在处理完整页后推进游标。渠道变化会立即影响分类，却不会为旧报告创建新增量；需要重新考虑这些报告时，请扫描列表，或从较早的游标以幂等方式重新扫描。
 
+### 工单是谁关闭的
+
+工单列表、工单详情和 material-delta 流都带 `closure_source`：`rule`（入库时被噪音规则关闭）、`system`（入库时作为后台被系统结束关闭）、`reporter`（提交者自己关闭）、`manual`（工作人员最后改过状态或关闭原因），或 `null`（未关闭，或在这个字段出现之前关闭）。当它是 `rule` 时，`closure_rule_id`、`closure_rule_source`（`default` 为 Hands 默认规则，`app` 为应用自己的规则）、`closure_rule_version`（仅默认规则有）和 `closure_rule_name` 说明是哪条规则；否则为 `null`。分拣扫描可以跳过 `closure_source` 为 `rule` 或 `system` 的工单，除非有人决定，否则不要重新打开它们。手动重新打开或关闭后会变成 `manual`。
+
 ## 通过反馈 ID 快速查找
 
 用户粘贴 Hands 反馈 ID 时，先确定应用 slug。Raft Android/mobile 通常使用 `raft-android`。

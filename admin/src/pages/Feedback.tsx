@@ -74,6 +74,7 @@ import {
   TICKET_KINDS,
   TICKET_STATUSES,
   TicketStatusBadge,
+  closedByRuleText,
   buildOriginText,
   firstLine,
   kindLabel,
@@ -377,7 +378,7 @@ export function TicketListRow({
         <ListRowSubtitle>{facts.join(" · ")}</ListRowSubtitle>
         <ListRowBottom>
           <ListRowDescription>
-            {[t.assignee ?? tx("Unassigned", "未分配"), ...counts].join(" · ")}
+            {[closedByRuleText(t, locale) ?? t.assignee ?? tx("Unassigned", "未分配"), ...counts].join(" · ")}
           </ListRowDescription>
           <TicketStatusBadge status={t.status} />
         </ListRowBottom>

@@ -1122,7 +1122,7 @@ export async function handleCloseReporterFeedback(c: ReporterContext) {
       ),
       c.env.DB.prepare(
         `UPDATE feedback_tickets
-         SET status = 'closed', closure_reason = ?1,
+         SET status = 'closed', closure_reason = ?1, closure_source = 'reporter',
              duplicate_of_ticket_id = NULL, updated_at = ?2
          WHERE id = ?3 AND app_id = ?4 AND reporter_integration_id = ?5
            AND reporter_id = ?6 AND status = ?7 AND closure_reason IS NULL

@@ -173,6 +173,16 @@ export function ticketKindText(
   return kindLabel(t.kind, locale);
 }
 
+/** "Closed by rule · <rule name>" while a noise rule closed the ticket at intake. */
+export function closedByRuleText(
+  t: Pick<FeedbackTicket, "status" | "closure_source" | "closure_rule_name" | "closure_rule_id">,
+  locale: Locale,
+): string | null {
+  if (t.status !== "closed" || t.closure_source !== "rule") return null;
+  const name = t.closure_rule_name || t.closure_rule_id || "";
+  return `${locale === "zh-CN" ? "规则关闭" : "Closed by rule"}${name ? ` · ${name}` : ""}`;
+}
+
 /** Where the build that sent the report came from, when it isn't this app's. */
 export function buildOriginText(origin: FeedbackTicket["build_origin"], locale: Locale): string | null {
   if (origin === "external") return locale === "zh-CN" ? "外部构建" : "External build";
@@ -369,6 +379,19 @@ export function FeedbackTicketView({ appId, ticketId }: { appId: string; ticketI
               <DescriptionTerm>{tx("Closed as", "关闭原因")}</DescriptionTerm>
               <DescriptionDetails>{closureReasonLabel(t.closure_reason, locale)}</DescriptionDetails>
             </DescriptionItem>
+            {t.closure_source === "rule" && (
+              <DescriptionItem>
+                <DescriptionTerm>{tx("Closed by rule", "关闭规则")}</DescriptionTerm>
+                <DescriptionDetails>
+                  {t.closure_rule_name ?? t.closure_rule_id ?? "—"}
+                  {" · "}
+                  {t.closure_rule_source === "default"
+                    ? tx(`Hands default, version ${t.closure_rule_version ?? "?"}`, `Hands 默认规则，版本 ${t.closure_rule_version ?? "?"}`)
+                    : tx("this app's rule", "本应用的规则")}
+                  {t.closure_rule_id && <span className="ml-1 font-mono text-foreground-hint">({t.closure_rule_id})</span>}
+                </DescriptionDetails>
+              </DescriptionItem>
+            )}
             {t.duplicate_of_ticket_id && (
               <DescriptionItem>
                 <DescriptionTerm>{tx("Original ticket", "原工单")}</DescriptionTerm>

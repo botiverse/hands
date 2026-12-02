@@ -120,6 +120,18 @@ describe("Feedback list", () => {
     await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/apps/app-1/feedback?kind=crash"));
   });
 
+  it("names the rule that closed a ticket in its row", async () => {
+    const ruled = ticket("dddddddd-4", "System kill", { status: "closed", closure_reason: "not_planned", closure_source: "rule",
+      closure_rule_id: "default:xiaomi-swipe-up-clean", closure_rule_source: "default", closure_rule_version: 1,
+      closure_rule_name: "Xiaomi/Redmi background SwipeUpClean" });
+    mocks.listFeedback.mockResolvedValue({ tickets: [ruled, a] });
+    renderAt("/apps/app-1/feedback", <Route path="/apps/:appId/feedback" element={<AppFeedback appId="app-1" />} />);
+    const row = (await screen.findByText("System kill")).closest("button")!;
+    expect(within(row).getByText("Closed by rule · Xiaomi/Redmi background SwipeUpClean")).toBeTruthy();
+    const other = screen.getByText("Sidebar jumps").closest("button")!;
+    expect(within(other).getByText("Unassigned · 2 attachments · 1 comment")).toBeTruthy();
+  });
+
   it("says when there is no feedback yet", async () => {
     mocks.listFeedback.mockResolvedValue({ tickets: [] });
     renderAt("/apps/app-1/feedback", <Route path="/apps/:appId/feedback" element={<AppFeedback appId="app-1" />} />);
@@ -149,6 +161,18 @@ describe("Ticket page", () => {
     fireEvent.change(screen.getByPlaceholderText("Add a comment…"), { target: { value: "Fixed in 1.3" } });
     fireEvent.click(screen.getByRole("button", { name: "Send to reporter" }));
     await waitFor(() => expect(mocks.addFeedbackComment).toHaveBeenCalledWith("app-1", t.id, "Fixed in 1.3", false));
+  });
+
+  it("shows the rule that closed the ticket, where it came from and its version", async () => {
+    const ruled = ticket("eeeeeeee-5", "System kill", { kind: "crash", crash_type: "system_kill", status: "closed",
+      closure_reason: "not_planned", closure_source: "rule", closure_rule_id: "default:xiaomi-swipe-up-clean",
+      closure_rule_source: "default", closure_rule_version: 1, closure_rule_name: "Xiaomi/Redmi background SwipeUpClean" });
+    mocks.getFeedback.mockResolvedValue({ ...detail(ruled), attachments: [] });
+    renderAt(`/apps/app-1/feedback/${ruled.id}`,
+      <Route path="/apps/:appId/feedback/:ticketId" element={<FeedbackTicketPage appId="app-1" ticketId={ruled.id} />} />);
+    expect(await screen.findByText("Closed by rule")).toBeTruthy();
+    expect(screen.getByText(/Xiaomi\/Redmi background SwipeUpClean · Hands default, version 1/)).toBeTruthy();
+    expect(screen.getByText("(default:xiaomi-swipe-up-clean)")).toBeTruthy();
   });
 
   it("goes back to the page of the ticket's kind", async () => {

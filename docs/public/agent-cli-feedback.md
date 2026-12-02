@@ -110,6 +110,19 @@ processing the whole page. Channel changes immediately affect classification
 but do not create new delta entries for old reports; scan the list or rescan
 from an earlier cursor idempotently when those reports must be reconsidered.
 
+### Who closed a ticket
+
+The ticket list, the ticket detail and the material-delta feed carry
+`closure_source`: `rule` (a noise rule closed it at intake), `system` (closed
+at intake as a background system kill), `reporter` (the reporter closed it),
+`manual` (staff last changed its status or closure reason), or `null` (open, or
+closed before this field existed). While it is `rule`, `closure_rule_id`,
+`closure_rule_source` (`default` for a Hands default rule, `app` for the app's
+own), `closure_rule_version` (default rules only) and `closure_rule_name` say
+which rule; otherwise they are `null`. A triage sweep can skip tickets whose
+`closure_source` is `rule` or `system`, and must not reopen them unless a
+person decided to. Reopening or closing by hand makes it `manual`.
+
 ## Quick lookup by feedback id
 
 When a user pastes a Hands feedback id, first identify the app slug. For
