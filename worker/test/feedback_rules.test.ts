@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
-import { ruleMatches, validateMatch, isHighRiskExit } from "../src/lib/feedback_rules";
+import { ruleMatches, validateMatch, isHighRiskExit, descriptionMatches } from "../src/lib/feedback_rules";
 import { handleCreateFeedbackRule, handleDeleteFeedbackRule, handleListFeedbackRules, handlePreviewFeedbackRule, handleUpdateFeedbackRule } from "../src/routes/feedback_rules";
 
 const dir = fileURLToPath(new URL("../../migrations/sql/", import.meta.url));
@@ -79,6 +79,22 @@ describe("feedback rule matching", () => {
     expect(validateMatch({ exit_descriptions: [] })).toMatchObject({ error: expect.stringMatching(/exit_descriptions/) });
     expect(validateMatch({ exit_descriptions: ["x".repeat(1001)] })).toMatchObject({ error: expect.stringMatching(/exit_descriptions/) });
   });
+
+  it("matches a description ending in *ms against -1ms or a positive whole number of milliseconds", () => {
+    const p = "iAwareF[LowMem](fg-service) *ms";
+    for (const d of ["iAwareF[LowMem](fg-service) -1ms", "iAwareF[LowMem](fg-service) 1ms", "iAwareF[LowMem](fg-service) 1326452ms"]) {
+      expect([d, descriptionMatches(p, d)]).toEqual([d, true]);
+    }
+    for (const d of ["iAwareF[LowMem](fg-service) 0ms", "iAwareF[LowMem](fg-service) 012ms", "iAwareF[LowMem](fg-service) -2ms",
+      "iAwareF[LowMem](fg-service) 1.5ms", "iAwareF[LowMem](fg-service) 12 ms", "iAwareF[LowMem](fg-service) ms",
+      "iAwareF[LowMem](fg-service) 12ms ", "iAwareF[LowMem](fg-service)12ms", "iAwareF[AK-LowMem](fg-service) 12ms",
+      "iAwareF[LowMem](fg-service) 12345678901234567ms"]) {
+      expect([d, descriptionMatches(p, d)]).toEqual([d, false]);
+    }
+    // Without the *ms suffix, entries stay exact.
+    expect(descriptionMatches("a*", "abc")).toBe(false);
+    expect(descriptionMatches("SwipeUpClean", "SwipeUpClean")).toBe(true);
+  });
   it("validates conditions", () => {
     expect(validateMatch({ kinds: ["crash"] })).toEqual({ error: "match needs at least one condition besides kinds" });
     expect(validateMatch({ nope: 1 })).toEqual({ error: "match has an unknown condition: nope" });
@@ -123,7 +139,7 @@ describe("feedback rule routes", () => {
     expect((await call("PATCH", "/r/ios/default:xiaomi-swipe-up-clean", { enabled: false })).status).toBe(404);
     const [rule] = ((await (await call("GET", "/r/app")).json()) as any).rules;
     expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => [r.id, r.version])).toEqual([
-      ["default:xiaomi-swipe-up-clean", 1], ["default:huawei-honor-lowmem-fg-service", 2]]);
+      ["default:xiaomi-swipe-up-clean", 1], ["default:huawei-honor-lowmem-fg-service", 3]]);
     expect(rule).toMatchObject({ id: "default:xiaomi-swipe-up-clean", source: "default", version: 1, enabled: true, action: "close",
       category: "user_cleanup", hits: 0, match: { exit_descriptions: ["SwipeUpClean"], device_brands: ["Xiaomi", "Redmi"] } });
     expect((await call("PATCH", "/r/app/default:xiaomi-swipe-up-clean", { name: "x" })).status).toBe(400);

@@ -20,7 +20,11 @@ export type FeedbackRuleMatch = {
   exit_statuses?: number[];
   exit_importance_min?: number;
   exit_importance_max?: number;
-  /** Exact, case-sensitive match on the Android exit description (crash_exit_description). */
+  /**
+   * Exact, case-sensitive match on the Android exit description
+   * (crash_exit_description). An entry ending in "*ms" matches its text before
+   * the "*" followed by "-1ms" or a positive whole number of milliseconds.
+   */
   exit_descriptions?: string[];
   foreground?: boolean;
   channels?: string[];
@@ -192,7 +196,7 @@ export function ruleMatches(rule: Pick<FeedbackRule, "match" | "protect_high_ris
   }
   if (m.exit_descriptions) {
     const description = facts.metadata.crash_exit_description;
-    if (typeof description !== "string" || !m.exit_descriptions.includes(description)) return false;
+    if (typeof description !== "string" || !m.exit_descriptions.some((d) => descriptionMatches(d, description))) return false;
   }
   if (m.foreground !== undefined && facts.metadata.crash_foreground !== m.foreground) return false;
   if (m.channels && !(facts.channel && m.channels.includes(facts.channel))) return false;
@@ -238,6 +242,15 @@ export type DefaultFeedbackRule = {
   protect_high_risk: boolean;
 };
 
+const DURATION_MS = /^(?:-1|[1-9][0-9]{0,15})ms$/;
+
+/** Exact, or "<text>*ms": <text> then -1ms or a positive whole number of milliseconds. */
+export function descriptionMatches(pattern: string, description: string): boolean {
+  if (!pattern.endsWith("*ms")) return pattern === description;
+  const head = pattern.slice(0, -3);
+  return description.startsWith(head) && DURATION_MS.test(description.slice(head.length));
+}
+
 export const DEFAULT_RULE_ID_PREFIX = "default:";
 
 export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
@@ -268,10 +281,12 @@ export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
     // app holding a foreground service as REASON_SIGNALED (2), status 9
     // (SIGKILL), importance 125 (foreground service), description
     // "iAwareF[LowMem](fg-service) -1ms" or, on some builds,
-    // "iAwareF[LowMemoryKill](fg-service) -1ms" (v2): the system reclaimed
-    // memory while the app was in the background; nothing in the app failed.
+    // "iAwareF[LowMemoryKill](fg-service) -1ms" (v2); some devices record the
+    // LowMem kill with a positive duration, e.g. "... 1326452ms" (v3): the
+    // system reclaimed memory while the app was in the background; nothing in
+    // the app failed.
     key: "huawei-honor-lowmem-fg-service",
-    version: 2,
+    version: 3,
     platforms: ["android"],
     name: "HUAWEI/HONOR background iAwareF LowMem (fg-service)",
     action: "close",
@@ -283,7 +298,7 @@ export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
       exit_statuses: [9],
       exit_importance_min: 125,
       exit_importance_max: 125,
-      exit_descriptions: ["iAwareF[LowMem](fg-service) -1ms", "iAwareF[LowMemoryKill](fg-service) -1ms"],
+      exit_descriptions: ["iAwareF[LowMem](fg-service) *ms", "iAwareF[LowMemoryKill](fg-service) -1ms"],
       foreground: false,
     },
     protect_high_risk: true,
