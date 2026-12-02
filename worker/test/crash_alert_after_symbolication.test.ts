@@ -362,10 +362,13 @@ describe("per-app noise rules", () => {
       { status: string; closure_reason: string; metadata_json: string };
     expect([row.status, row.closure_reason]).toEqual(["closed", "not_planned"]);
     expect(JSON.parse(row.metadata_json).hands_rule).toEqual({ id: "default:huawei-honor-lowmem-fg-service",
-      name: "HUAWEI/HONOR background iAwareF LowMem (fg-service)", action: "close", source: "default", version: 1 });
+      name: "HUAWEI/HONOR background iAwareF LowMem (fg-service)", action: "close", source: "default", version: 2 });
     // Brand or manufacturer, case-insensitive.
     const huawei = await submitSystemKill(h, "192.0.2.221", { ...lowMem, device_brand: undefined, device_manufacturer: "huawei", device_id: "h2" });
     expect(status(huawei)).toEqual({ status: "closed" });
+    // The LowMemoryKill spelling some builds record (v2).
+    const lmk = await submitSystemKill(h, "192.0.2.222", { ...lowMem, crash_exit_description: "iAwareF[LowMemoryKill](fg-service) -1ms", device_brand: "HUAWEI", device_id: "h3" });
+    expect(status(lmk)).toEqual({ status: "closed" });
     // Every condition must hold.
     for (const [i, change] of ([
       { device_brand: "Xiaomi" },
@@ -375,6 +378,8 @@ describe("per-app noise rules", () => {
       { crash_exit_reason_code: 3, crash_exit_reason: "low_memory" },
       { crash_exit_description: "iAwareF[LowMem](fg-service) 12ms" },
       { crash_exit_description: "iAwareF[LowMem] -1ms" },
+      { crash_exit_description: "iAwareF[LowMemoryKill](fg-service) 12ms" },
+      { crash_exit_description: "iAwareF[LowMemoryKill] -1ms" },
     ] as Record<string, unknown>[]).entries()) {
       const id = await submitSystemKill(h, `192.0.2.${230 + i}`, { ...lowMem, ...change, device_id: `n${i}` });
       expect([change, status(id)]).toEqual([change, { status: "open" }]);
