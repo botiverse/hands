@@ -362,13 +362,16 @@ describe("per-app noise rules", () => {
       { status: string; closure_reason: string; metadata_json: string };
     expect([row.status, row.closure_reason]).toEqual(["closed", "not_planned"]);
     expect(JSON.parse(row.metadata_json).hands_rule).toEqual({ id: "default:huawei-honor-lowmem-fg-service",
-      name: "HUAWEI/HONOR background iAwareF LowMem (fg-service)", action: "close", source: "default", version: 2 });
+      name: "HUAWEI/HONOR background iAwareF LowMem (fg-service)", action: "close", source: "default", version: 3 });
     // Brand or manufacturer, case-insensitive.
     const huawei = await submitSystemKill(h, "192.0.2.221", { ...lowMem, device_brand: undefined, device_manufacturer: "huawei", device_id: "h2" });
     expect(status(huawei)).toEqual({ status: "closed" });
     // The LowMemoryKill spelling some builds record (v2).
     const lmk = await submitSystemKill(h, "192.0.2.222", { ...lowMem, crash_exit_description: "iAwareF[LowMemoryKill](fg-service) -1ms", device_brand: "HUAWEI", device_id: "h3" });
     expect(status(lmk)).toEqual({ status: "closed" });
+    // The LowMem kill with a positive duration some devices record (v3).
+    const timed = await submitSystemKill(h, "192.0.2.223", { ...lowMem, crash_exit_description: "iAwareF[LowMem](fg-service) 1326452ms", device_id: "h4" });
+    expect(status(timed)).toEqual({ status: "closed" });
     // Every condition must hold.
     for (const [i, change] of ([
       { device_brand: "Xiaomi" },
@@ -376,7 +379,10 @@ describe("per-app noise rules", () => {
       { crash_exit_importance: 100 },
       { crash_exit_status: 6 },
       { crash_exit_reason_code: 3, crash_exit_reason: "low_memory" },
-      { crash_exit_description: "iAwareF[LowMem](fg-service) 12ms" },
+      { crash_exit_description: "iAwareF[LowMem](fg-service) 0ms" },
+      { crash_exit_description: "iAwareF[LowMem](fg-service) 12 ms" },
+      { crash_exit_description: "iAwareF[LowMem](fg-service) 12ms extra" },
+      { crash_exit_description: "iAwareF[AK-LowMem](fg-service) 922810ms" },
       { crash_exit_description: "iAwareF[LowMem] -1ms" },
       { crash_exit_description: "iAwareF[LowMemoryKill](fg-service) 12ms" },
       { crash_exit_description: "iAwareF[LowMemoryKill] -1ms" },

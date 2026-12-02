@@ -1632,7 +1632,9 @@ hands feedback rules set-category raft-android <rule-id> none
 Conditions (all given ones must hold): `kinds`, `signatures` and `device_models`
 (exact, or a prefix ending in `*`), `crash_types`, `exit_reason_codes`,
 `exit_statuses`, `exit_importance_min` / `exit_importance_max`,
-`exit_descriptions` (the Android exit description, whole string, case-sensitive),
+`exit_descriptions` (the Android exit description, whole string, case-sensitive;
+an entry ending in `*ms` matches its text before the `*` followed by `-1ms` or
+a positive whole number of milliseconds),
 `foreground`,
 `channels`, `device_brands` (brand or manufacturer, any case),
 `version_code_min` / `version_code_max`. A rule needs at least one condition
@@ -1656,10 +1658,11 @@ Defaults today:
 - `default:xiaomi-swipe-up-clean` (Android, `close`, `user_cleanup`): Xiaomi or
   Redmi system kill with exit reason 13, status 0, importance 400, description
   `SwipeUpClean`, not in the foreground.
-- `default:huawei-honor-lowmem-fg-service` (Android, `close`, version 2): HUAWEI
+- `default:huawei-honor-lowmem-fg-service` (Android, `close`, version 3): HUAWEI
   or HONOR system kill, exit reason 2 (signaled), status 9, importance 125,
-  description exactly `iAwareF[LowMem](fg-service) -1ms` or
-  `iAwareF[LowMemoryKill](fg-service) -1ms`, not in the foreground: iAware
+  description `iAwareF[LowMem](fg-service) *ms` (`-1ms` or a positive number of
+  milliseconds) or exactly `iAwareF[LowMemoryKill](fg-service) -1ms`, not in
+  the foreground: iAware
   reclaimed memory from the backgrounded app while it held a foreground service.
 
 ```bash

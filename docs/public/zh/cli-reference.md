@@ -1050,12 +1050,12 @@ hands feedback rules set-category raft-android <rule-id> user_cleanup
 hands feedback rules set-category raft-android <rule-id> none
 ```
 
-可用条件（给出的条件需全部满足）：`kinds`、`signatures` 和 `device_models`（完全匹配，或以 `*` 结尾按前缀匹配）、`crash_types`、`exit_reason_codes`、`exit_statuses`、`exit_importance_min` / `exit_importance_max`、`exit_descriptions`（Android 退出描述，整串完全相同，区分大小写）、`foreground`、`channels`、`device_brands`（品牌或厂商，不区分大小写）、`version_code_min` / `version_code_max`。除 `kinds` 外至少要有一个条件。预览会检查最近最多 90 天内最新的 5000 张崩溃和错误工单，返回命中数、其中仍打开的数量、按崩溃分组的统计和示例。viewer 可以查看规则；预览和修改需要处理工单的权限（publisher 或 `feedback:triage`）。API：`GET/POST /api/apps/:appId/feedback/rules`、`PATCH/DELETE /api/apps/:appId/feedback/rules/:ruleId`、`POST /api/apps/:appId/feedback/rules/preview`。
+可用条件（给出的条件需全部满足）：`kinds`、`signatures` 和 `device_models`（完全匹配，或以 `*` 结尾按前缀匹配）、`crash_types`、`exit_reason_codes`、`exit_statuses`、`exit_importance_min` / `exit_importance_max`、`exit_descriptions`（Android 退出描述，整串完全相同，区分大小写；以 `*ms` 结尾的条目匹配 `*` 之前的文字加 `-1ms` 或正整数毫秒）、`foreground`、`channels`、`device_brands`（品牌或厂商，不区分大小写）、`version_code_min` / `version_code_max`。除 `kinds` 外至少要有一个条件。预览会检查最近最多 90 天内最新的 5000 张崩溃和错误工单，返回命中数、其中仍打开的数量、按崩溃分组的统计和示例。viewer 可以查看规则；预览和修改需要处理工单的权限（publisher 或 `feedback:triage`）。API：`GET/POST /api/apps/:appId/feedback/rules`、`PATCH/DELETE /api/apps/:appId/feedback/rules/:ruleId`、`POST /api/apps/:appId/feedback/rules/preview`。
 
 Hands 还按平台维护一组默认规则，该平台的所有应用不用配置就会生效。默认规则排在应用自己的规则之后检查，列表里显示为 `source: "default"`，带 `version`，id 为 `default:<key>`。应用只能为自己开启或关闭（`rules enable` / `rules disable`）和预览默认规则，不能修改或删除。被默认规则关闭的工单会在 `hands_rule` 里记下规则 id、来源和版本；上报和其中的退出记录原样保留，工单可以重新打开。目前的默认规则：
 
 - `default:xiaomi-swipe-up-clean`（Android，`close`，`user_cleanup`）：小米或 Redmi 的系统结束，退出原因 13、状态 0、importance 400、描述为 `SwipeUpClean`，且不在前台。
-- `default:huawei-honor-lowmem-fg-service`（Android，`close`，版本 2）：华为或荣耀的系统结束，退出原因 2（signaled）、状态 9、importance 125、描述精确为 `iAwareF[LowMem](fg-service) -1ms` 或 `iAwareF[LowMemoryKill](fg-service) -1ms`，且不在前台：应用退到后台、持有前台服务时被 iAware 低内存回收。
+- `default:huawei-honor-lowmem-fg-service`（Android，`close`，版本 3）：华为或荣耀的系统结束，退出原因 2（signaled）、状态 9、importance 125、描述为 `iAwareF[LowMem](fg-service) *ms`（`-1ms` 或正整数毫秒）或精确为 `iAwareF[LowMemoryKill](fg-service) -1ms`，且不在前台：应用退到后台、持有前台服务时被 iAware 低内存回收。
 
 ```bash
 hands feedback rules disable raft-android default:xiaomi-swipe-up-clean
