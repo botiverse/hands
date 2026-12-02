@@ -1644,6 +1644,23 @@ the role that triages tickets (publisher or `feedback:triage`). API:
 /api/apps/:appId/feedback/rules/:ruleId`, `POST
 /api/apps/:appId/feedback/rules/preview`.
 
+Hands also keeps default rules per platform that every app of that platform gets
+without setting anything up. They are checked after the app's own rules, are
+listed with `source: "default"`, a `version`, and an id `default:<key>`, and an
+app can only switch them on or off for itself (`rules enable` / `rules disable`)
+or preview them; they cannot be edited or deleted. A ticket a default rule
+closed records the rule id, its source and version in `hands_rule`; the report
+and its exit record are stored unchanged, and the ticket can be reopened.
+Defaults today:
+
+- `default:xiaomi-swipe-up-clean` (Android, `close`, `user_cleanup`): Xiaomi or
+  Redmi system kill with exit reason 13, status 0, importance 400, description
+  `SwipeUpClean`, not in the foreground.
+
+```bash
+hands feedback rules disable raft-android default:xiaomi-swipe-up-clean
+```
+
 ## App Webhooks
 
 App admins can subscribe an endpoint to one app's events without org-admin

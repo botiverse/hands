@@ -300,7 +300,7 @@ describe("per-app noise rules", () => {
     const row = h.sqlite.prepare("SELECT status, closure_reason, metadata_json FROM feedback_tickets WHERE id = ?").get(id) as
       { status: string; closure_reason: string; metadata_json: string };
     expect([row.status, row.closure_reason]).toEqual(["closed", "not_planned"]);
-    expect(JSON.parse(row.metadata_json).hands_rule).toEqual({ id: "rule-1", name: "Huawei background kill", action: "close" });
+    expect(JSON.parse(row.metadata_json).hands_rule).toEqual({ id: "rule-1", name: "Huawei background kill", action: "close", source: "app" });
     expect(alerts(h.sqlite)).toEqual([]);
     expect(h.sqlite.prepare("SELECT hits FROM feedback_rules WHERE id = 'rule-1'").get()).toEqual({ hits: 1 });
     // Exit reason 5 (CRASH_NATIVE) is in the rule's codes, but high-risk exits are protected.
@@ -313,5 +313,40 @@ describe("per-app noise rules", () => {
     const after = await submitSystemKill(h, "192.0.2.202",
       { crash_exit_reason_code: 2, crash_exit_status: 9, crash_exit_reason: "signaled", crash_exit_importance: 230, crash_foreground: false, device_id: "p3" });
     expect(h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(after)).toEqual({ status: "open" });
+  });
+
+  it("closes a Xiaomi swipe-up clean by Hands' default rule, records its version, and stops when the app switches it off", async () => {
+    retraceGate = Promise.resolve();
+    const h = environment();
+    const appId = (h.sqlite.prepare("SELECT id FROM apps WHERE slug = 'raft-android'").get() as { id: string }).id;
+    const swipe = { crash_exit_reason_code: 13, crash_exit_status: 0, crash_exit_reason: "other", crash_exit_importance: 400,
+      crash_foreground: false, crash_recent_foreground: true, crash_exit_description: "SwipeUpClean", device_brand: "Redmi" };
+    const id = await submitSystemKill(h, "192.0.2.210", { ...swipe, device_id: "x1" });
+    await Promise.all(h.pending);
+    const row = h.sqlite.prepare("SELECT status, closure_reason, metadata_json FROM feedback_tickets WHERE id = ?").get(id) as
+      { status: string; closure_reason: string; metadata_json: string };
+    expect([row.status, row.closure_reason]).toEqual(["closed", "not_planned"]);
+    const metadata = JSON.parse(row.metadata_json);
+    expect(metadata.hands_rule).toEqual({ id: "default:xiaomi-swipe-up-clean", name: "Xiaomi/Redmi background SwipeUpClean",
+      action: "close", source: "default", version: 1, category: "user_cleanup" });
+    // The exit record is stored as reported.
+    expect(metadata).toMatchObject({ crash_exit_reason_code: 13, crash_exit_description: "SwipeUpClean", crash_exit_importance: 400 });
+    expect(alerts(h.sqlite)).toEqual([]);
+    expect(h.sqlite.prepare("SELECT enabled, hits FROM feedback_default_rule_settings WHERE app_id = ? AND rule_key = 'xiaomi-swipe-up-clean'")
+      .get(appId)).toEqual({ enabled: 1, hits: 1 });
+    // The app's own rule goes first.
+    h.sqlite.prepare(`INSERT INTO feedback_rules (id, app_id, name, enabled, action, match_json, protect_high_risk, created_at, updated_at)
+      VALUES ('own', ?, 'Own swipe rule', 1, 'mute', ?, 1, 1, 1)`).run(appId, JSON.stringify({ exit_descriptions: ["SwipeUpClean"] }));
+    const own = await submitSystemKill(h, "192.0.2.211", { ...swipe, device_id: "x2" });
+    expect(JSON.parse((h.sqlite.prepare("SELECT metadata_json FROM feedback_tickets WHERE id = ?").get(own) as any).metadata_json).hands_rule.id).toBe("own");
+    h.sqlite.prepare("DELETE FROM feedback_rules").run();
+    // Switched off for this app: the report stays open.
+    h.sqlite.prepare("UPDATE feedback_default_rule_settings SET enabled = 0").run();
+    const off = await submitSystemKill(h, "192.0.2.212", { ...swipe, device_id: "x3" });
+    expect(h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(off)).toEqual({ status: "open" });
+    // Another brand with the same exit record is not matched.
+    h.sqlite.prepare("UPDATE feedback_default_rule_settings SET enabled = 1").run();
+    const other = await submitSystemKill(h, "192.0.2.213", { ...swipe, device_brand: "samsung", device_id: "x4" });
+    expect(h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(other)).toEqual({ status: "open" });
   });
 });

@@ -48,9 +48,15 @@ export function parseRuleCategory(value: unknown): { category: FeedbackRuleCateg
     ? { category: value as FeedbackRuleCategory } : null;
 }
 
+/** `app`: the app's own rule. `default`: a Hands rule every app of a platform gets. */
+export type FeedbackRuleSource = "app" | "default";
+
 export type FeedbackRule = {
   id: string;
   app_id: string;
+  source: FeedbackRuleSource;
+  /** A default rule's version, raised whenever its conditions change; null for app rules. */
+  version: number | null;
   name: string;
   enabled: boolean;
   action: FeedbackRuleAction;
@@ -74,7 +80,7 @@ export function ruleFromRow(row: Row): FeedbackRule {
   let match: FeedbackRuleMatch = {};
   try { match = JSON.parse(row.match_json) as FeedbackRuleMatch; } catch { match = {}; }
   return {
-    id: row.id, app_id: row.app_id, name: row.name, enabled: row.enabled === 1,
+    id: row.id, app_id: row.app_id, source: "app", version: null, name: row.name, enabled: row.enabled === 1,
     action: row.action === "mute" ? "mute" : "close",
     category: parseRuleCategory(row.category ?? null)?.category ?? null, match, protect_high_risk: row.protect_high_risk !== 0,
     hits: Number(row.hits ?? 0), last_hit_at: row.last_hit_at, created_by: row.created_by,
@@ -212,6 +218,120 @@ export async function enabledRules(db: D1Database, appId: string): Promise<Feedb
     "SELECT * FROM feedback_rules WHERE app_id = ?1 AND enabled = 1 ORDER BY created_at, id",
   ).bind(appId).all<Row>();
   return results.map(ruleFromRow);
+}
+
+/**
+ * Hands' default rules: noise every app of a platform gets without setting
+ * anything up. Only exits the system's own exit record identifies without
+ * doubt belong here. Raise `version` whenever a rule's conditions or action
+ * change; tickets record the version that closed them. An app can switch a
+ * default rule off for itself (feedback_default_rule_settings).
+ */
+export type DefaultFeedbackRule = {
+  key: string;
+  version: number;
+  platforms: readonly string[];
+  name: string;
+  action: FeedbackRuleAction;
+  category: FeedbackRuleCategory | null;
+  match: FeedbackRuleMatch;
+  protect_high_risk: boolean;
+};
+
+export const DEFAULT_RULE_ID_PREFIX = "default:";
+
+export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
+  {
+    // MIUI/HyperOS record a swipe-up clean from recents as REASON_OTHER (13),
+    // status 0, importance 400 (cached), description "SwipeUpClean": the user
+    // removed the app; nothing failed.
+    key: "xiaomi-swipe-up-clean",
+    version: 1,
+    platforms: ["android"],
+    name: "Xiaomi/Redmi background SwipeUpClean",
+    action: "close",
+    category: "user_cleanup",
+    match: {
+      crash_types: ["system_kill"],
+      device_brands: ["Xiaomi", "Redmi"],
+      exit_reason_codes: [13],
+      exit_statuses: [0],
+      exit_importance_min: 400,
+      exit_importance_max: 400,
+      exit_descriptions: ["SwipeUpClean"],
+      foreground: false,
+    },
+    protect_high_risk: true,
+  },
+];
+
+export function defaultRuleId(key: string): string {
+  return DEFAULT_RULE_ID_PREFIX + key;
+}
+
+export function defaultRuleByKey(key: string): DefaultFeedbackRule | null {
+  return DEFAULT_FEEDBACK_RULES.find((r) => r.key === key) ?? null;
+}
+
+type DefaultSettingRow = { rule_key: string; enabled: number; hits: number; last_hit_at: number | null; updated_at: number | null };
+
+/** Whether a default rule applies to apps of this platform. */
+export function defaultRuleAppliesTo(rule: DefaultFeedbackRule, platform: string | null | undefined): boolean {
+  return Boolean(platform) && rule.platforms.includes(platform!.toLowerCase());
+}
+
+export function defaultRuleForApp(rule: DefaultFeedbackRule, appId: string, setting: DefaultSettingRow | undefined): FeedbackRule {
+  return {
+    id: defaultRuleId(rule.key), app_id: appId, source: "default", version: rule.version, name: rule.name,
+    enabled: setting ? setting.enabled === 1 : true, action: rule.action, category: rule.category, match: rule.match,
+    protect_high_risk: rule.protect_high_risk, hits: Number(setting?.hits ?? 0), last_hit_at: setting?.last_hit_at ?? null,
+    created_by: null, created_at: 0, updated_at: setting?.updated_at ?? 0,
+  };
+}
+
+/** The default rules for an app's platform, with the app's own on/off setting (on unless switched off). */
+export async function defaultRulesForApp(db: D1Database, appId: string, platform: string | null | undefined): Promise<FeedbackRule[]> {
+  const rules = DEFAULT_FEEDBACK_RULES.filter((r) => defaultRuleAppliesTo(r, platform));
+  if (rules.length === 0) return [];
+  const { results } = await db.prepare(
+    "SELECT rule_key, enabled, hits, last_hit_at, updated_at FROM feedback_default_rule_settings WHERE app_id = ?1",
+  ).bind(appId).all<DefaultSettingRow>();
+  const settings = new Map(results.map((r) => [r.rule_key, r]));
+  return rules.map((r) => defaultRuleForApp(r, appId, settings.get(r.key)));
+}
+
+/**
+ * What ingest checks, in order: the app's enabled rules first, then enabled
+ * default rules. If the app's settings for default rules cannot be read, no
+ * default rule applies (one the app switched off must not close anything).
+ */
+export async function rulesForIngest(db: D1Database, appId: string, platform: string | null | undefined): Promise<FeedbackRule[]> {
+  const [own, defaults] = await Promise.all([
+    enabledRules(db, appId),
+    defaultRulesForApp(db, appId, platform).catch((): FeedbackRule[] => []),
+  ]);
+  return [...own, ...defaults.filter((r) => r.enabled)];
+}
+
+/** What a ticket's metadata records about the rule that matched it (`hands_rule`). */
+export function ruleStamp(rule: FeedbackRule): Record<string, unknown> {
+  return {
+    id: rule.id, name: rule.name, action: rule.action, source: rule.source,
+    ...(rule.version !== null ? { version: rule.version } : {}),
+    ...(rule.category ? { category: rule.category } : {}),
+  };
+}
+
+/** Counts a hit on the rule; best effort. */
+export function recordRuleHit(db: D1Database, rule: FeedbackRule, now: number): Promise<unknown> {
+  if (rule.source === "default") {
+    return db.prepare(
+      `INSERT INTO feedback_default_rule_settings (app_id, rule_key, enabled, hits, last_hit_at, updated_at)
+       VALUES (?1, ?2, 1, 1, ?3, ?3)
+       ON CONFLICT(app_id, rule_key) DO UPDATE SET hits = hits + 1, last_hit_at = excluded.last_hit_at`,
+    ).bind(rule.app_id, rule.id.slice(DEFAULT_RULE_ID_PREFIX.length), now).run();
+  }
+  return db.prepare("UPDATE feedback_rules SET hits = hits + 1, last_hit_at = ?1 WHERE id = ?2").bind(now, rule.id).run();
 }
 
 export function firstMatch(rules: FeedbackRule[], facts: ReportFacts): FeedbackRule | null {

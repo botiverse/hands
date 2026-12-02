@@ -7,10 +7,17 @@
  *   POST   /api/apps/:appId/feedback/rules/preview    {match, protect_high_risk?, days?} (or {rule_id, days?})
  * Rules start disabled. Preview runs a rule against the app's past tickets
  * and changes nothing.
+ *
+ * Hands' default rules for the app's platform are listed after the app's own
+ * (`source: "default"`, id `default:<key>`). An app can only switch one on or
+ * off (PATCH {enabled}) and preview it; it cannot edit or delete it.
  */
 import type { Context } from "hono";
 import { currentActor, type AdminEnv } from "../middleware/auth";
-import { parseRuleCategory, ruleFromRow, ruleMatches, validateMatch, type FeedbackRuleMatch } from "../lib/feedback_rules";
+import {
+  DEFAULT_RULE_ID_PREFIX, defaultRuleAppliesTo, defaultRuleByKey, defaultRulesForApp, parseRuleCategory, ruleFromRow, ruleMatches,
+  validateMatch, type FeedbackRule, type FeedbackRuleMatch,
+} from "../lib/feedback_rules";
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
 
@@ -28,11 +35,44 @@ function parseAction(value: unknown): "close" | "mute" | null {
   return value === "close" || value === "mute" ? value : null;
 }
 
+async function appPlatform(c: AdminContext, appId: string): Promise<string | null> {
+  const row = await c.env.DB.prepare("SELECT platform FROM apps WHERE id = ?1").bind(appId).first<{ platform: string | null }>();
+  return row?.platform ?? null;
+}
+
+/** The default rule an id names, if it applies to this app's platform. */
+async function defaultRuleFor(c: AdminContext, appId: string, ruleId: string): Promise<FeedbackRule | null> {
+  const rule = defaultRuleByKey(ruleId.slice(DEFAULT_RULE_ID_PREFIX.length));
+  const platform = await appPlatform(c, appId);
+  if (!rule || !defaultRuleAppliesTo(rule, platform)) return null;
+  return (await defaultRulesForApp(c.env.DB, appId, platform)).find((r) => r.id === ruleId) ?? null;
+}
+
 export async function handleListFeedbackRules(c: AdminContext) {
   const appId = c.req.param("appId") ?? "";
-  const { results } = await c.env.DB.prepare("SELECT * FROM feedback_rules WHERE app_id = ?1 ORDER BY created_at, id")
-    .bind(appId).all<Parameters<typeof ruleFromRow>[0]>();
-  return c.json({ rules: results.map(ruleFromRow) });
+  const [{ results }, platform] = await Promise.all([
+    c.env.DB.prepare("SELECT * FROM feedback_rules WHERE app_id = ?1 ORDER BY created_at, id")
+      .bind(appId).all<Parameters<typeof ruleFromRow>[0]>(),
+    appPlatform(c, appId),
+  ]);
+  return c.json({ rules: [...results.map(ruleFromRow), ...await defaultRulesForApp(c.env.DB, appId, platform)] });
+}
+
+/** PATCH on a default rule: the app can only switch it on or off for itself. */
+async function updateDefaultRule(c: AdminContext, appId: string, ruleId: string, body: Record<string, unknown>) {
+  const rule = await defaultRuleFor(c, appId, ruleId);
+  if (!rule) return c.json({ error: "rule not found" }, 404);
+  const other = Object.keys(body).filter((k) => k !== "enabled");
+  if (other.length > 0) return c.json({ error: "a default rule can only be switched on or off (enabled)" }, 400);
+  if (typeof body.enabled !== "boolean") return c.json({ error: "enabled must be true or false" }, 400);
+  const now = Date.now();
+  await c.env.DB.prepare(
+    `INSERT INTO feedback_default_rule_settings (app_id, rule_key, enabled, hits, updated_by, updated_at)
+     VALUES (?1, ?2, ?3, 0, ?4, ?5)
+     ON CONFLICT(app_id, rule_key) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+  ).bind(appId, ruleId.slice(DEFAULT_RULE_ID_PREFIX.length), body.enabled ? 1 : 0, currentActor(c), now).run();
+  await audit(c, appId, "feedback.default_rule_updated", { rule_id: ruleId, version: rule.version, enabled: body.enabled });
+  return c.json({ rule: await defaultRuleFor(c, appId, ruleId) });
 }
 
 export async function handleCreateFeedbackRule(c: AdminContext) {
@@ -68,6 +108,7 @@ export async function handleUpdateFeedbackRule(c: AdminContext) {
   const appId = c.req.param("appId") ?? "";
   const ruleId = c.req.param("ruleId") ?? "";
   const body = record(await c.req.json().catch(() => ({})));
+  if (ruleId.startsWith(DEFAULT_RULE_ID_PREFIX)) return updateDefaultRule(c, appId, ruleId, body);
   const sets: string[] = [];
   const binds: unknown[] = [];
   if (body.name !== undefined) {
@@ -108,6 +149,9 @@ export async function handleUpdateFeedbackRule(c: AdminContext) {
 export async function handleDeleteFeedbackRule(c: AdminContext) {
   const appId = c.req.param("appId") ?? "";
   const ruleId = c.req.param("ruleId") ?? "";
+  if (ruleId.startsWith(DEFAULT_RULE_ID_PREFIX)) {
+    return c.json({ error: "a default rule cannot be deleted; switch it off for this app instead" }, 400);
+  }
   const result = await c.env.DB.prepare("DELETE FROM feedback_rules WHERE id = ?1 AND app_id = ?2").bind(ruleId, appId).run();
   if (result.meta.changes === 0) return c.json({ error: "rule not found" }, 404);
   await audit(c, appId, "feedback.rule_deleted", { rule_id: ruleId });
@@ -124,7 +168,11 @@ export async function handlePreviewFeedbackRule(c: AdminContext) {
   const body = record(await c.req.json().catch(() => ({})));
   let match: FeedbackRuleMatch;
   let protect = body.protect_high_risk !== false;
-  if (typeof body.rule_id === "string") {
+  if (typeof body.rule_id === "string" && body.rule_id.startsWith(DEFAULT_RULE_ID_PREFIX)) {
+    const rule = await defaultRuleFor(c, appId, body.rule_id);
+    if (!rule) return c.json({ error: "rule not found" }, 404);
+    match = rule.match; protect = rule.protect_high_risk;
+  } else if (typeof body.rule_id === "string") {
     const row = await c.env.DB.prepare("SELECT * FROM feedback_rules WHERE id = ?1 AND app_id = ?2").bind(body.rule_id, appId)
       .first<Parameters<typeof ruleFromRow>[0]>();
     if (!row) return c.json({ error: "rule not found" }, 404);

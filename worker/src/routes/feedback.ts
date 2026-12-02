@@ -9,7 +9,7 @@
  */
 import { presignR2DownloadUrl, redirectToR2 } from "../lib/r2_presign";
 import type { Context } from "hono";
-import { enabledRules, firstMatch, ruleFromRow, ruleMatches, type FeedbackRule } from "../lib/feedback_rules";
+import { defaultRulesForApp, firstMatch, recordRuleHit, ruleFromRow, ruleMatches, rulesForIngest, ruleStamp, type FeedbackRule } from "../lib/feedback_rules";
 import { currentActor, type AdminEnv } from "../middleware/auth";
 import { emitWebhookEvent, triggerDeliveryNow } from "./webhooks";
 import { presignR2UploadUrl } from "../lib/r2_presign";
@@ -679,16 +679,17 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
       ? (backgroundSystemKill ? BACKGROUND_SYSTEM_KILL_SIGNATURE : crashSignature(metadata))
       : null;
 
-  // The app's own noise rules (lib/feedback_rules.ts): the report is stored
-  // either way; a matching rule closes it or keeps it out of alerts, and the
-  // ticket's metadata names the rule.
+  // Noise rules (lib/feedback_rules.ts): the app's own first, then Hands'
+  // default rules for its platform. The report is stored either way; a
+  // matching rule closes it or keeps it out of alerts, and the ticket's
+  // metadata names the rule, where it came from and its version.
   const ruleHit = (kind === "crash" || kind === "error") && !backgroundSystemKill
-    ? firstMatch(await enabledRules(c.env.DB, app.id).catch(() => []), {
+    ? firstMatch(await rulesForIngest(c.env.DB, app.id, app.platform).catch(() => []), {
       kind, signature, channel: meta("channel"), device_model: meta("device_model"), version_code: versionCode, metadata,
     })
     : null;
   if (ruleHit) {
-    metadata["hands_rule"] = { id: ruleHit.id, name: ruleHit.name, action: ruleHit.action };
+    metadata["hands_rule"] = ruleStamp(ruleHit);
     if (ruleHit.action === "close") {
       initialStatus = "closed";
       initialClosureReason = "not_planned";
@@ -908,10 +909,7 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
     // created (feedback:new generic + dedicated). Non-blocking; the cron reaper
     // remains the safety net.
     triggerDeliveryNow(c, c.env, now);
-    if (ruleHit) {
-      await c.env.DB.prepare("UPDATE feedback_rules SET hits = hits + 1, last_hit_at = ?1 WHERE id = ?2")
-        .bind(now, ruleHit.id).run().catch(() => undefined);
-    }
+    if (ruleHit) await recordRuleHit(c.env.DB, ruleHit, now).catch(() => undefined);
   } catch (error) {
     if (submissionId && submissionFingerprint) {
       const existing = await findFeedbackSubmission(
@@ -3405,10 +3403,10 @@ export async function buildBackgroundSystemKillDailySummary(
   dayWindow: { day: string; startMs: number; endMs: number },
 ): Promise<{ orgId: string | null; summary: BackgroundSystemKillDailySummary } | null> {
   const app = await env.DB.prepare(
-    `SELECT id, org_id, slug FROM apps WHERE id = ?1`,
+    `SELECT id, org_id, slug, platform FROM apps WHERE id = ?1`,
   )
     .bind(appId)
-    .first<{ id: string; org_id: string | null; slug: string }>();
+    .first<{ id: string; org_id: string | null; slug: string; platform: string | null }>();
   if (!app) return null;
 
   const { day, startMs, endMs } = dayWindow;
@@ -3418,8 +3416,13 @@ export async function buildBackgroundSystemKillDailySummary(
   )
     .bind(appId)
     .all<Parameters<typeof ruleFromRow>[0]>();
+  // The app's own cleanup rules, then the default ones it has not switched off.
+  const cleanupRules = [
+    ...ruleRows.results.map(ruleFromRow),
+    ...(await defaultRulesForApp(env.DB, appId, app.platform)).filter((r) => r.enabled && r.category === "user_cleanup"),
+  ];
   // Report metadata is read only to match cleanup rules.
-  const withMetadata = ruleRows.results.length > 0 ? "t.metadata_json" : "NULL";
+  const withMetadata = cleanupRules.length > 0 ? "t.metadata_json" : "NULL";
   const [totalsRow, ticketRows, deviceRows, buildRows, dayPings, firstSeenRows, pingStart, handsMainRows, playRows] = await Promise.all([
     env.DB.prepare(
       `SELECT COUNT(*) AS total_count, COUNT(DISTINCT COALESCE(t.device_id, 'unknown')) AS device_count
@@ -3526,7 +3529,6 @@ export async function buildBackgroundSystemKillDailySummary(
     return d === null ? channel : `${channel}\u0001${d}`;
   };
 
-  const cleanupRules = ruleRows.results.map(ruleFromRow);
   // Version code -> version name: the app's builds, then what reports carried.
   const nameByCode = new Map<number, string>();
   for (const b of buildRows.results) nameByCode.set(Number(b.version_code), b.version_name);
