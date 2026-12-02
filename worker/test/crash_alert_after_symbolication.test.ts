@@ -349,4 +349,35 @@ describe("per-app noise rules", () => {
     const other = await submitSystemKill(h, "192.0.2.213", { ...swipe, device_brand: "samsung", device_id: "x4" });
     expect(h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(other)).toEqual({ status: "open" });
   });
+
+  it("closes a HUAWEI/HONOR iAware low-memory kill of a background foreground service by Hands' default rule", async () => {
+    retraceGate = Promise.resolve();
+    const h = environment();
+    const lowMem = { crash_exit_reason_code: 2, crash_exit_status: 9, crash_exit_reason: "signaled", crash_exit_importance: 125,
+      crash_foreground: false, crash_exit_description: "iAwareF[LowMem](fg-service) -1ms", device_brand: "HONOR" };
+    const status = (id: string) => h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(id);
+    const honor = await submitSystemKill(h, "192.0.2.220", { ...lowMem, device_id: "h1" });
+    await Promise.all(h.pending);
+    const row = h.sqlite.prepare("SELECT status, closure_reason, metadata_json FROM feedback_tickets WHERE id = ?").get(honor) as
+      { status: string; closure_reason: string; metadata_json: string };
+    expect([row.status, row.closure_reason]).toEqual(["closed", "not_planned"]);
+    expect(JSON.parse(row.metadata_json).hands_rule).toEqual({ id: "default:huawei-honor-lowmem-fg-service",
+      name: "HUAWEI/HONOR background iAwareF LowMem (fg-service)", action: "close", source: "default", version: 1 });
+    // Brand or manufacturer, case-insensitive.
+    const huawei = await submitSystemKill(h, "192.0.2.221", { ...lowMem, device_brand: undefined, device_manufacturer: "huawei", device_id: "h2" });
+    expect(status(huawei)).toEqual({ status: "closed" });
+    // Every condition must hold.
+    for (const [i, change] of ([
+      { device_brand: "Xiaomi" },
+      { crash_foreground: true },
+      { crash_exit_importance: 100 },
+      { crash_exit_status: 6 },
+      { crash_exit_reason_code: 3, crash_exit_reason: "low_memory" },
+      { crash_exit_description: "iAwareF[LowMem](fg-service) 12ms" },
+      { crash_exit_description: "iAwareF[LowMem] -1ms" },
+    ] as Record<string, unknown>[]).entries()) {
+      const id = await submitSystemKill(h, `192.0.2.${230 + i}`, { ...lowMem, ...change, device_id: `n${i}` });
+      expect([change, status(id)]).toEqual([change, { status: "open" }]);
+    }
+  });
 });

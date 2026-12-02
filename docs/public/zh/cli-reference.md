@@ -1055,6 +1055,7 @@ hands feedback rules set-category raft-android <rule-id> none
 Hands 还按平台维护一组默认规则，该平台的所有应用不用配置就会生效。默认规则排在应用自己的规则之后检查，列表里显示为 `source: "default"`，带 `version`，id 为 `default:<key>`。应用只能为自己开启或关闭（`rules enable` / `rules disable`）和预览默认规则，不能修改或删除。被默认规则关闭的工单会在 `hands_rule` 里记下规则 id、来源和版本；上报和其中的退出记录原样保留，工单可以重新打开。目前的默认规则：
 
 - `default:xiaomi-swipe-up-clean`（Android，`close`，`user_cleanup`）：小米或 Redmi 的系统结束，退出原因 13、状态 0、importance 400、描述为 `SwipeUpClean`，且不在前台。
+- `default:huawei-honor-lowmem-fg-service`（Android，`close`）：华为或荣耀的系统结束，退出原因 2（signaled）、状态 9、importance 125、描述精确为 `iAwareF[LowMem](fg-service) -1ms`，且不在前台：应用退到后台、持有前台服务时被 iAware 低内存回收。
 
 ```bash
 hands feedback rules disable raft-android default:xiaomi-swipe-up-clean

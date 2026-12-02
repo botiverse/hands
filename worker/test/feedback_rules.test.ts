@@ -109,7 +109,7 @@ describe("feedback rule routes", () => {
     const byId = await (await call("POST", "/r/app/preview", { rule_id: rule.id })).json() as any;
     expect(byId.matched).toBe(2);
     expect(((await (await call("PATCH", `/r/app/${rule.id}`, { enabled: true })).json()) as any).rule.enabled).toBe(true);
-    expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => r.source)).toEqual(["app", "default"]);
+    expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => r.source)).toEqual(["app", "default", "default"]);
     expect((await call("DELETE", `/r/app/${rule.id}`)).status).toBe(200);
     expect((await call("DELETE", `/r/app/${rule.id}`)).status).toBe(404);
     expect(sqlite.prepare("SELECT action FROM audit_logs ORDER BY created_at").all().map((r: any) => r.action))
@@ -122,6 +122,8 @@ describe("feedback rule routes", () => {
     expect(((await (await call("GET", "/r/ios")).json()) as any).rules).toEqual([]);
     expect((await call("PATCH", "/r/ios/default:xiaomi-swipe-up-clean", { enabled: false })).status).toBe(404);
     const [rule] = ((await (await call("GET", "/r/app")).json()) as any).rules;
+    expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => [r.id, r.version])).toEqual([
+      ["default:xiaomi-swipe-up-clean", 1], ["default:huawei-honor-lowmem-fg-service", 1]]);
     expect(rule).toMatchObject({ id: "default:xiaomi-swipe-up-clean", source: "default", version: 1, enabled: true, action: "close",
       category: "user_cleanup", hits: 0, match: { exit_descriptions: ["SwipeUpClean"], device_brands: ["Xiaomi", "Redmi"] } });
     expect((await call("PATCH", "/r/app/default:xiaomi-swipe-up-clean", { name: "x" })).status).toBe(400);

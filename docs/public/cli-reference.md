@@ -1656,6 +1656,10 @@ Defaults today:
 - `default:xiaomi-swipe-up-clean` (Android, `close`, `user_cleanup`): Xiaomi or
   Redmi system kill with exit reason 13, status 0, importance 400, description
   `SwipeUpClean`, not in the foreground.
+- `default:huawei-honor-lowmem-fg-service` (Android, `close`): HUAWEI or HONOR
+  system kill, exit reason 2 (signaled), status 9, importance 125, description
+  exactly `iAwareF[LowMem](fg-service) -1ms`, not in the foreground: iAware
+  reclaimed memory from the backgrounded app while it held a foreground service.
 
 ```bash
 hands feedback rules disable raft-android default:xiaomi-swipe-up-clean
