@@ -437,6 +437,8 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
     (kind === "crash" || kind === "error") && isBackgroundSystemKill(metadata);
   let initialStatus = backgroundSystemKill ? "closed" : "open";
   let initialClosureReason: string | null = backgroundSystemKill ? "not_planned" : null;
+  // Who closed it at intake (feedback_tickets.closure_source).
+  let initialClosureSource: "rule" | "system" | null = backgroundSystemKill ? "system" : null;
 
   // Direct SDK clients are rate-limited by client IP. A trusted server proxy
   // may instead provide a stable pseudonymous reporter id, but only while
@@ -693,6 +695,7 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
     if (ruleHit.action === "close") {
       initialStatus = "closed";
       initialClosureReason = "not_planned";
+      initialClosureSource = "rule";
     }
   }
 
@@ -759,9 +762,9 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
         channel, device_id, device_model, os_version, arch, locale,
         metadata_json, client_ip_hash, signature, submission_id,
         submission_fingerprint, reporter_id, reporter_integration_id, created_at, updated_at,
-        crash_alert_pending_since)
+        crash_alert_pending_since, closure_source)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-              ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
+              ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
        WHERE ?22 IS NULL OR EXISTS (
          SELECT 1 FROM app_reporter_routes r
          JOIN apps active_app ON active_app.id = r.app_id AND active_app.archived = 0
@@ -798,6 +801,7 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
       now,
       now,
       crashAlertEligible ? now : null,
+      initialClosureSource,
     ),
     ...attachmentRows.map((a) =>
       c.env.DB.prepare(
@@ -1524,6 +1528,7 @@ async function mergeCrashSubmission(
        SET metadata_json = ?1, signature = ?2, updated_at = ?3,
            status = CASE WHEN ?4 THEN 'open' ELSE status END,
            closure_reason = CASE WHEN ?4 THEN NULL ELSE closure_reason END,
+           closure_source = CASE WHEN ?4 THEN NULL ELSE closure_source END,
            version_name = COALESCE(version_name, ?8),
            version_code = COALESCE(version_code, ?9)
        WHERE app_id = ?5 AND id = ?6 AND metadata_json IS ?7
@@ -4159,6 +4164,22 @@ export async function handleSendBackgroundSystemKillDailySummary(c: AdminContext
   });
 }
 
+/**
+ * Who closed a ticket (closure_source) and, while a rule did, which one: its id,
+ * whether it is a Hands default or the app's own rule, its version (defaults
+ * only) and name, read from the ticket's `hands_rule` metadata. Stamps written
+ * before default rules existed carry no source and are app rules.
+ */
+const CLOSURE_FIELDS_SQL = `t.closure_source,
+            CASE WHEN t.closure_source = 'rule' AND json_valid(t.metadata_json)
+              THEN json_extract(t.metadata_json, '$.hands_rule.id') END AS closure_rule_id,
+            CASE WHEN t.closure_source = 'rule' AND json_valid(t.metadata_json)
+              THEN COALESCE(json_extract(t.metadata_json, '$.hands_rule.source'), 'app') END AS closure_rule_source,
+            CASE WHEN t.closure_source = 'rule' AND json_valid(t.metadata_json)
+              THEN json_extract(t.metadata_json, '$.hands_rule.version') END AS closure_rule_version,
+            CASE WHEN t.closure_source = 'rule' AND json_valid(t.metadata_json)
+              THEN json_extract(t.metadata_json, '$.hands_rule.name') END AS closure_rule_name`;
+
 export async function handleListFeedback(c: AdminContext) {
   const appId = c.req.param("appId");
   const status = c.req.query("status");
@@ -4211,6 +4232,7 @@ export async function handleListFeedback(c: AdminContext) {
   }
   const { results } = await c.env.DB.prepare(
     `SELECT t.id, t.kind, t.status, t.closure_reason, t.duplicate_of_ticket_id,
+            ${CLOSURE_FIELDS_SQL},
             t.assignee, t.message, t.contact,
             ${EFFECTIVE_VERSION_NAME_SQL} AS version_name,
             ${EFFECTIVE_VERSION_CODE_SQL} AS version_code,
@@ -4244,6 +4266,7 @@ export async function handleListFeedbackMaterialDelta(c: AdminContext) {
 
   const { results } = await c.env.DB.prepare(
     `SELECT t.id, t.kind, t.status, t.closure_reason, t.duplicate_of_ticket_id,
+            ${CLOSURE_FIELDS_SQL},
             t.assignee, t.message, t.contact,
             ${EFFECTIVE_VERSION_NAME_SQL} AS version_name,
             ${EFFECTIVE_VERSION_CODE_SQL} AS version_code,
@@ -4434,7 +4457,7 @@ export async function handleGetFeedback(c: AdminContext) {
   if ("error" in resolved) return ticketResolveError(c, resolved);
   const ticketId = resolved.id;
   const ticket = await c.env.DB.prepare(
-    `SELECT t.*, ${FEEDBACK_BUILD_ORIGIN_FIELD_SQL} AS build_origin
+    `SELECT t.*, ${FEEDBACK_BUILD_ORIGIN_FIELD_SQL} AS build_origin, ${CLOSURE_FIELDS_SQL}
      FROM feedback_tickets t WHERE app_id = ?1 AND id = ?2`,
   )
     .bind(appId, ticketId)
@@ -4640,7 +4663,8 @@ export async function handleUpdateFeedback(c: AdminContext) {
       c.env.DB.prepare(
         `UPDATE feedback_tickets
          SET status = ?1, assignee = ?2, closure_reason = ?3,
-             duplicate_of_ticket_id = ?4, updated_at = ?5
+             duplicate_of_ticket_id = ?4, updated_at = ?5,
+             closure_source = CASE WHEN ?13 THEN 'manual' ELSE closure_source END
          WHERE app_id = ?6 AND id = ?7 AND status = ?8 AND assignee IS ?9
            AND closure_reason IS ?10 AND duplicate_of_ticket_id IS ?11
            AND EXISTS (SELECT 1 FROM audit_logs WHERE id = ?12)`,
@@ -4657,6 +4681,7 @@ export async function handleUpdateFeedback(c: AdminContext) {
         existing.closure_reason,
         existing.duplicate_of_ticket_id,
         auditId,
+        statusChanged || closureChanged ? 1 : 0,
       ),
     ];
     if (

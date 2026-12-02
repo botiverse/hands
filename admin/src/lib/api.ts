@@ -2186,6 +2186,13 @@ export interface FeedbackTicket {
   crash_type?: CrashType | null;
   /** Non-zero when classified into the aggregated background system kill bucket ("后台被系统结束"). */
   background_system_kill?: number;
+  /** Who closed it: a noise rule or the background kill bucket at intake, the reporter, or staff. Null when unknown. */
+  closure_source?: "rule" | "system" | "reporter" | "manual" | null;
+  /** While a rule closed it: the rule, whether it is a Hands default or the app's own, and a default rule's version. */
+  closure_rule_id?: string | null;
+  closure_rule_source?: "default" | "app" | null;
+  closure_rule_version?: number | null;
+  closure_rule_name?: string | null;
 }
 
 export type CrashType = "anr" | "system_kill" | "native" | "exception" | "webview_renderer_gone";

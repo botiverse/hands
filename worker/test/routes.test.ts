@@ -510,7 +510,9 @@ function makeMockDb() {
       symbolicated_at INTEGER,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
-      crash_alert_pending_since INTEGER
+      crash_alert_pending_since INTEGER,
+      -- Mirrors migrations/sql/0127_feedback_closure_source.sql.
+      closure_source TEXT
     );
     CREATE UNIQUE INDEX idx_feedback_tickets_submission_direct
       ON feedback_tickets(app_id, submission_id)
