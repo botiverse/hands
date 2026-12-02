@@ -25,4 +25,10 @@ describe("hands feedback rules output", () => {
     expect(parseRuleCategoryOption("none")).toBeNull();
     expect(() => parseRuleCategoryOption("noise")).toThrow(/user_cleanup or none/);
   });
+  it("shows a Hands default rule by its full id and version", () => {
+    const text = formatRules([{ id: "default:xiaomi-swipe-up-clean", source: "default", version: 1, name: "Xiaomi/Redmi background SwipeUpClean",
+      enabled: true, action: "close", category: "user_cleanup", match: { exit_descriptions: ["SwipeUpClean"] }, protect_high_risk: true,
+      hits: 3, last_hit_at: null }]);
+    expect(text).toContain("default:xiaomi-swipe-up-clean  on   close  Xiaomi/Redmi background SwipeUpClean  [user_cleanup]  (Hands default, v1)");
+  });
 });

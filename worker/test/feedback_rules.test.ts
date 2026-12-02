@@ -109,11 +109,41 @@ describe("feedback rule routes", () => {
     const byId = await (await call("POST", "/r/app/preview", { rule_id: rule.id })).json() as any;
     expect(byId.matched).toBe(2);
     expect(((await (await call("PATCH", `/r/app/${rule.id}`, { enabled: true })).json()) as any).rule.enabled).toBe(true);
-    expect(((await (await call("GET", "/r/app")).json()) as any).rules).toHaveLength(1);
+    expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => r.source)).toEqual(["app", "default"]);
     expect((await call("DELETE", `/r/app/${rule.id}`)).status).toBe(200);
     expect((await call("DELETE", `/r/app/${rule.id}`)).status).toBe(404);
     expect(sqlite.prepare("SELECT action FROM audit_logs ORDER BY created_at").all().map((r: any) => r.action))
       .toEqual(["feedback.rule_created", "feedback.rule_updated", "feedback.rule_deleted"]);
+  });
+
+  it("lists Hands' default rules for the app's platform; an app can only switch them on or off", async () => {
+    const { sqlite, call } = harness();
+    sqlite.prepare("INSERT INTO apps (id, slug, name, platform, created_at) VALUES ('ios', 'raft-ios', 'Raft', 'ios', 1)").run();
+    expect(((await (await call("GET", "/r/ios")).json()) as any).rules).toEqual([]);
+    expect((await call("PATCH", "/r/ios/default:xiaomi-swipe-up-clean", { enabled: false })).status).toBe(404);
+    const [rule] = ((await (await call("GET", "/r/app")).json()) as any).rules;
+    expect(rule).toMatchObject({ id: "default:xiaomi-swipe-up-clean", source: "default", version: 1, enabled: true, action: "close",
+      category: "user_cleanup", hits: 0, match: { exit_descriptions: ["SwipeUpClean"], device_brands: ["Xiaomi", "Redmi"] } });
+    expect((await call("PATCH", "/r/app/default:xiaomi-swipe-up-clean", { name: "x" })).status).toBe(400);
+    expect((await call("PATCH", "/r/app/default:nope", { enabled: false })).status).toBe(404);
+    expect((await call("DELETE", "/r/app/default:xiaomi-swipe-up-clean")).status).toBe(400);
+    const off = await call("PATCH", "/r/app/default:xiaomi-swipe-up-clean", { enabled: false });
+    expect(((await off.json()) as any).rule).toMatchObject({ id: "default:xiaomi-swipe-up-clean", enabled: false });
+    expect(sqlite.prepare("SELECT enabled, updated_by FROM feedback_default_rule_settings").all())
+      .toEqual([{ enabled: 0, updated_by: "raft:tester@test" }]);
+    const on = await call("PATCH", "/r/app/default:xiaomi-swipe-up-clean", { enabled: true });
+    expect(((await on.json()) as any).rule.enabled).toBe(true);
+    expect(sqlite.prepare("SELECT action, payload FROM audit_logs").all().map((r: any) => [r.action, JSON.parse(r.payload)])).toEqual([
+      ["feedback.default_rule_updated", { rule_id: "default:xiaomi-swipe-up-clean", version: 1, enabled: false }],
+      ["feedback.default_rule_updated", { rule_id: "default:xiaomi-swipe-up-clean", version: 1, enabled: true }],
+    ]);
+    sqlite.prepare(
+      `INSERT INTO feedback_tickets (id, app_id, kind, status, message, metadata_json, signature, created_at, updated_at, version_code)
+       VALUES ('s1', 'app', 'crash', 'open', 'x', ?, 'SystemKill@other', ?, ?, 1)`,
+    ).run(JSON.stringify({ crash_type: "system_kill", device_brand: "Xiaomi", crash_exit_reason_code: 13, crash_exit_status: 0,
+      crash_exit_importance: 400, crash_foreground: false, crash_exit_description: "SwipeUpClean" }), Date.now(), Date.now());
+    const preview = await (await call("POST", "/r/app/preview", { rule_id: "default:xiaomi-swipe-up-clean" })).json() as any;
+    expect(preview).toMatchObject({ matched: 1, matched_open: 1 });
   });
 
   it("records whether a rule's matches are user-started cleanup", async () => {

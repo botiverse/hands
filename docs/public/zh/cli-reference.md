@@ -1052,6 +1052,14 @@ hands feedback rules set-category raft-android <rule-id> none
 
 可用条件（给出的条件需全部满足）：`kinds`、`signatures` 和 `device_models`（完全匹配，或以 `*` 结尾按前缀匹配）、`crash_types`、`exit_reason_codes`、`exit_statuses`、`exit_importance_min` / `exit_importance_max`、`exit_descriptions`（Android 退出描述，整串完全相同，区分大小写）、`foreground`、`channels`、`device_brands`（品牌或厂商，不区分大小写）、`version_code_min` / `version_code_max`。除 `kinds` 外至少要有一个条件。预览会检查最近最多 90 天内最新的 5000 张崩溃和错误工单，返回命中数、其中仍打开的数量、按崩溃分组的统计和示例。viewer 可以查看规则；预览和修改需要处理工单的权限（publisher 或 `feedback:triage`）。API：`GET/POST /api/apps/:appId/feedback/rules`、`PATCH/DELETE /api/apps/:appId/feedback/rules/:ruleId`、`POST /api/apps/:appId/feedback/rules/preview`。
 
+Hands 还按平台维护一组默认规则，该平台的所有应用不用配置就会生效。默认规则排在应用自己的规则之后检查，列表里显示为 `source: "default"`，带 `version`，id 为 `default:<key>`。应用只能为自己开启或关闭（`rules enable` / `rules disable`）和预览默认规则，不能修改或删除。被默认规则关闭的工单会在 `hands_rule` 里记下规则 id、来源和版本；上报和其中的退出记录原样保留，工单可以重新打开。目前的默认规则：
+
+- `default:xiaomi-swipe-up-clean`（Android，`close`，`user_cleanup`）：小米或 Redmi 的系统结束，退出原因 13、状态 0、importance 400、描述为 `SwipeUpClean`，且不在前台。
+
+```bash
+hands feedback rules disable raft-android default:xiaomi-swipe-up-clean
+```
+
 ## 应用 Webhook
 
 应用管理员可以为单个应用的事件订阅端点，无需组织管理员权限。服务端将这些 Webhook 限定于应用；组织范围的 Webhook（全部应用）仍仅限组织管理员管理，不列在这里。

@@ -563,6 +563,12 @@ function makeMockDb() {
       created_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
       category TEXT CHECK (category IS NULL OR category IN ('user_cleanup'))
     );
+    -- Mirrors migrations/sql/0126_feedback_default_rule_settings.sql.
+    CREATE TABLE feedback_default_rule_settings (
+      app_id TEXT NOT NULL, rule_key TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+      hits INTEGER NOT NULL DEFAULT 0, last_hit_at INTEGER, updated_by TEXT, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (app_id, rule_key)
+    );
     CREATE TABLE app_sessions (
       app_id TEXT NOT NULL,
       session_id TEXT NOT NULL,

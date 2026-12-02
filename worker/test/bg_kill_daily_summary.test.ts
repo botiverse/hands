@@ -471,6 +471,26 @@ describe("daily background system kill summary", () => {
     expect(s).toMatchObject({ user_cleanup_count: 0, total_count_excluding_cleanup: 24 });
   });
 
+  it("counts Hands' default Xiaomi swipe-up clean rule as user cleanup unless the app switched it off", async () => {
+    const h = harness();
+    h.build("1.30.0", 13000015);
+    h.handsMain(13000015);
+    const swipe = { crash_type: "system_kill", crash_exit_reason_code: 13, crash_exit_status: 0, crash_exit_importance: 400,
+      crash_foreground: false, crash_exit_description: "SwipeUpClean" };
+    const insert = (id: string, brand: string) => h.sqlite.prepare(
+      `INSERT INTO feedback_tickets (id, app_id, kind, status, closure_reason, message, version_name, version_code, channel, device_id,
+                                     metadata_json, signature, created_at, updated_at)
+       VALUES (?, 'app', 'crash', 'closed', 'not_planned', 'kill', '1.30.0', 13000015, 'main', ?, ?, 'SystemKill@background', ?, ?)`,
+    ).run(id, `d-${id}`, JSON.stringify({ ...swipe, device_brand: brand }), window.startMs + 1, window.startMs + 1);
+    insert("x1", "Xiaomi"); insert("x2", "Redmi"); insert("s1", "samsung");
+    const on = (await buildBackgroundSystemKillDailySummary(h.env, "app", window))!.summary;
+    expect(on).toMatchObject({ total_count: 3, user_cleanup_count: 2, total_count_excluding_cleanup: 1 });
+    h.sqlite.prepare(`INSERT INTO feedback_default_rule_settings (app_id, rule_key, enabled, updated_at)
+      VALUES ('app', 'xiaomi-swipe-up-clean', 0, 1)`).run();
+    const off = (await buildBackgroundSystemKillDailySummary(h.env, "app", window))!.summary;
+    expect(off).toMatchObject({ total_count: 3, user_cleanup_count: 0, total_count_excluding_cleanup: 3 });
+  });
+
   it("counts a late report on the day the exit happened, not the day it arrived", async () => {
     const h = harness();
     release130(h);

@@ -298,7 +298,7 @@ export function reporterEventNote(event: unknown): string | null {
 }
 
 type FeedbackRule = {
-  id: string; name: string; enabled: boolean; action: "close" | "mute"; category?: "user_cleanup" | null;
+  id: string; source?: "app" | "default"; version?: number | null; name: string; enabled: boolean; action: "close" | "mute"; category?: "user_cleanup" | null;
   match: Record<string, unknown>; protect_high_risk: boolean; hits: number; last_hit_at: number | null;
 };
 
@@ -335,7 +335,8 @@ export function formatRulePreview(p: RulePreview): string {
 export function formatRules(rules: FeedbackRule[]): string {
   if (rules.length === 0) return "No rules.";
   return rules.map((r) => [
-    `${r.id.slice(0, 8)}  ${r.enabled ? "on " : "off"}  ${r.action.padEnd(5)}  ${r.name}${r.category ? `  [${r.category}]` : ""}`,
+    `${r.source === "default" ? r.id : r.id.slice(0, 8)}  ${r.enabled ? "on " : "off"}  ${r.action.padEnd(5)}  ${r.name}` +
+      `${r.category ? `  [${r.category}]` : ""}${r.source === "default" ? `  (Hands default, v${r.version ?? "?"})` : ""}`,
     `          match ${JSON.stringify(r.match)}${r.protect_high_risk ? "" : "  (high-risk exits NOT protected)"}`,
     `          hits ${r.hits}${r.last_hit_at ? `, last ${new Date(r.last_hit_at).toISOString()}` : ""}`,
   ].join("\n")).join("\n");
@@ -346,11 +347,12 @@ function registerFeedbackRuleCommands(program: Command, feedback: Command): void
     .command("rules")
     .description(
       "Per-app rules that close crash/error reports as noise (not_planned) or keep them out of alerts. " +
-        "Reports are always stored; native crashes, ANRs and Java exceptions are protected unless --no-protect.",
+        "Reports are always stored; native crashes, ANRs and Java exceptions are protected unless --no-protect. " +
+        "Hands default rules for the app's platform (ids default:<key>) apply after the app's own; an app can only enable or disable them.",
     );
   const resolve = async (app: string, id: string) => {
     const appId = await resolveAppId(app);
-    if (id.length === 36) return { appId, ruleId: id };
+    if (id.length === 36 || id.startsWith("default:")) return { appId, ruleId: id };
     const { rules: list } = await apiRequest<{ rules: FeedbackRule[] }>(`/api/apps/${appId}/feedback/rules`);
     const found = list.filter((r) => r.id.startsWith(id));
     if (found.length !== 1) throw new Error(found.length ? `rule id ${id} is ambiguous` : `no rule ${id}`);
