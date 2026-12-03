@@ -903,6 +903,16 @@ hands releases electron-metadata revert raft-desktop <releaseId> latest-mac.yml
 
 客户端安装的内容不能变：`version`、每个 `files` 条目以及顶层的 `path` 和 `sha512` 必须与构建自带的文件完全一致；`patches` 的每一项（文件名，或带 `url`、`path`、`file` 的对象）必须指向同一构建中的文件。其他字段（如放量比例）可以修改。每次替换都会保留并写入审计日志；`revert` 恢复上一次替换，全部撤回后恢复构建自带的文件。`/electron/...` 返回元数据时缓存 60 秒，所以修改会在一分钟内对外生效。
 
+## 发布 Velopack {#publish-velopack}
+
+`builds publish-velopack` 从 `vpk pack` 写出的目录（`--outputDir`，默认 `Releases`）发布 [Velopack](velopack.md) 应用的一个版本：目录里打包的每个 Velopack 渠道的完整包、差量包、安装包和便携包。
+
+```bash
+hands builds publish-velopack my-app --releases-dir Releases --version-code 10400 --channel main
+```
+
+应用的 `UpdateManager` 指向 `https://hands.build/velopack/my-app/main`。`--velopack-channel <name>`（可重复）只发布指定的渠道；`--draft` 建成草稿。详见 [Velopack 更新](velopack.md)。
+
 ## 发布桌面应用 {#publish-a-desktop-app}
 
 `builds publish-desktop` 发布 `desktop` 应用的一个目标，与运行时无关。它把应用包中的每个普通文件按 SHA-256 在每个应用下只上传一次（Hands 已从早期版本存储的文件会被复用），再上传清单、完整压缩包和可选的安装包，然后创建版本：

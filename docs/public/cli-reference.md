@@ -1416,6 +1416,21 @@ the previous replacement again, and after the last one the build's own file.
 `/electron/...` serves metadata with a 60-second cache, so a change is public
 within a minute.
 
+## Publish Velopack
+
+`builds publish-velopack` publishes one version of a [Velopack](velopack.md) app
+from the directory `vpk pack` wrote (`--outputDir`, default `Releases`): the full
+and delta packages, installers and portable archives of every Velopack channel
+packed there.
+
+```bash
+hands builds publish-velopack my-app --releases-dir Releases --version-code 10400 --channel main
+```
+
+The app's `UpdateManager` points at `https://hands.build/velopack/my-app/main`.
+`--velopack-channel <name>` (repeatable) publishes only those channels; `--draft`
+creates a draft. See [Velopack updates](velopack.md).
+
 ## Publish a desktop app
 
 `builds publish-desktop` publishes one target of a `desktop` app, whatever its

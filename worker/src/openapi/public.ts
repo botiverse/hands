@@ -535,6 +535,33 @@ export function registerPublicRoutes(): RouteConfigList {
 
   routes.push({
     method: "get",
+    path: "/velopack/{slug}/{channel}/{file}",
+    tags: ["Public update"],
+    summary: "Serve a Velopack update feed or package",
+    description:
+      "Base URL for a Velopack app's UpdateManager (HTTP source) and for `vpk download http`. " +
+      "`releases.<velopack channel>.json` lists the newest full package of the channel's active " +
+      "`velopack` release and the delta packages of it and its predecessors; any other file is a " +
+      "package or installer of one of those releases. Publish with `hands builds publish-velopack`.",
+    request: {
+      params: z.object({
+        slug: z.string().openapi({ param: { name: "slug", in: "path" } }),
+        channel: z.string().openapi({ param: { name: "channel", in: "path" } }),
+        file: z.string().openapi({
+          param: { name: "file", in: "path" },
+          example: "releases.osx.json",
+        }),
+      }),
+    },
+    responses: {
+      200: { description: "Velopack feed JSON, or the file itself when R2 signing is not configured.", content: binary() },
+      302: { description: "Redirect to a short-lived signed URL for a package or installer." },
+      404: error("No such file in the channel's Velopack releases."),
+    },
+  });
+
+  routes.push({
+    method: "get",
     path: "/public/r2/{key}",
     tags: ["Public downloads"],
     summary: "Download a signed public release artifact",
