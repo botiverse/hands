@@ -91,6 +91,18 @@ Call it once, in the main process, before the first download. Under CommonJS
 (TypeScript `module: nodenext` with CJS output), load it with
 `await import("@botiverse/hands-electron/updater")`.
 
+electron-updater itself is CommonJS, and Node cannot see its `autoUpdater` as a
+named export from ES module code: `(await import("electron-updater")).autoUpdater`
+is `undefined` (TypeScript still accepts it). Take it from the default export
+instead:
+
+```ts
+const { autoUpdater } = (await import("electron-updater")).default;
+```
+
+A static `import { autoUpdater } from "electron-updater"` is fine when the main
+process is bundled or compiled to CommonJS. Under native ESM it fails at load.
+
 The SDK makes no network calls of its own and sends no telemetry. `onEvent`
 receives closed codes and numbers. The only free text is `detail`, which names
 the file that failed and is meant for the local log:
