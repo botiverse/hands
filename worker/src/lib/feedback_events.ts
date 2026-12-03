@@ -44,6 +44,9 @@ export function buildFeedbackStatusEvent(input: EventBase & {
   status: string;
   closureReason?: string | null;
   duplicateOfTicketId?: string | null;
+  // Who changed it, in the comment author's shape: staff carry their stored
+  // admin actor, a reporter the same opaque reporter:<hash> as their comments.
+  changedBy?: { type: "reporter" | "staff" | "system"; actor: string };
 }): string {
   return JSON.stringify({
     id: input.eventId,
@@ -60,6 +63,7 @@ export function buildFeedbackStatusEvent(input: EventBase & {
       status: input.status,
       closure_reason: input.closureReason ?? null,
       duplicate_of_ticket_id: input.duplicateOfTicketId ?? null,
+      ...(input.changedBy ? { changed_by: input.changedBy } : {}),
     },
   });
 }

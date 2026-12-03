@@ -944,6 +944,9 @@ describe("feedback material delta production routes", () => {
       { event_type: "feedback:new", webhook_id: "dedicated" },
       { event_type: "feedback:status_changed", webhook_id: "dedicated" },
     ]);
+    // The status event says who changed it, in the comment author's shape.
+    const statusEvent = JSON.parse(sqlite.prepare("SELECT payload_json FROM webhook_deliveries WHERE event_type='feedback:status_changed'").pluck().get() as string);
+    expect(statusEvent.payload.changed_by).toEqual({ type: "staff", actor: expect.any(String) });
     expect(sqlite.prepare("SELECT count(*) AS n FROM feedback_tickets WHERE submission_id='22222222-2222-4222-8222-222222222222'").get()).toEqual({ n: 1 });
     // New channel configuration reclassifies subsequent events as ordinary.
     sqlite.prepare("INSERT INTO channels (id, app_id, slug, name, bundle_id, created_at) VALUES ('fork', 'app-a', 'fork', 'Fork', 'dev.vgent.raft.app', 1)").run();

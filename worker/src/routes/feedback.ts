@@ -4703,6 +4703,7 @@ export async function handleUpdateFeedback(c: AdminContext) {
         status: requestedStatus,
         closureReason: requestedClosureReason,
         duplicateOfTicketId: requestedDuplicateOfTicketId,
+        changedBy: { type: "staff", actor: currentActor(c) },
         claimAuditId: auditId,
       }));
     }
@@ -4893,6 +4894,7 @@ export function feedbackReporterEventStatements(
     status?: string;
     closureReason?: string | null;
     duplicateOfTicketId?: string | null;
+    changedBy?: { type: "reporter" | "staff" | "system"; actor: string };
     claimAuditId?: string;
   },
 ): D1PreparedStatement[] {
@@ -4919,6 +4921,7 @@ export function feedbackReporterEventStatements(
         ...(input.duplicateOfTicketId !== undefined
           ? { duplicateOfTicketId: input.duplicateOfTicketId }
           : {}),
+        ...(input.changedBy ? { changedBy: input.changedBy } : {}),
       });
   return [
     db.prepare(
