@@ -54,6 +54,14 @@ const patches = enablePatchUpdates(autoUpdater, {
 
 在主进程里、第一次下载之前调用一次。CommonJS 项目（TypeScript `module: nodenext` 输出 CJS）用 `await import("@botiverse/hands-electron/updater")` 加载。
 
+electron-updater 本身是 CommonJS 包，在 ES 模块代码里 Node 识别不到它的具名导出 `autoUpdater`：`(await import("electron-updater")).autoUpdater` 是 `undefined`（TypeScript 照样能编译通过）。要从默认导出上取：
+
+```ts
+const { autoUpdater } = (await import("electron-updater")).default;
+```
+
+主进程经过打包或编译成 CommonJS 时，静态的 `import { autoUpdater } from "electron-updater"` 没有问题；原生 ESM 下这样写会在加载时报错。
+
 SDK 自己不发任何网络请求，也不发遥测。`onEvent` 收到的只有封闭的代码和数字；唯一的自由文本是 `detail`，写的是失败的文件，只用于本地日志：
 
 | `type` | 字段 | 时机 |
