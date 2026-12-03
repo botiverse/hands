@@ -99,6 +99,7 @@ import {
   handlePublicV2UpdateCheck,
 } from "./routes/public_v2";
 import { handleElectronGenericAsset } from "./routes/electron";
+import { handleVelopackAsset } from "./routes/velopack";
 import {
   handleGetElectronMetadata,
   handleListElectronMetadata,
@@ -905,6 +906,7 @@ bindApp("get", "/public/r2/:key", handlePublicR2Download);
 // Internal signed R2 fetch (delta-patch container pulls source APKs by key).
 bindApp("get", "/internal/r2/:key", handleInternalR2Download);
 bindApp("get", "/electron/:slug/:channel/:file", handleElectronGenericAsset);
+bindApp("get", "/velopack/:slug/:channel/:file", handleVelopackAsset);
 bindApp("get", "/dl/:slug/releases/:releaseId/:file", handleExternalReleaseDl);
 bindApp("get", "/dl/:slug/:channel/install.sh", handleCliInstaller);
 bindApp("get", "/dl/:slug/:channel/:file", handleExternalLatestDl);
@@ -955,6 +957,7 @@ function isWorkerRoute(pathname: string): boolean {
     pathname === "/login/raft/installer/callback" ||
     pathname.startsWith("/api/") ||
     pathname.startsWith("/electron/") ||
+    pathname.startsWith("/velopack/") ||
     pathname.startsWith("/public/") ||
     pathname.startsWith("/share/") ||
     pathname.startsWith("/docs/") ||

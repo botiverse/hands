@@ -907,5 +907,10 @@
   "Beta App Review Detail from Apple, without the password.": "来自 Apple 的 Beta App Review 信息（不含密码）。",
   "Update the TestFlight Beta App Review Detail": "更新 TestFlight Beta App Review 信息",
   "Patches only the supplied Beta App Review Detail fields, then re-reads Apple and fails unless every supplied field matches; for `demo_account_password` Hands only checks that a password is set. The password is never returned, logged or audited; the audit records field names only.": "仅修改提供的 Beta App Review 信息字段，然后重新读取 Apple；除非每个提供的字段均匹配，否则失败；对于 `demo_account_password`，Hands 只检查密码已设置。密码从不返回、记录日志或写入审计；审计只记录字段名。",
-  "Review detail updated with Apple readback, without the password.": "审核信息已更新并通过 Apple 读回（不含密码）。"
+  "Review detail updated with Apple readback, without the password.": "审核信息已更新并通过 Apple 读回（不含密码）。",
+  "Serve a Velopack update feed or package": "提供 Velopack 更新源或更新包",
+  "Base URL for a Velopack app's UpdateManager (HTTP source) and for `vpk download http`. `releases.<velopack channel>.json` lists the newest full package of the channel's active `velopack` release and the delta packages of it and its predecessors; any other file is a package or installer of one of those releases. Publish with `hands builds publish-velopack`.": "Velopack 应用的 UpdateManager（HTTP 更新源）和 `vpk download http` 使用的基础地址。`releases.<velopack channel>.json` 列出该渠道当前生效的 `velopack` 发布中最新的完整包，以及它和之前发布的差量包；其他文件名是这些发布中的更新包或安装包。用 `hands builds publish-velopack` 发布。",
+  "Velopack feed JSON, or the file itself when R2 signing is not configured.": "Velopack 更新源 JSON；未配置 R2 签名时直接返回文件本身。",
+  "Redirect to a short-lived signed URL for a package or installer.": "重定向到更新包或安装包的短期签名链接。",
+  "No such file in the channel's Velopack releases.": "该渠道的 Velopack 发布中没有这个文件。"
 }

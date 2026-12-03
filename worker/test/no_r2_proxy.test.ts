@@ -19,6 +19,7 @@ const ALLOWED: Record<string, string> = {
   "routes/shares.ts:handlePublicReleaseShareIcon": "small: a share page icon of a few KB",
   "routes/electron_metadata.ts:handleGetElectronMetadata": "small: a replaced latest*.yml, read by an admin",
   "routes/electron.ts:handleElectronGenericAsset": "latest*.yml is served here (small, may be overridden); every other file redirects",
+  "routes/velopack.ts:handleVelopackAsset": "fallback when R2 signing is not configured",
   "routes/external_dl.ts:serveHostedAsset": "fallback when R2 signing is not configured",
   "routes/builds.ts:handleDownloadBuildAsset": "fallback when R2 signing is not configured",
   "routes/public_v2.ts:handleInternalR2Download": "fallback when R2 signing is not configured",

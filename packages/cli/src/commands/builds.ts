@@ -22,6 +22,7 @@ import { jsonRequested } from "../lib/json_output.js";
 import { recoveryGuidance, type RecoveryPart } from "../lib/recovery_guidance.js";
 import { registerBuildInventoryCommands } from "./build_inventory.js";
 import { registerPublishDesktopCommand } from "./publish_desktop.js";
+import { registerPublishVelopackCommand } from "./publish_velopack.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -804,6 +805,7 @@ export function registerBuildCommands(program: Command): void {
 
   registerBuildInventoryCommands(builds, program, resolveAppId);
   registerPublishDesktopCommand(builds, program);
+  registerPublishVelopackCommand(builds, program);
 
   builds
     .command("presign-asset <appIdOrSlug> <buildId> <assetId>")
