@@ -12,6 +12,7 @@ const MAX_MESSAGE_LENGTH = 4_000;
 const MAX_FIELD_LENGTH = 500;
 const MAX_TEST_NOTES_LENGTH = 1_000;
 const MAX_FEEDBACK_PREVIEW_LENGTH = 180;
+const MAX_COMMENT_PREVIEW_LENGTH = 300;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CLI_APP_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,99}$/i;
 
@@ -217,6 +218,25 @@ interface NotificationApp {
   feedbackReporter?: { handle: string | null; server: string | null } | null;
   /** The ticket was filed before this destination saw it: an update starts its thread. */
   earlierFeedback?: boolean;
+  /** A comment or status change says who and what (comment excerpt, reason); without it, only that it happened. */
+  feedbackDetail?: boolean;
+}
+
+// Who wrote a comment or changed a status. A reporter is named from the
+// ticket's attribution, never from the opaque reporter id; staff actors are
+// stored as raft:<handle>@<server> or another bounded label.
+function feedbackActor(type: unknown, actor: unknown, reporter: NotificationApp["feedbackReporter"]): string | null {
+  if (type === "reporter") {
+    const handle = safePreview(reporter?.handle, 80);
+    const server = safePreview(reporter?.server, 80);
+    return handle || server ? `Reporter · ${[handle, server].filter(Boolean).join(" · ")}` : "Reporter";
+  }
+  if (type === "system") return "Hands";
+  if (type !== "staff") return null;
+  const raw = typeof actor === "string" ? actor : "";
+  const raft = /^raft:([^@\s]+)@([^\s]+)$/.exec(raw);
+  if (raft) return safePreview(`${raft[1]} · ${raft[2]}`, 120);
+  return raw && raw !== "admin" ? safePreview(raw, 80) : "Team";
 }
 
 export function feedbackLink(origin: string | null | undefined, appId: string | null, ticketId: string | null): string | null {
@@ -735,6 +755,7 @@ function feedbackMessage(
   dashboardOrigin: string | null | undefined,
   reporter?: NotificationApp["feedbackReporter"],
   earlier = false,
+  detail = false,
 ): string {
   const kind = safeValue(payload.kind);
   const names = new Map<string, string>(earlier ? [
@@ -768,10 +789,24 @@ function feedbackMessage(
     if (version && versionName && version !== versionName) lines.push(`Version name: ${versionName}`);
     if (buildNumber && versionCode && buildNumber !== versionCode) lines.push(`Version number: ${versionCode}`);
   }
+  const comment = record(payload.comment);
+  if (detail && event === "feedback:comment_created") {
+    const author = feedbackActor(comment.author_type, comment.author_actor, reporter);
+    if (author) lines.push(`From: ${author}`);
+    const body = safePreview(comment.body, MAX_COMMENT_PREVIEW_LENGTH);
+    if (body) lines.push(`Comment: ${body}`);
+  }
   const status = safePreview(safeValue(payload.status), 160);
   const previous = safePreview(safeValue(payload.previous_status), 160);
   if (status) lines.push(`Status: ${previous && previous !== status ? `${previous} → ` : ""}${status}`);
   else if (previous) lines.push(`Previous status: ${previous}`);
+  if (detail && event === "feedback:status_changed") {
+    const changedBy = record(payload.changed_by);
+    const by = feedbackActor(changedBy.type, changedBy.actor, reporter);
+    if (by) lines.push(`By: ${by}`);
+    const reason = safePreview(safeValue(payload.closure_reason), 80);
+    if (reason) lines.push(`Reason: ${reason}`);
+  }
   const footer: string[] = [];
   if (occurred) footer.push(`At: ${humanTime(occurred)}`);
   if (!link && ticketId && cliApp) footer.push(`📖 View more: \`hands feedback show ${cliApp} ${ticketId}\``);
@@ -809,7 +844,7 @@ export function formatRaftNotificationMessage(body: Payload, knownApp?: Notifica
     ? appSlug : appId && UUID_RE.test(appId) ? appId : null;
   if (isFeedbackThreadEvent(event)) {
     return feedbackMessage(event, payload, build, appName, appId, cliApp, ticketId, occurred, knownApp?.dashboardOrigin,
-      knownApp?.feedbackReporter, knownApp?.earlierFeedback === true);
+      knownApp?.feedbackReporter, knownApp?.earlierFeedback === true, knownApp?.feedbackDetail === true);
   }
   if (MARKET_EVENTS.has(event)) return marketMessage(event, payload, build, appName ?? appIdDisplay, cliApp, ticketId, occurred);
   if (PRESENTATIONS.has(event) && (event.startsWith("release:") || event.startsWith("build:"))) {

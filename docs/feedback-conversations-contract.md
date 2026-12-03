@@ -466,9 +466,16 @@ Status payload:
   "reporter_id": "opaque-id",
   "previous_status": "open",
   "status": "in_progress",
-  "updated_at": 0
+  "closure_reason": null,
+  "duplicate_of_ticket_id": null,
+  "changed_by": { "type": "staff", "actor": "raft:handle@server" }
 }
 ```
+
+`changed_by` uses the comment author's shape: `type` is `staff` or
+`reporter`; a staff `actor` is the stored admin actor (not a fixed format), and
+a reporter's is the same opaque `reporter:<hash>` as their comments. Events
+from older workers omit it.
 
 Events are not emitted for tickets without a reporter id. Payloads never
 include contact data, internal comments, assignees, client hashes, device ids,

@@ -980,6 +980,37 @@ describe("Hands-managed Raft notifications", () => {
     expect(feedback).toContain("\\[link\\]");
   });
 
+  it("says who commented and what, and who changed a status, when the destination asks for detail", () => {
+    const known = { id: APP_ID, name: "Sample App", slug: "sample-app", dashboardOrigin: "https://hands.test", feedbackDetail: true };
+    const staff = formatRaftNotificationMessage(feedbackBody("feedback:comment_created", {
+      comment: { author_type: "staff", author_actor: "raft:archer@botiverse", body: "Fixed in 1.34, @all see https://x.test/a\nthanks" },
+    }), known);
+    expect(staff).toContain("💬 **New comment · Sample App** · [View feedback]");
+    expect(staff).toContain("\nFrom: archer · botiverse\nComment: Fixed in 1.34, @\u200ball see \\[link\\] thanks");
+    const reporter = formatRaftNotificationMessage(feedbackBody("feedback:comment_created", {
+      comment: { author_type: "reporter", author_actor: "reporter:abcdef", body: "still broken" },
+    }), { ...known, feedbackReporter: { handle: "cindyz", server: "botiverse" } });
+    expect(reporter).toContain("From: Reporter · cindyz · botiverse\nComment: still broken");
+    expect(reporter).not.toContain("abcdef");
+    const anonymous = formatRaftNotificationMessage(feedbackBody("feedback:comment_created", {
+      comment: { author_type: "reporter", author_actor: "reporter:abcdef", body: "x".repeat(400) },
+    }), known);
+    expect(anonymous).toContain("From: Reporter\nComment: " + "x".repeat(300) + "…");
+    const status = formatRaftNotificationMessage(feedbackBody("feedback:status_changed", {
+      previous_status: "triaged", status: "closed", closure_reason: "duplicate",
+      changed_by: { type: "staff", actor: "raft:artin@botiverse" },
+    }), known);
+    expect(status).toContain("Status: triaged → closed\nBy: artin · botiverse\nReason: duplicate");
+    const older = formatRaftNotificationMessage(feedbackBody("feedback:status_changed", { previous_status: "open", status: "resolved" }), known);
+    expect(older).toContain("Status: open → resolved\nAt:");
+    // Without detail (a message sent before this change), the text is unchanged.
+    const plain = formatRaftNotificationMessage(feedbackBody("feedback:comment_created", {
+      comment: { author_type: "staff", author_actor: "raft:archer@botiverse", body: "PRIVATE COMMENT" },
+    }), { ...known, feedbackDetail: false });
+    expect(plain).not.toContain("PRIVATE COMMENT");
+    expect(plain).not.toContain("From:");
+  });
+
   it("renders compact comment and status notifications with a safe details link", () => {
     const known = { id: APP_ID, name: "Sample App", slug: "sample-app", dashboardOrigin: "https://hands.test" };
     const report = formatRaftNotificationMessage(feedbackBody("feedback:new", { kind: "bug", message: "Cannot save" }), known);
@@ -3029,7 +3060,7 @@ describe("Hands-managed Raft notifications", () => {
     expect(sent[0]!.content).toContain("📮 **New feedback · Sample App**");
     expect(sent[1]!.content).toContain(`[View feedback](https://hands.test/apps/${APP_ID}/feedback/${TICKET_ID})`);
     expect(sent[1]!.content).not.toContain("hands feedback show");
-    expect(sent[1]!.content).not.toContain("Private comment");
+    expect(sent[1]!.content).toContain("From: actor\nComment: Private comment");
     expect(sent[2]!.content).toContain("Status: open → resolved");
     expect(sent[2]!.content).toContain("[View feedback]");
     expect(sqlite.prepare("SELECT COUNT(*) FROM raft_notification_threads WHERE subscription_id = ?").pluck().get(SUBSCRIPTION_ID)).toBe(1);
@@ -3081,8 +3112,10 @@ describe("Hands-managed Raft notifications", () => {
     expect(sent.map(({ target }) => target)).toEqual(["#releases", "#releases:00000001", "#releases:00000001"]);
     expect(sent[0]!.content).toContain("Existing feedback");
     expect(sent[0]!.content).toContain(`hands feedback show ${APP_ID} ${TICKET_ID}`);
+    // The channel-level root stays free of the comment; the thread reply says it.
     expect(sent[0]!.content).not.toContain("SECRET COMMENT");
-    expect(sent[1]!.content).not.toContain("SECRET COMMENT");
+    if (firstEvent === "feedback:comment_created") expect(sent[1]!.content).toContain("Comment: SECRET COMMENT");
+    else expect(sent[1]!.content).not.toContain("SECRET COMMENT");
     expect(sqlite.prepare("SELECT COUNT(*) FROM raft_notification_threads").pluck().get()).toBe(1);
   });
 

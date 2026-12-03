@@ -1297,9 +1297,14 @@ export async function handleRaftNotificationWebhook(c: Context<{ Bindings: Env }
   const plainApp = { id: row.app_id, slug: row.app_slug, name: row.app_name, dashboardOrigin: c.env.DASHBOARD_ORIGIN ?? null };
   // A new ticket's message names its reporter and their Raft server, read from
   // the ticket (never from the webhook payload, which other consumers share).
-  const feedbackReporter = event === "feedback:new"
+  // A comment or status change also says who and what; a message sent before
+  // that (plainApp) stays an accepted replay of the same event.
+  const feedbackReporter = isFeedbackThreadEvent(event)
     ? await ticketReporter(c.env.DB, row.app_id, parseJsonRecord(eventBody.payload).ticket_id) : null;
-  const app = feedbackReporter ? { ...plainApp, feedbackReporter } : plainApp;
+  const feedbackDetail = event === "feedback:comment_created" || event === "feedback:status_changed";
+  const app = feedbackReporter || feedbackDetail
+    ? { ...plainApp, ...(feedbackReporter ? { feedbackReporter } : {}), ...(feedbackDetail ? { feedbackDetail } : {}) }
+    : plainApp;
 
   if (ownsParentClaim && thread.parent_message_id === FEEDBACK_ROOT_PENDING) {
     // The marker and root key belong to the ticket, not to this event. Another

@@ -1151,6 +1151,7 @@ export async function handleCloseReporterFeedback(c: ReporterContext) {
         status: "closed",
         closureReason: reason,
         duplicateOfTicketId: null,
+        changedBy: { type: "reporter", actor: `reporter:${authorized.pseudonym.hash}` },
         claimAuditId: auditId,
       }));
     }
