@@ -443,10 +443,10 @@ assets. Use `artifact_kind = electron-metadata` for `latest*.yml`; use the
 original filename in `variant` or `metadata_json.filename` so relative URLs
 inside the yml resolve unchanged.
 
-Hands answers one byte range per request. Set
-`useMultipleRangeRequest: false` in the app's electron-builder `publish`
-config, otherwise electron-updater's blockmap differential falls back to a full
-download. A `latest-mac.yml` may also list `patches`, smaller macOS update
+Installer downloads accept `Range`. One range is redirected to storage; several
+ranges in ascending order are answered with one `206 multipart/byteranges`
+response, which electron-updater's blockmap differential uses by default
+(`useMultipleRangeRequest`). A `latest-mac.yml` may also list `patches`, smaller macOS update
 patches served from the same build; see
 [Electron update patches](electron-updates.md).
 

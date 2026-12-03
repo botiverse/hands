@@ -290,7 +290,7 @@ GET /electron/:appSlug/:channel/:installerFile.blockmap
 
 Hands 从该渠道的活动 `desktop-installer` 版本提供这些文件（旧名称 `electron-installer` 也同样接受）。Hands 有意原样托管 electron-builder 生成的文件：将 `latest*.yml`、安装程序和 `.blockmap` 文件作为构建文件上传。`latest*.yml` 使用 `artifact_kind = electron-metadata`；在 `variant` 或 `metadata_json.filename` 中使用原始文件名，以保持 yml 中的相对 URL 可解析。
 
-Hands 每个请求只响应一个字节区段。请在应用的 electron-builder `publish` 配置中设置 `useMultipleRangeRequest: false`，否则 electron-updater 的 blockmap 差分会回退为完整下载。`latest-mac.yml` 还可以列出 `patches`，即由同一构建提供的更小的 macOS 更新补丁，见 [Electron 更新补丁](electron-updates.md)。
+安装包下载支持 `Range`。单个区段重定向到存储；按升序排列的多个区段由一个 `206 multipart/byteranges` 响应返回，electron-updater 的 blockmap 差分默认就这样请求（`useMultipleRangeRequest`）。`latest-mac.yml` 还可以列出 `patches`，即由同一构建提供的更小的 macOS 更新补丁，见 [Electron 更新补丁](electron-updates.md)。
 
 安装包下载支持 `?name=<令牌>`。令牌恰好是 8 位小写字母或数字（`^[a-z0-9]{8}$`）时，保存的文件名会在扩展名前加 `-<令牌>`，例如 `Raft-Desktop-1.36.0-universal.dmg?name=k3x9a2pq` 保存为 `Raft-Desktop-1.36.0-universal-k3x9a2pq.dmg`，安装后的应用可以由此知道它从哪里下载。文件内容、长度和 etag 不变。其他取值一律忽略，`latest*.yml` 不改名。
 

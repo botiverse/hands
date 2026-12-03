@@ -51,16 +51,19 @@ update metadata are not served.
   (`<name>-<version>-arm64.zip`, `<name>-<version>-x64.zip`). The zips you
   publish must be the signed, notarized and stapled ones, because a patch is
   made from exactly those bytes.
-- The publish config turns off multi-range requests. Hands answers one range
-  per request, and without this setting the blockmap fallback silently
-  becomes a full download:
+- The publish config points at Hands:
 
   ```yaml
   publish:
     provider: generic
     url: https://hands.build/electron/<appSlug>/<channel>
-    useMultipleRangeRequest: false
   ```
+
+  Hands answers a request for several byte ranges with one
+  `multipart/byteranges` response, so electron-updater's default
+  (`useMultipleRangeRequest` on) fetches a blockmap differential in a few
+  requests. Apps that set `useMultipleRangeRequest: false` for older Hands
+  versions keep working, one range per request.
 
 - **electron-updater** 6.3.9 to 6.x. The SDK replaces a private method of
   `MacUpdater` (see [How the client hooks in](#how-the-client-hooks-in)).

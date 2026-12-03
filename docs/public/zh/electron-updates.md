@@ -24,14 +24,15 @@ blockmap 差分需要客户端当前版本的 blockmap。electron-updater 会按
 ## 前提条件 {#requirements}
 
 - **electron-builder** 为每个架构生成 `zip`（`<name>-<version>-arm64.zip`、`<name>-<version>-x64.zip`）。发布的必须是已签名、已公证并 staple 过的 zip，因为补丁就是从这些字节做出来的。
-- publish 配置里关掉多区段请求。Hands 每个请求只响应一个区段，不设置的话，blockmap 回退会悄悄变成完整下载：
+- publish 配置指向 Hands：
 
   ```yaml
   publish:
     provider: generic
     url: https://hands.build/electron/<appSlug>/<channel>
-    useMultipleRangeRequest: false
   ```
+
+  一个请求里带多个区段时，Hands 会用一个 `multipart/byteranges` 响应返回，所以 electron-updater 默认开着 `useMultipleRangeRequest` 时，blockmap 差分几个请求就能下完。之前为旧版 Hands 设了 `useMultipleRangeRequest: false` 的应用照常可用，只是每个请求一个区段。
 
 - **electron-updater** 6.3.9 到 6.x。SDK 替换了 `MacUpdater` 的一个私有方法（见[客户端如何接入](#how-the-client-hooks-in)）。
 - **Electron** 内置的 Node 需要 22.19+ 或 24.6+。更早的运行时会接受 zstd 字典参数但悄悄忽略。SDK 启动时会检查，运行时不支持就不启用。

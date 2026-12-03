@@ -5,6 +5,7 @@ import { readR2WithRetry } from "../lib/r2_read_retry";
 import { redirectToR2 } from "../lib/r2_presign";
 import { currentElectronMetadataOverride } from "../lib/electron_metadata_overrides";
 import { countElectronRequest, electronFileRole } from "../lib/electron_download_stats";
+import { inServableOrder, multipartBody, multipartLength, parseMultiByteRange } from "../lib/multi_range";
 
 export type ElectronAssetRow = {
   id: string;
@@ -135,6 +136,40 @@ export async function handleElectronGenericAsset(c: Context<{ Bindings: Env }>) 
   // differential download relies on, and each request gets a fresh 302. Update
   // metadata stays here: it is small, may be overridden after publishing, and
   // electron-updater resolves files relative to it.
+  // Several intervals in one request (electron-updater's differential download with
+  // useMultipleRangeRequest) cannot be redirected: R2 answers one interval per
+  // request. The Worker reads the spans and answers multipart/byteranges itself.
+  if (!isElectronMetadataAsset(asset) && c.req.method === "GET") {
+    const intervals = parseMultiByteRange(c.req.header("range"), asset.size_bytes);
+    if (intervals === "unsatisfiable") {
+      return new Response(null, { status: 416, headers: { "content-range": `bytes */${asset.size_bytes}` } });
+    }
+    if (intervals && inServableOrder(intervals)) {
+      const head = await readR2WithRetry("head", () => c.env.APK_BUCKET.head(asset.r2_key));
+      if (!head) return c.json({ error: "object not found" }, 404);
+      const ifRange = c.req.header("if-range")?.trim();
+      if (!ifRange || ifRange === head.httpEtag) {
+        const key = asset.r2_key;
+        const boundary = `hands-${crypto.randomUUID()}`;
+        const partType = contentTypeForElectronAsset(asset);
+        const body = multipartBody(boundary, partType, intervals, asset.size_bytes, async (offset, length) => {
+          const object = await readR2WithRetry("get", () => c.env.APK_BUCKET.get(key, { range: { offset, length } }));
+          return object ? (object.body as ReadableStream<Uint8Array>) : null;
+        });
+        return new Response(body, {
+          status: 206,
+          headers: {
+            "content-type": `multipart/byteranges; boundary=${boundary}`,
+            "content-length": String(multipartLength(boundary, partType, intervals, asset.size_bytes)),
+            "accept-ranges": "bytes",
+            etag: head.httpEtag,
+            "cache-control": cacheControlForElectronAsset(asset),
+          },
+        });
+      }
+    }
+  }
+
   if (!isElectronMetadataAsset(asset)) {
     const direct = await redirectToR2(c.env, {
       key: asset.r2_key,
@@ -160,12 +195,10 @@ export async function handleElectronGenericAsset(c: Context<{ Bindings: Env }>) 
   // for this route means 157 MB instead of ~27 MB on macOS. Advertise support always,
   // then answer a satisfiable single range with 206.
   //
-  // Only ONE interval is honoured. R2's range option takes a single offset/length, and a
-  // multi-interval request would need a multipart/byteranges body to be correct. Rather
-  // than emit a wrong 206, fall through to the full 200: electron-updater's own
-  // checkIsRangesSupported treats a 200 as "no range support" and re-downloads in full,
-  // which is the current behaviour and is safe. Clients that need differential downloads
-  // must set useMultipleRangeRequest=false so each block is its own request.
+  // Here only ONE interval is honoured: several intervals in ascending order were
+  // answered above with multipart/byteranges. Any other multi-interval request falls
+  // through to the full 200, which electron-updater treats as "no range support" and
+  // re-downloads in full: safe, never a wrong 206.
   headers.set("accept-ranges", "bytes");
   // If-Range guards a resumed download against the representation changing underneath it.
   // A client mid-transfer has a partial file for one etag; if the channel now points at a
