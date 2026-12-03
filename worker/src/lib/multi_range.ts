@@ -30,6 +30,8 @@ export const MAX_INTERVALS = 1000;
 export const MERGE_GAP = 256 * 1024;
 /** Most R2 reads one multi-range request makes. */
 export const MAX_READS = 100;
+/** R2 reads started ahead of the one being written, so their latency overlaps. */
+export const READ_AHEAD = 8;
 
 /**
  * Parses a Range header with two or more intervals. Returns null when the header
@@ -143,8 +145,23 @@ export function multipartBody(
   const writer = writable.getWriter();
   (async () => {
     let first = true;
-    for (const span of reads) {
-      const stream = await read(span.start, span.end - span.start);
+    // Parts go out in order, but the reads behind them are started up to READ_AHEAD
+    // spans early: one R2 read at a time made a request of ~90 scattered blocks
+    // latency-bound (seconds), not bandwidth-bound.
+    const pending: Array<Promise<ReadableStream<Uint8Array> | null>> = [];
+    const startRead = (k: number) => {
+      const span = reads[k];
+      if (span && !pending[k]) {
+        const p = read(span.start, span.end - span.start);
+        p.catch(() => undefined); // awaited in order below; avoid an unhandled rejection meanwhile
+        pending[k] = p;
+      }
+    };
+    for (let k = 0; k < reads.length; k += 1) {
+      const span = reads[k]!;
+      for (let ahead = k; ahead <= k + READ_AHEAD; ahead += 1) startRead(ahead);
+      const stream = await pending[k]!;
+      pending[k] = Promise.resolve(null); // release the reference
       if (!stream) throw new Error("object not found");
       const reader = stream.getReader();
       let position = span.start; // object offset of the next unread byte

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_READS, MERGE_GAP, multipartBody, multipartLength, parseMultiByteRange, planRangeReads } from "../src/lib/multi_range";
+import { MAX_READS, MERGE_GAP, READ_AHEAD, multipartBody, multipartLength, parseMultiByteRange, planRangeReads } from "../src/lib/multi_range";
 
 describe("parseMultiByteRange", () => {
   it("leaves single intervals and invalid sets to the caller", () => {
@@ -53,5 +53,27 @@ describe("multipartBody", () => {
       const { start, end } = intervals[i]!;
       expect(Uint8Array.from(payload, (ch) => ch.charCodeAt(0))).toEqual(object.slice(start, end + 1));
     });
+  });
+});
+
+describe("multipartBody read-ahead", () => {
+  it(`keeps up to ${READ_AHEAD + 1} reads in flight and still writes parts in order`, async () => {
+    const size = 100 * MERGE_GAP;
+    const intervals = Array.from({ length: 20 }, (_, i) => ({ start: i * 4 * MERGE_GAP, end: i * 4 * MERGE_GAP + 9 }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const read = async (start: number, length: number) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      // Later spans answer sooner, so ordering cannot come from completion order.
+      await new Promise((r) => setTimeout(r, 20 - Math.floor(start / (4 * MERGE_GAP))));
+      inFlight -= 1;
+      return new Response(Uint8Array.from({ length }, (_, i) => (start + i) % 251)).body!;
+    };
+    const body = new Uint8Array(await new Response(multipartBody("B", "application/octet-stream", intervals, size, read)).arrayBuffer());
+    expect(maxInFlight).toBe(READ_AHEAD + 1);
+    const text = Array.from(body, (b) => String.fromCharCode(b)).join("");
+    const ranges = [...text.matchAll(/Content-Range: bytes (\d+)-/g)].map((m) => Number(m[1]));
+    expect(ranges).toEqual(intervals.map((r) => r.start));
   });
 });
