@@ -80,17 +80,20 @@ export async function handleElectronGenericAsset(c: Context<{ Bindings: Env }>) 
     );
   }
 
-  const { results } = await c.env.DB.prepare(
-    `SELECT id, artifact_kind, platform, arch, variant, filetype, r2_key,
-            size_bytes, metadata_json
-     FROM build_assets
-     WHERE build_id = ?1
-     ORDER BY artifact_kind DESC, platform ASC, arch ASC, filetype ASC, created_at ASC`,
-  )
-    .bind(build.build_id)
-    .all<ElectronAssetRow>();
-
-  const asset = selectElectronAsset(file, results);
+  let asset = selectElectronAsset(file, await electronBuildAssets(c.env.DB, build.build_id));
+  if (!asset && isBlockmapFile(file)) {
+    // electron-updater's differential download first fetches the blockmap of the
+    // version the client runs, by its file name, beside the new release. Once the
+    // channel moved on, that file belongs to a superseded release; without it the
+    // client downloads the whole installer. Only blockmaps are served from earlier
+    // releases: installers and update metadata stay those of the active one.
+    const previous = await previousElectronBlockmap(c.env.DB, slug, channel, productNames, file);
+    if (previous) {
+      asset = previous.asset;
+      build.build_id = previous.build_id;
+      build.release_id = previous.release_id;
+    }
+  }
   if (!asset) {
     return c.json(
       {
@@ -249,6 +252,56 @@ function normalizeFileName(raw: string | undefined): string {
   } catch {
     return raw;
   }
+}
+
+/** How many superseded releases of a channel an old version's blockmap is looked up in. */
+export const PREVIOUS_BLOCKMAP_RELEASES = 20;
+
+function isBlockmapFile(file: string): boolean {
+  return /\.blockmap$/i.test(file);
+}
+
+async function electronBuildAssets(db: D1Database, buildId: string): Promise<ElectronAssetRow[]> {
+  const { results } = await db.prepare(
+    `SELECT id, artifact_kind, platform, arch, variant, filetype, r2_key,
+            size_bytes, metadata_json
+     FROM build_assets
+     WHERE build_id = ?1
+     ORDER BY artifact_kind DESC, platform ASC, arch ASC, filetype ASC, created_at ASC`,
+  )
+    .bind(buildId)
+    .all<ElectronAssetRow>();
+  return results ?? [];
+}
+
+/** A blockmap of one of the channel's recent superseded releases (never draft or cancelled ones). */
+async function previousElectronBlockmap(
+  db: D1Database,
+  slug: string,
+  channel: string,
+  productNames: string[],
+  file: string,
+): Promise<{ asset: ElectronAssetRow; build_id: string; release_id: string } | null> {
+  const { results } = await db.prepare(
+    `SELECT b.id AS build_id, r.id AS release_id
+     FROM apps a
+     JOIN channels ch ON ch.app_id = a.id
+     JOIN releases r ON r.app_id = a.id AND r.channel_id = ch.id
+     JOIN builds b ON b.id = r.build_id
+     WHERE a.slug = ?1
+       AND ch.slug = ?2
+       AND r.product_type IN (${productNames.map((_, i) => `?${i + 3}`).join(",")})
+       AND r.status = 'superseded'
+     ORDER BY r.activated_at DESC, r.id ASC
+     LIMIT ${PREVIOUS_BLOCKMAP_RELEASES}`,
+  )
+    .bind(slug, channel, ...productNames)
+    .all<{ build_id: string; release_id: string }>();
+  for (const release of results ?? []) {
+    const asset = selectElectronAsset(file, await electronBuildAssets(db, release.build_id));
+    if (asset && asset.filetype === "blockmap") return { asset, ...release };
+  }
+  return null;
 }
 
 function selectElectronAsset(

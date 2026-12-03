@@ -19,6 +19,8 @@ order: 20
 
 只支持 macOS。Windows 继续用 electron-updater 的 NSIS blockmap 差分。补丁格式也支持单个文件（AppImage），但 CLI 目前不生成 Linux 补丁。
 
+blockmap 差分需要客户端当前版本的 blockmap。electron-updater 会按文件名到新版本旁边去取（除非上次更新时已经缓存）。Hands 在那里也提供这个渠道最近 20 个已被替换版本的 `.blockmap` 文件；这些版本的安装包和更新元数据不再提供。
+
 ## 前提条件 {#requirements}
 
 - **electron-builder** 为每个架构生成 `zip`（`<name>-<version>-arm64.zip`、`<name>-<version>-x64.zip`）。发布的必须是已签名、已公证并 staple 过的 zip，因为补丁就是从这些字节做出来的。

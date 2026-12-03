@@ -39,6 +39,12 @@ Only macOS is covered. Windows keeps electron-updater's NSIS blockmap
 differential. The patch format also handles a single file (an AppImage), but
 the CLI does not make Linux patches yet.
 
+A blockmap differential needs the blockmap of the version the client runs,
+which electron-updater requests by its file name beside the new release (unless
+it cached one from its previous update). Hands serves the `.blockmap` files of
+the channel's last 20 superseded releases there as well; their installers and
+update metadata are not served.
+
 ## Requirements
 
 - **electron-builder** builds a `zip` target per architecture
