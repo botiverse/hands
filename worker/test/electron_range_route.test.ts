@@ -50,12 +50,13 @@ function makeApp(
       }),
     },
     APK_BUCKET: {
+      head: async () => ({ httpEtag: '"etag-test"' }),
       get: getImpl ?? (async (_key: string, opts?: { range?: RangeArg }) => {
         rangeSeen.value = opts?.range;
         const r = opts?.range;
         const slice = r ? FILE_BYTES.slice(r.offset, r.offset + (r.length ?? FILE_BYTES.length)) : FILE_BYTES;
         return {
-          body: slice,
+          body: new Response(slice).body,
           httpEtag: '"etag-test"',
           writeHttpMetadata: (h: Headers) => h.set("content-type", "application/octet-stream"),
         };
@@ -155,19 +156,39 @@ describe("electron download route — Range", () => {
     expect(seen.value).toEqual({ offset: 100, length: 100 });
   });
 
-  it("serves the full body for a multi-interval request instead of a wrong slice", async () => {
-    const seen = { value: undefined as RangeArg };
-    const { app, env } = makeApp(seen);
+  it("answers several intervals with one multipart/byteranges body", async () => {
+    const { app, env } = makeApp();
     const res = await app.request(
       "/electron/raft-desktop/main/installer.exe",
-      { headers: { range: "bytes=0-99,200-299" } },
+      { headers: { range: "bytes=0-99, 200-299, 990-1500" } },
       env as any,
     );
-    // A correct multipart/byteranges body is not implemented; falling back to 200 is
-    // the documented "no range support" answer that makes clients re-download in full.
-    expect(res.status).toBe(200);
-    expect(seen.value).toBeUndefined();
-    expect(new Uint8Array(await res.arrayBuffer()).length).toBe(FILE_BYTES.length);
+    expect(res.status).toBe(206);
+    const type = res.headers.get("content-type") ?? "";
+    const boundary = /^multipart\/byteranges; boundary=(.+)$/.exec(type)?.[1];
+    expect(boundary).toBeTruthy();
+    const body = new Uint8Array(await res.arrayBuffer());
+    expect(Number(res.headers.get("content-length"))).toBe(body.length);
+    const text = Array.from(body, (b) => String.fromCharCode(b)).join("");
+    const parts = text.split(`--${boundary}`).slice(1, -1);
+    expect(parts.map((p) => /Content-Range: (.+)\r\n/.exec(p)?.[1])).toEqual([
+      "bytes 0-99/1000", "bytes 200-299/1000", "bytes 990-999/1000",
+    ]);
+    const payload = (p: string) => p.slice(p.indexOf("\r\n\r\n") + 4).replace(/\r\n$/, "");
+    const bytesOf = (p: string) => Uint8Array.from(payload(p), (ch) => ch.charCodeAt(0));
+    expect(bytesOf(parts[0]!)).toEqual(FILE_BYTES.slice(0, 100));
+    expect(bytesOf(parts[1]!)).toEqual(FILE_BYTES.slice(200, 300));
+    expect(bytesOf(parts[2]!)).toEqual(FILE_BYTES.slice(990, 1000));
+    expect(text.endsWith(`--${boundary}--\r\n`)).toBe(true);
+  });
+
+  it("serves the full body when the intervals are out of order or If-Range does not match", async () => {
+    const { app, env } = makeApp();
+    for (const headers of [{ range: "bytes=200-299,0-99" }, { range: "bytes=0-99,200-299", "if-range": '"other"' }]) {
+      const res = await app.request("/electron/raft-desktop/main/installer.exe", { headers }, env as any);
+      expect(res.status).toBe(200);
+      expect(new Uint8Array(await res.arrayBuffer()).length).toBe(FILE_BYTES.length);
+    }
   });
 
   it("retries a transient R2 get failure on the real download route", async () => {
