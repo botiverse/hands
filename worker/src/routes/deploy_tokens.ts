@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import { currentActor, type AdminEnv } from "../middleware/auth";
+import { appChannelSlugs, channelSlugs, resolveScopedChannels } from "../lib/channel_scope";
 import { currentAccount, insertAuditLog } from "../lib/permissions";
 import {
   generateDeployToken,
@@ -7,6 +8,7 @@ import {
   isDeployTokenRole,
   resolveAppGrantPermissions,
   type DeployTokenRole,
+  parseChannelIds,
 } from "../lib/deploy_tokens";
 import {
   APP_PERMISSIONS,
@@ -42,6 +44,7 @@ type DeployTokenRow = {
   token_prefix: string;
   app_role: DeployTokenRole | null;
   scopes_json: string | null;
+  channel_ids_json: string | null;
   created_by: string | null;
   created_by_actor: string;
   created_at: number;
@@ -61,7 +64,8 @@ function parseExpiresAt(value: unknown): number | null {
   return Math.floor(value);
 }
 
-function toResponse(row: DeployTokenRow) {
+function toResponse(row: DeployTokenRow, slugById: ReadonlyMap<string, string>) {
+  const channelIds = parseChannelIds(row.channel_ids_json);
   let scopes: AppPermission[] | null = null;
   let grantValid = true;
   if (row.scopes_json !== null) {
@@ -85,6 +89,7 @@ function toResponse(row: DeployTokenRow) {
     token_prefix: row.token_prefix,
     app_role: row.app_role,
     scopes,
+    channels: channelIds === null ? null : channelIds.map((id) => slugById.get(id) ?? id),
     created_by: row.created_by,
     created_by_actor: row.created_by_actor,
     created_at: row.created_at,
@@ -95,7 +100,7 @@ function toResponse(row: DeployTokenRow) {
   };
   return {
     ...token,
-    grant_valid: grantValid && (token.app_role !== null || token.scopes !== null),
+    grant_valid: grantValid && (token.app_role !== null || token.scopes !== null) && (channelIds === null || channelIds.length > 0),
     effective_permissions: grantValid
       ? [...resolveAppGrantPermissions(token.app_role, token.scopes)]
       : [],
@@ -106,7 +111,7 @@ export async function handleListAppDeployTokens(c: AdminContext) {
   const appId = c.req.param("appId") ?? "";
   const includeRevoked = c.req.query("include_revoked") === "1";
   const { results } = await c.env.DB.prepare(
-    `SELECT id, app_id, name, token_prefix, app_role, scopes_json, created_by,
+    `SELECT id, app_id, name, token_prefix, app_role, scopes_json, channel_ids_json, created_by,
             created_by_actor, created_at, expires_at, last_used_at, revoked_at,
             reporter_integration_id
      FROM app_deploy_tokens
@@ -116,7 +121,8 @@ export async function handleListAppDeployTokens(c: AdminContext) {
   )
     .bind(appId, includeRevoked ? 1 : 0)
     .all<DeployTokenRow>();
-  return c.json({ deploy_tokens: results.map(toResponse) });
+  const slugById = await appChannelSlugs(c.env.DB, appId);
+  return c.json({ deploy_tokens: results.map((row) => toResponse(row, slugById)) });
 }
 
 export async function handleCreateAppDeployToken(c: AdminContext) {
@@ -128,6 +134,7 @@ export async function handleCreateAppDeployToken(c: AdminContext) {
     expires_at?: unknown;
     expires_in_days?: unknown;
     reporter_integration_id?: unknown;
+    channels?: unknown;
   } & Record<string, unknown>;
 
   // Token minting is strict-validated: an unrecognized field must 400, never
@@ -135,11 +142,11 @@ export async function handleCreateAppDeployToken(c: AdminContext) {
   // expiry field used to yield a NON-EXPIRING token).
   // app_id appears in the body when invoked through the agent-manifest layer
   // (path params are mirrored into the body); accept and ignore it.
-  const allowedKeys = new Set(["name", "app_role", "scopes", "expires_at", "expires_in_days", "app_id", "reporter_integration_id"]);
+  const allowedKeys = new Set(["name", "app_role", "scopes", "expires_at", "expires_in_days", "app_id", "reporter_integration_id", "channels"]);
   const unknownKeys = Object.keys(body).filter((k) => !allowedKeys.has(k));
   if (unknownKeys.length > 0) {
     return c.json(
-      { error: `unknown field(s): ${unknownKeys.join(", ")} — accepted: name, app_role, scopes, expires_at (unix ms), expires_in_days` },
+      { error: `unknown field(s): ${unknownKeys.join(", ")} — accepted: name, app_role, scopes, channels, expires_at (unix ms), expires_in_days` },
       400,
     );
   }
@@ -192,6 +199,13 @@ export async function handleCreateAppDeployToken(c: AdminContext) {
     if (!integration) return c.json({ error: "active reporter integration not found" }, 400);
   }
 
+  const scoped = await resolveScopedChannels(c.env.DB, appId, body.channels);
+  if ("error" in scoped) return c.json({ error: scoped.error }, 400);
+  const channelIds = scoped.channel_ids;
+  if (channelIds !== null && reporterIntegrationId) {
+    return c.json({ error: "channels cannot be set on a reporter integration token" }, 400);
+  }
+
   if (body.expires_at != null && body.expires_in_days != null) {
     return c.json({ error: "provide expires_at or expires_in_days, not both" }, 400);
   }
@@ -221,8 +235,8 @@ export async function handleCreateAppDeployToken(c: AdminContext) {
     `INSERT INTO app_deploy_tokens
      (id, app_id, name, token_prefix, token_hash, app_role, scopes_json, created_by,
       created_by_actor, created_at, expires_at, last_used_at, revoked_at,
-      reporter_integration_id)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12)`,
+      reporter_integration_id, channel_ids_json)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, NULL, NULL, ?12, ?13)`,
   )
     .bind(
       id,
@@ -237,8 +251,10 @@ export async function handleCreateAppDeployToken(c: AdminContext) {
       now,
       expiresAt,
       reporterIntegrationId,
+      channelIds ? JSON.stringify(channelIds) : null,
     )
     .run();
+  const channels = await channelSlugs(c.env.DB, appId, channelIds);
 
   await insertAuditLog(c.env.DB, c, {
     app_id: appId,
@@ -252,6 +268,8 @@ export async function handleCreateAppDeployToken(c: AdminContext) {
       effective_permissions: [...resolveAppGrantPermissions(appRole, scopes)],
       expires_at: expiresAt,
       reporter_integration_id: reporterIntegrationId,
+      channels,
+      channel_ids: channelIds,
     },
     created_at: now,
   });
@@ -266,6 +284,7 @@ export async function handleCreateAppDeployToken(c: AdminContext) {
         token_prefix,
         app_role: appRole,
         scopes,
+        channels,
         grant_valid: true,
         effective_permissions: [...resolveAppGrantPermissions(appRole, scopes)],
         created_by: account?.id ?? null,

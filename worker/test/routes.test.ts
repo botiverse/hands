@@ -759,6 +759,8 @@ function makeMockDb() {
       last_used_at INTEGER,
       revoked_at INTEGER,
       reporter_integration_id TEXT REFERENCES app_reporter_integrations(id) ON DELETE SET NULL,
+      -- Mirrors migrations/sql/0128_channel_scoped_credentials.sql.
+      channel_ids_json TEXT,
       CHECK (app_role IS NOT NULL OR scopes_json IS NOT NULL)
     );
     CREATE TABLE invites (

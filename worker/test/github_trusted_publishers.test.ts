@@ -268,6 +268,24 @@ describe("trusted publishers", () => {
     expect((await exchange(env, { app: APP, token: await signJwt(claims({ ref: "refs/tags/desktop-v1.0.0", workflow_ref: "botiverse/raft-deck/.github/workflows/desktop.yml@refs/tags/desktop-v1.0.0" })) })).status).toBe(201);
   });
 
+  it("copies the publisher's channel limit onto the token it mints", async () => {
+    const { env, sqlite } = environment();
+    sqlite.prepare("INSERT INTO channels (id, app_id, slug, name, created_at) VALUES ('ch-canary', ?, 'canary', 'Canary', 1)").run(APP);
+    const publisher = (await addPublisher(env, { channels: ["canary"] })).body.trusted_publisher;
+    expect(publisher.channels).toEqual(["canary"]);
+    const result = await exchange(env, { app: "raft-deck", token: await signJwt(claims()) });
+    expect(result).toMatchObject({ status: 201, body: { channels: ["canary"] } });
+    expect((await loadDeployToken(env, result.body.token))?.channel_ids).toEqual(["ch-canary"]);
+    const audit = sqlite.prepare("SELECT payload FROM audit_logs WHERE action = 'trusted_publisher.exchange'").get() as any;
+    expect(JSON.parse(audit.payload).channel_ids).toEqual(["ch-canary"]);
+
+    // An unrestricted publisher mints an unrestricted token.
+    sqlite.prepare("UPDATE app_github_trusted_publishers SET channel_ids_json = NULL").run();
+    const open = await exchange(env, { app: "raft-deck", token: await signJwt(claims({ jti: "another-jti" })) });
+    expect(open.body.channels).toBeNull();
+    expect((await loadDeployToken(env, open.body.token))?.channel_ids).toBeNull();
+  });
+
   it("refuses runs that do not match, replays, other apps and revoked publishers", async () => {
     const { env } = environment();
     const publisher = (await addPublisher(env)).body.trusted_publisher;

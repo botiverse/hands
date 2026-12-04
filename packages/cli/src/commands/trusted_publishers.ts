@@ -18,6 +18,7 @@ interface TrustedPublisher {
   ref_patterns: string[];
   environment: string | null;
   app_role: string;
+  channels?: string[] | null;
   created_at: number;
   last_used_at: number | null;
   revoked_at: number | null;
@@ -30,6 +31,7 @@ interface ExchangeResponse {
   app_id: string;
   app_slug: string;
   app_role: string;
+  channels?: string[] | null;
 }
 
 /** Ask the GitHub Actions runtime for an OIDC token with this audience. */
@@ -114,7 +116,7 @@ export function registerTrustedPublisherCommands(program: Command): void {
         console.log("No trusted publishers.");
         return;
       }
-      console.log(["REPOSITORY", "WORKFLOW", "REFS", "ENVIRONMENT", "ROLE", "LAST USED", "ID"].join("\t"));
+      console.log(["REPOSITORY", "WORKFLOW", "REFS", "ENVIRONMENT", "ROLE", "CHANNELS", "LAST USED", "ID"].join("\t"));
       for (const p of res.trusted_publishers) {
         console.log([
           p.repository,
@@ -122,6 +124,7 @@ export function registerTrustedPublisherCommands(program: Command): void {
           p.ref_patterns.join(","),
           p.environment ?? "-",
           p.app_role,
+          p.channels ? p.channels.join(",") : "all",
           p.last_used_at ? new Date(p.last_used_at).toISOString() : "never",
           p.id,
         ].join("\t"));
@@ -136,8 +139,9 @@ export function registerTrustedPublisherCommands(program: Command): void {
     .option("--environment <name>", "Require this GitHub environment (recommended: protect it in the repository settings).")
     .option("--repository-id <id>", "GitHub's numeric repository id; looked up automatically when omitted.")
     .option("--role <role>", "publisher | viewer", "publisher")
+    .option("--channel <name...>", "Only allow publishing to these channels; any other write is refused (default: every channel).")
     .option("--json", "Output JSON.", false)
-    .action(async (appIdOrSlug: string, opts: { repository: string; workflow: string; ref: string[]; environment?: string; repositoryId?: string; role: string; json?: boolean }) => {
+    .action(async (appIdOrSlug: string, opts: { repository: string; workflow: string; ref: string[]; environment?: string; repositoryId?: string; role: string; channel?: string[]; json?: boolean }) => {
       const appId = await resolveAppId(appIdOrSlug);
       const repositoryId = opts.repositoryId ?? await lookupGithubRepositoryId(opts.repository.trim());
       if (!repositoryId) {
@@ -155,6 +159,7 @@ export function registerTrustedPublisherCommands(program: Command): void {
           ...(opts.environment ? { environment: opts.environment } : {}),
           ...(repositoryId ? { repository_id: repositoryId } : {}),
           app_role: opts.role,
+          ...(opts.channel?.length ? { channels: opts.channel } : {}),
         },
       });
       if (jsonRequested(program, opts.json)) {
@@ -163,6 +168,7 @@ export function registerTrustedPublisherCommands(program: Command): void {
       }
       const p = res.trusted_publisher;
       console.log(`Trusted ${p.repository} ${p.workflow_path} on ${p.ref_patterns.join(", ")} as ${p.app_role} (id ${p.id}).`);
+      if (p.channels) console.log(`Limited to channels: ${p.channels.join(", ")}. Any other write is refused.`);
       console.log("In the workflow: grant `permissions: id-token: write`, then run `hands github-oidc-login --app <app>`.");
     });
 

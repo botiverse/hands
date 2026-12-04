@@ -23,6 +23,7 @@ interface DeployToken {
   name: string;
   token_prefix: string;
   app_role: string;
+  channels?: string[] | null;
   created_at: number;
   expires_at: number | null;
   last_used_at: number | null;
@@ -66,12 +67,13 @@ export function registerDeployTokenCommands(program: Command): void {
         console.log("No deploy tokens.");
         return;
       }
-      console.log(["NAME", "ROLE", "PREFIX", "EXPIRES", "REVOKED", "ID"].join("\t"));
+      console.log(["NAME", "ROLE", "CHANNELS", "PREFIX", "EXPIRES", "REVOKED", "ID"].join("\t"));
       for (const t of res.deploy_tokens) {
         console.log(
           [
             t.name,
             t.app_role,
+            t.channels ? t.channels.join(",") : "all",
             t.token_prefix,
             t.expires_at ? new Date(t.expires_at).toISOString() : "never",
             t.revoked_at ? "yes" : "no",
@@ -85,6 +87,7 @@ export function registerDeployTokenCommands(program: Command): void {
     .description("Mint a new deploy token. The token is printed once — capture it now.")
     .requiredOption("--name <name>", "Human label for the token (e.g. github-ci).")
     .option("--role <role>", "publisher | viewer", "publisher")
+    .option("--channel <name...>", "Only allow publishing to these channels; any other write is refused (default: every channel).")
     .option(
       "--expires-in-days <days>",
       "Expiry in days from now (default: never expires).",
@@ -96,6 +99,7 @@ export function registerDeployTokenCommands(program: Command): void {
         opts: {
           name: string;
           role?: string;
+          channel?: string[];
           expiresInDays?: string;
           json?: boolean;
         },
@@ -114,7 +118,12 @@ export function registerDeployTokenCommands(program: Command): void {
           `/api/apps/${appId}/deploy-tokens`,
           {
             method: "POST",
-            body: { name: opts.name, app_role: opts.role, expires_at: expiresAt },
+            body: {
+              name: opts.name,
+              app_role: opts.role,
+              expires_at: expiresAt,
+              ...(opts.channel?.length ? { channels: opts.channel } : {}),
+            },
           },
         );
         if (jsonRequested(program, opts.json)) {
@@ -124,6 +133,7 @@ export function registerDeployTokenCommands(program: Command): void {
         const t = res.deploy_token;
         console.log(`Deploy token '${t.name}' (${t.app_role}) created.`);
         console.log(`  id: ${t.id}`);
+        if (t.channels) console.log(`  channels: ${t.channels.join(", ")} (any other write is refused)`);
         console.log(
           `  expires: ${t.expires_at ? new Date(t.expires_at).toISOString() : "never"}`,
         );
