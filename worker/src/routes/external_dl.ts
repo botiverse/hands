@@ -123,18 +123,29 @@ async function serveHostedAsset(
   const asset = await match.first<HostedAssetRow>();
   if (!asset) return null;
 
-  const configuredTtl = Number(c.env.R2_PRESIGNED_DOWNLOAD_TTL_SECONDS ?? c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
   const filename = asset.r2_key.split("/").pop() || `${target}.${asset.filetype}`;
+  const contentDisposition = `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`;
+
+  const configuredTtl = Number(c.env.R2_PRESIGNED_DOWNLOAD_TTL_SECONDS ?? c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
   const directUrl = await presignR2DownloadUrl(c.env, {
     key: asset.r2_key,
     filetype: asset.filetype,
-    contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    contentDisposition,
   }, Number.isFinite(configuredTtl) ? configuredTtl : 3600, c.req.method === "HEAD" ? "HEAD" : "GET");
   if (directUrl) {
     if (!await readR2WithRetry("head", () => c.env.APK_BUCKET.head(asset.r2_key))) return null;
     // The release/key is immutable, but the URL's signature expires. Never
     // cache this redirect as immutable or clients will retain an expired URL.
-    return new Response(null, { status: 302, headers: { location: directUrl, ...noStore } });
+    const headers: Record<string, string> = { location: directUrl, ...noStore };
+    // The download edge Worker (src/dl_edge.ts) sits in front of this route and serves the
+    // bytes from its local Cloudflare cache. It asks for the object behind the redirect
+    // instead of following the signed URL. The key is not a credential: the bucket is private.
+    if (c.req.header("x-hands-dl-edge") === "1" && c.req.method === "GET") {
+      headers["x-hands-r2-key"] = asset.r2_key;
+      headers["x-hands-r2-size"] = String(asset.size_bytes);
+      headers["x-hands-content-disposition"] = contentDisposition;
+    }
+    return new Response(null, { status: 302, headers });
   }
 
   const object = await readR2WithRetry("get", () => c.env.APK_BUCKET.get(asset.r2_key));
