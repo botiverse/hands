@@ -382,8 +382,10 @@ export async function runDeltaGeneration(
         }
 
         // The source hash keeps the patches from two APKs of one version code
-        // (universal and arm64-v8a, say) apart.
-        const patchKey = `delta/${appId}/${newApk.version_code}/from-${prior.version_code}-${sourceKey}-${newApk.arch ?? "any"}.${variant.filetype}`;
+        // (universal and arm64-v8a, say) apart, and the build id keeps two
+        // builds of one version code (on different channels) from writing to
+        // each other's patches.
+        const patchKey = `delta/${appId}/${newApk.version_code}/${newApk.build_id}/from-${prior.version_code}-${sourceKey}-${newApk.arch ?? "any"}.${variant.filetype}`;
         await env.APK_BUCKET.put(patchKey, patchBytes);
         const patchHash = await sha256Hex(patchBytes);
 

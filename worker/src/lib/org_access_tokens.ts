@@ -202,6 +202,7 @@ export async function resolveOrgAccessToken(
       token_prefix: row.token_prefix,
       app_role: null,
       scopes: parseOrgTokenScopes(row.scopes_json),
+      channel_ids: null,
       created_by: row.created_by,
       created_by_actor: row.created_by_actor,
       created_at: row.created_at,

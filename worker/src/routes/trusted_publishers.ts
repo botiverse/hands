@@ -13,6 +13,8 @@ import {
   type TrustedPublisher,
 } from "../lib/github_oidc";
 import { businessOrigin, requestOrigin } from "../lib/origin";
+import { appChannelSlugs, channelSlugs, resolveScopedChannels } from "../lib/channel_scope";
+import { parseChannelIds } from "../lib/deploy_tokens";
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
 
@@ -30,6 +32,7 @@ type PublisherRow = {
   ref_patterns_json: string;
   environment: string | null;
   app_role: DeployTokenRole;
+  channel_ids_json: string | null;
   created_by: string | null;
   created_by_actor: string;
   created_at: number;
@@ -58,13 +61,19 @@ function toPublisher(row: PublisherRow): TrustedPublisher {
   };
 }
 
-function toResponse(row: PublisherRow) {
-  const { ref_patterns_json: _json, ...rest } = row;
-  return { ...rest, provider: "github", ref_patterns: parseRefPatterns(row.ref_patterns_json) };
+function toResponse(row: PublisherRow, slugById: ReadonlyMap<string, string>) {
+  const { ref_patterns_json: _json, channel_ids_json: channelIdsJson, ...rest } = row;
+  const channelIds = parseChannelIds(channelIdsJson);
+  return {
+    ...rest,
+    provider: "github",
+    ref_patterns: parseRefPatterns(row.ref_patterns_json),
+    channels: channelIds === null ? null : channelIds.map((id) => slugById.get(id) ?? id),
+  };
 }
 
 const SELECT_COLUMNS = `id, app_id, repository, repository_id, repository_owner_id, workflow_path, ref_patterns_json, environment,
-  app_role, created_by, created_by_actor, created_at, last_used_at, revoked_at`;
+  app_role, channel_ids_json, created_by, created_by_actor, created_at, last_used_at, revoked_at`;
 
 export async function handleListTrustedPublishers(c: AdminContext) {
   const appId = c.req.param("appId") ?? "";
@@ -74,16 +83,17 @@ export async function handleListTrustedPublishers(c: AdminContext) {
      WHERE app_id = ?1 AND (?2 = 1 OR revoked_at IS NULL)
      ORDER BY revoked_at IS NULL DESC, created_at DESC`,
   ).bind(appId, includeRevoked ? 1 : 0).all<PublisherRow>();
-  return c.json({ trusted_publishers: results.map(toResponse) });
+  const slugById = await appChannelSlugs(c.env.DB, appId);
+  return c.json({ trusted_publishers: results.map((row) => toResponse(row, slugById)) });
 }
 
 export async function handleCreateTrustedPublisher(c: AdminContext) {
   const appId = c.req.param("appId") ?? "";
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-  const allowed = new Set(["provider", "repository", "repository_id", "workflow_path", "ref_patterns", "environment", "app_role", "app_id"]);
+  const allowed = new Set(["provider", "repository", "repository_id", "workflow_path", "ref_patterns", "environment", "app_role", "app_id", "channels"]);
   const unknown = Object.keys(body).filter((key) => !allowed.has(key));
   if (unknown.length > 0) {
-    return c.json({ error: `unknown field(s): ${unknown.join(", ")} — accepted: repository, workflow_path, ref_patterns, environment, repository_id, app_role` }, 400);
+    return c.json({ error: `unknown field(s): ${unknown.join(", ")} — accepted: repository, workflow_path, ref_patterns, environment, repository_id, app_role, channels` }, 400);
   }
   if (body.provider !== undefined && body.provider !== "github") {
     return c.json({ error: "provider must be github" }, 400);
@@ -110,6 +120,9 @@ export async function handleCreateTrustedPublisher(c: AdminContext) {
   }
   const appRole = body.app_role ?? "publisher";
   if (!isDeployTokenRole(appRole)) return c.json({ error: "app_role must be publisher or viewer" }, 400);
+  const scoped = await resolveScopedChannels(c.env.DB, appId, body.channels);
+  if ("error" in scoped) return c.json({ error: scoped.error }, 400);
+  const channelIds = scoped.channel_ids;
 
   const now = Date.now();
   const id = crypto.randomUUID();
@@ -117,20 +130,21 @@ export async function handleCreateTrustedPublisher(c: AdminContext) {
   await c.env.DB.prepare(
     `INSERT INTO app_github_trusted_publishers
      (id, app_id, repository, repository_id, workflow_path, ref_patterns_json, environment, app_role,
-      created_by, created_by_actor, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
+      created_by, created_by_actor, created_at, channel_ids_json)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`,
   ).bind(
     id, appId, repository, repositoryId, workflowPath, JSON.stringify(refPatterns), environment, appRole,
-    account?.id ?? null, currentActor(c), now,
+    account?.id ?? null, currentActor(c), now, channelIds ? JSON.stringify(channelIds) : null,
   ).run();
+  const channels = await channelSlugs(c.env.DB, appId, channelIds);
   await insertAuditLog(c.env.DB, c, {
     app_id: appId,
     action: "trusted_publisher.create",
-    payload: { id, provider: "github", repository, repository_id: repositoryId, workflow_path: workflowPath, ref_patterns: refPatterns, environment, app_role: appRole },
+    payload: { id, provider: "github", repository, repository_id: repositoryId, workflow_path: workflowPath, ref_patterns: refPatterns, environment, app_role: appRole, channels, channel_ids: channelIds },
   });
   const row = await c.env.DB.prepare(`SELECT ${SELECT_COLUMNS} FROM app_github_trusted_publishers WHERE id = ?1`)
     .bind(id).first<PublisherRow>();
-  return c.json({ trusted_publisher: row ? toResponse(row) : null }, 201);
+  return c.json({ trusted_publisher: row ? toResponse(row, await appChannelSlugs(c.env.DB, appId)) : null }, 201);
 }
 
 export async function handleRevokeTrustedPublisher(c: AdminContext) {
@@ -187,7 +201,11 @@ export async function handleGithubOidcExchange(c: Context<{ Bindings: Env }>) {
        ORDER BY created_at`,
     ).bind(app.id).all<PublisherRow>()
     : { results: [] as PublisherRow[] };
-  const match = results.find((row) => trustedPublisherMismatch(toPublisher(row), claims) === null) ?? null;
+  // When several publishers match one run, a channel-limited one wins: adding
+  // a limited publisher must not be undone by an older, broader one that
+  // happens to match the same workflow.
+  const matching = results.filter((row) => trustedPublisherMismatch(toPublisher(row), claims) === null);
+  const match = matching.find((row) => row.channel_ids_json !== null) ?? matching[0] ?? null;
   if (!app || !match) {
     // One answer whether the app is unknown, has no publishers, or none match,
     // so the endpoint cannot be used to probe apps. It echoes only the caller's
@@ -217,9 +235,12 @@ export async function handleGithubOidcExchange(c: Context<{ Bindings: Env }>) {
       ).bind(claims.jti, match.id, deployTokenId, claims.exp * 1000 + 60_000, now),
       c.env.DB.prepare(
         `INSERT INTO app_deploy_tokens
-         (id, app_id, name, token_prefix, token_hash, app_role, scopes_json, created_by, created_by_actor, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, ?7, ?8, ?9)`,
-      ).bind(deployTokenId, app.id, name, token_prefix, await hashDeployToken(deployToken), match.app_role, actor, now, expiresAt),
+         (id, app_id, name, token_prefix, token_hash, app_role, scopes_json, created_by, created_by_actor, created_at, expires_at,
+          channel_ids_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, ?7, ?8, ?9, ?10)`,
+      ).bind(deployTokenId, app.id, name, token_prefix, await hashDeployToken(deployToken), match.app_role, actor, now, expiresAt,
+        // The publisher's channel limit, as stored: a corrupt list stays corrupt and allows no write.
+        match.channel_ids_json),
       // Pin the repository id the first time a run is accepted.
       c.env.DB.prepare(
         `UPDATE app_github_trusted_publishers SET last_used_at = ?1, repository_id = COALESCE(repository_id, ?2),
@@ -232,6 +253,7 @@ export async function handleGithubOidcExchange(c: Context<{ Bindings: Env }>) {
       ).bind(crypto.randomUUID(), app.id, actor, JSON.stringify({
         trusted_publisher_id: match.id,
         deploy_token_prefix: token_prefix,
+        channel_ids: parseChannelIds(match.channel_ids_json),
         expires_at: expiresAt,
         repository: claims.repository,
         repository_id: claims.repository_id,
@@ -265,6 +287,7 @@ export async function handleGithubOidcExchange(c: Context<{ Bindings: Env }>) {
     app_id: app.id,
     app_slug: app.slug,
     app_role: match.app_role,
+    channels: await channelSlugs(c.env.DB, app.id, parseChannelIds(match.channel_ids_json)),
     trusted_publisher_id: match.id,
   }, 201);
 }

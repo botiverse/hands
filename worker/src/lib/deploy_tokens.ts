@@ -17,6 +17,11 @@ export type AppDeployToken = {
   token_prefix: string;
   app_role: DeployTokenRole | null;
   scopes: AppPermission[] | null;
+  /**
+   * Channel ids this token may publish to; null for every channel. An empty
+   * array (a corrupt or empty stored list) allows no write at all.
+   */
+  channel_ids: string[] | null;
   created_by: string | null;
   created_by_actor: string;
   created_at: number;
@@ -101,7 +106,7 @@ export async function loadDeployToken(
   const now = Date.now();
   const lookup = env.DB.prepare(
     `SELECT dt.id, dt.app_id, a.slug AS app_slug, dt.name, dt.token_prefix,
-            dt.app_role, dt.scopes_json, dt.created_by, dt.created_by_actor, dt.created_at,
+            dt.app_role, dt.scopes_json, dt.channel_ids_json, dt.created_by, dt.created_by_actor, dt.created_at,
             dt.expires_at, dt.last_used_at, dt.revoked_at,
             dt.reporter_integration_id,
             CASE
@@ -133,7 +138,7 @@ export async function loadDeployToken(
   const execute = () => env.DB.batch([lookup, touch]);
   const [lookupResult] = await (recoverTransientLookup ? recoverIdempotentD1Lookup(execute, options) : execute());
   const row = lookupResult?.results[0] as
-    | (Omit<AppDeployToken, "scopes"> & { scopes_json: string | null })
+    | (Omit<AppDeployToken, "scopes" | "channel_ids"> & { scopes_json: string | null; channel_ids_json: string | null })
     | undefined;
 
   if (!row) return null;
@@ -146,6 +151,23 @@ export async function loadDeployToken(
       scopes = [];
     }
   }
-  const { scopes_json: _scopesJson, ...tokenRow } = row;
-  return { ...tokenRow, scopes, last_used_at: now };
+  const { scopes_json: _scopesJson, channel_ids_json: channelIdsJson, ...tokenRow } = row;
+  return { ...tokenRow, scopes, channel_ids: parseChannelIds(channelIdsJson), last_used_at: now };
+}
+
+/**
+ * A stored channel list: null when unrestricted; an empty array (no write
+ * allowed) when the stored value is not a non-empty list of channel ids.
+ */
+export function parseChannelIds(json: string | null | undefined): string[] | null {
+  if (json === null || json === undefined) return null;
+  try {
+    const parsed = JSON.parse(json);
+    if (Array.isArray(parsed) && parsed.length > 0 && parsed.every((id) => typeof id === "string" && id.length > 0)) {
+      return parsed as string[];
+    }
+  } catch {
+    // fall through: fail closed
+  }
+  return [];
 }

@@ -34,6 +34,7 @@ import { httpResponseTelemetry, reporterErrorHandler } from "./middleware/http_r
 import { publicDocAssetPaths, publicDocStaticAssetPath } from "./lib/public_docs";
 
 import { authMiddleware, currentActor } from "./middleware/auth";
+import { channelScopeGuard } from "./middleware/channel_scope";
 import { requireHandsAdmin } from "./middleware/hands_admin";
 import {
   handleAgentLoginAction,
@@ -999,6 +1000,8 @@ export const admin = new OpenAPIHono<{
   },
 });
 admin.use("*", authMiddleware);
+// A channel-limited deploy token may only publish to its channels.
+admin.use("*", channelScopeGuard());
 
 // Agent CLI login (RFC 057) action — needs the authenticated agent session so it
 // binds the grant to the pre-org-switch identity. Exchange/refresh are public.

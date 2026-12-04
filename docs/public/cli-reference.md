@@ -79,6 +79,23 @@ hands deploy-tokens revoke raft-android <tokenId>
 
 The created token is what you set as `HANDS_BEARER_TOKEN` in CI. The server stores only a hash, so a lost token can only be revoked and re-minted, never recovered.
 
+### Limiting a token to channels
+
+`--channel` (repeatable, channel slugs) limits a token, or a trusted publisher below, to those channels:
+
+```bash
+hands deploy-tokens create raft-desktop --name canary-ci --channel canary --channel canary-frontend
+```
+
+Such a credential can still read the app, but the only writes it may make are ones the server can tie to one of its channels before anything changes:
+
+- uploading files and desktop content;
+- creating a build on one of its channels, and changing or uploading assets to a build that is on, and only released to, its channels;
+- creating a release on one of its channels (when the request names no channel, the build's channel counts);
+- updating, publishing, cancelling, rolling out and rolling back a release on one of its channels.
+
+Every other write is refused with `403` and code `channel_scope_denied`. This includes a release on another channel, a build already released to another channel, and app-wide changes such as device groups, feature flags, shares and tokens. Lists show each credential's channels (`all` when unlimited). The limit covers what the token itself can change: a build it published can still be released to another channel by someone with wider access, and then ships with everything the token added to it, so review a build before promoting it. When several trusted publishers match one run, a channel-limited one is used.
+
 ## GitHub Actions without a stored token (trusted publishers)
 
 An app admin can trust a GitHub workflow to publish an app. A matching run exchanges its GitHub OIDC token for a one-hour deploy token, so no Hands secret lives in the repository.
@@ -87,6 +104,11 @@ An app admin can trust a GitHub workflow to publish an app. A matching run excha
 # Trust botiverse/raft-deck's desktop.yml on main and desktop-v* tags
 hands trusted-publishers add raft-deck --repository botiverse/raft-deck \
   --workflow .github/workflows/desktop.yml --ref refs/heads/main 'refs/tags/desktop-v*'
+
+# Only allow a staging workflow to publish to the canary channels
+hands trusted-publishers add raft-desktop --repository botiverse/slock \
+  --workflow .github/workflows/desktop-preview.yml --ref refs/heads/staging \
+  --environment desktop-canary --channel canary --channel canary-frontend
 
 hands trusted-publishers list raft-deck
 hands trusted-publishers remove raft-deck <publisherId>   # tokens it minted stop working
@@ -104,7 +126,7 @@ steps:
   - run: hands builds publish-electron raft-deck ...   # uses HANDS_BEARER_TOKEN
 ```
 
-`hands github-oidc-login` masks the token and exports it as `HANDS_BEARER_TOKEN` for later steps; the step that runs it does not see the variable, so publish in a separate step (`--print` writes the token to stdout instead). The output names the app, role and expiry, and prints no part of the token. The run must come from the named repository and workflow file, on a ref matching one of the patterns (`*` matches within one path segment), and in the GitHub environment when one is set. Only `push`, `workflow_dispatch`, `release` and `schedule` runs match: events such as `pull_request_target`, `workflow_run` and `issue_comment` report the default branch while acting on outside input, so they are refused. The workflow path is case-sensitive. `add` looks up the repository's numeric id on GitHub (set `GH_TOKEN` for a private repository); the repository and owner ids are otherwise pinned on the first accepted run, so a deleted and re-created repository or owner of the same name is refused. Prefer a protected GitHub environment (`--environment`). Third-party actions and reusable workflows that the trusted job calls run with the same identity, so treat them as trusted code. Each GitHub token can be exchanged once, and every exchange is in the app's audit log with the run id, commit and ref. The same settings are under App settings › Access › Trusted publishers.
+`hands github-oidc-login` masks the token and exports it as `HANDS_BEARER_TOKEN` for later steps; the step that runs it does not see the variable, so publish in a separate step (`--print` writes the token to stdout instead). The output names the app, role and expiry, and prints no part of the token. The run must come from the named repository and workflow file, on a ref matching one of the patterns (`*` matches within one path segment), and in the GitHub environment when one is set. Only `push`, `workflow_dispatch`, `release` and `schedule` runs match: events such as `pull_request_target`, `workflow_run` and `issue_comment` report the default branch while acting on outside input, so they are refused. The workflow path is case-sensitive. `add` looks up the repository's numeric id on GitHub (set `GH_TOKEN` for a private repository); the repository and owner ids are otherwise pinned on the first accepted run, so a deleted and re-created repository or owner of the same name is refused. Prefer a protected GitHub environment (`--environment`). Third-party actions and reusable workflows that the trusted job calls run with the same identity, so treat them as trusted code. With `--channel`, every token the publisher mints carries the same channel limit (see "Limiting a token to channels" above). Each GitHub token can be exchanged once, and every exchange is in the app's audit log with the run id, commit and ref. The same settings are under App settings › Access › Trusted publishers.
 
 ## Signing (Android, macOS, iOS)
 

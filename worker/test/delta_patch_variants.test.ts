@@ -107,10 +107,10 @@ describe("delta patch variants", () => {
       expect.objectContaining({ from_version_code: 10, algorithm: "archive-patcher-v1+xz", status: "ok", size_bytes: 200 }),
     ]);
     expect(patches()).toEqual([
-      { r2_key: "delta/app/20/from-10-aaaaaaaaaaaaaaaa-arm64-v8a.patch", filetype: "patch", size_bytes: 300, algorithm: "archive-patcher-v1+gzip", from_version_code: 10 },
-      { r2_key: "delta/app/20/from-10-aaaaaaaaaaaaaaaa-arm64-v8a.patch.xz", filetype: "patch.xz", size_bytes: 200, algorithm: "archive-patcher-v1+xz", from_version_code: 10 },
+      { r2_key: "delta/app/20/b20/from-10-aaaaaaaaaaaaaaaa-arm64-v8a.patch", filetype: "patch", size_bytes: 300, algorithm: "archive-patcher-v1+gzip", from_version_code: 10 },
+      { r2_key: "delta/app/20/b20/from-10-aaaaaaaaaaaaaaaa-arm64-v8a.patch.xz", filetype: "patch.xz", size_bytes: 200, algorithm: "archive-patcher-v1+xz", from_version_code: 10 },
     ]);
-    expect([...puts.keys()].sort()).toEqual(["delta/app/20/from-10-aaaaaaaaaaaaaaaa-arm64-v8a.patch", "delta/app/20/from-10-aaaaaaaaaaaaaaaa-arm64-v8a.patch.xz"]);
+    expect([...puts.keys()].sort()).toEqual(["delta/app/20/b20/from-10-aaaaaaaaaaaaaaaa-arm64-v8a.patch", "delta/app/20/b20/from-10-aaaaaaaaaaaaaaaa-arm64-v8a.patch.xz"]);
 
     // A re-run replaces each variant in place instead of clobbering the other.
     container.reply = sized({ gzip: 310, xz: 210 });

@@ -66,6 +66,23 @@ hands deploy-tokens revoke raft-android <tokenId>
 
 创建的令牌应在 CI 中设置为 `HANDS_BEARER_TOKEN`。服务端只保存哈希，因此令牌丢失后只能撤销并重新创建，无法恢复原值。
 
+### 把令牌限定到渠道
+
+`--channel`（可重复，填渠道 slug）把令牌或下面的可信发布者限定到这些渠道：
+
+```bash
+hands deploy-tokens create raft-desktop --name canary-ci --channel canary --channel canary-frontend
+```
+
+这样的凭证仍可读取应用，但只能做服务端在改动前就能对应到它某个渠道的写操作：
+
+- 上传文件和桌面内容；
+- 在它的渠道上创建构建；修改构建或为构建上传资源时，构建本身和它的所有 release 都必须在它的渠道上；
+- 在它的渠道上创建 release（请求里没指定渠道时，以构建所在渠道为准）；
+- 更新、发布、取消、推进灰度和回滚它渠道上的 release。
+
+其他写操作一律返回 `403`，code 为 `channel_scope_denied`。包括其他渠道的 release、已发布到其他渠道的构建，以及设备组、功能开关、分享、令牌等应用级修改。列表会显示每个凭证的渠道（不限制时显示 `all`）。限制只约束令牌自己能改的东西：它发布的构建仍可能被权限更大的人发布到其他渠道，届时会带上该令牌加进去的全部内容，所以推广构建前请先检查。一次运行同时匹配多个可信发布者时，优先使用有渠道限制的那个。
+
 ## 不存令牌的 GitHub Actions（可信发布者）
 
 应用管理员可以信任某个 GitHub workflow 发布应用。匹配的运行用它的 GitHub OIDC 令牌换取一小时有效的部署令牌，仓库里不存放任何 Hands 密钥。
@@ -74,6 +91,11 @@ hands deploy-tokens revoke raft-android <tokenId>
 # 信任 botiverse/raft-deck 的 desktop.yml，限 main 分支和 desktop-v* tag
 hands trusted-publishers add raft-deck --repository botiverse/raft-deck \
   --workflow .github/workflows/desktop.yml --ref refs/heads/main 'refs/tags/desktop-v*'
+
+# 只允许 staging 上的 workflow 发布到 canary 渠道
+hands trusted-publishers add raft-desktop --repository botiverse/slock \
+  --workflow .github/workflows/desktop-preview.yml --ref refs/heads/staging \
+  --environment desktop-canary --channel canary --channel canary-frontend
 
 hands trusted-publishers list raft-deck
 hands trusted-publishers remove raft-deck <publisherId>   # 它签发的令牌随即失效
@@ -91,7 +113,7 @@ steps:
   - run: hands builds publish-electron raft-deck ...   # 使用 HANDS_BEARER_TOKEN
 ```
 
-`hands github-oidc-login` 会屏蔽令牌并以 `HANDS_BEARER_TOKEN` 导出给后续步骤；运行它的那个步骤本身读不到这个变量，所以发布要放在单独的步骤里（`--print` 改为把令牌输出到 stdout）。输出只包含应用、角色和过期时间，不打印令牌的任何部分。运行必须来自指定的仓库和 workflow 文件，ref 匹配其中一个模式（`*` 只匹配一个路径段内的字符），设置了 GitHub environment 时还必须在该 environment 中。只有 `push`、`workflow_dispatch`、`release` 和 `schedule` 触发的运行会匹配：`pull_request_target`、`workflow_run`、`issue_comment` 等事件报告的是默认分支却处理外部输入，一律拒绝。workflow 路径区分大小写。`add` 会在 GitHub 上查询仓库的数字 ID（私有仓库需设置 `GH_TOKEN`）；否则仓库和所有者的数字 ID 在首次被接受的运行时固定，删除后重建的同名仓库或所有者会被拒绝。建议配合受保护的 GitHub environment（`--environment`）。受信任 job 调用的第三方 action 和可复用 workflow 拥有同样的身份，应视为受信任代码。每个 GitHub 令牌只能兑换一次，每次兑换都会以运行 ID、commit 和 ref 记入应用审计日志。同样的设置也在应用设置 › 访问 › 可信发布者中。
+`hands github-oidc-login` 会屏蔽令牌并以 `HANDS_BEARER_TOKEN` 导出给后续步骤；运行它的那个步骤本身读不到这个变量，所以发布要放在单独的步骤里（`--print` 改为把令牌输出到 stdout）。输出只包含应用、角色和过期时间，不打印令牌的任何部分。运行必须来自指定的仓库和 workflow 文件，ref 匹配其中一个模式（`*` 只匹配一个路径段内的字符），设置了 GitHub environment 时还必须在该 environment 中。只有 `push`、`workflow_dispatch`、`release` 和 `schedule` 触发的运行会匹配：`pull_request_target`、`workflow_run`、`issue_comment` 等事件报告的是默认分支却处理外部输入，一律拒绝。workflow 路径区分大小写。`add` 会在 GitHub 上查询仓库的数字 ID（私有仓库需设置 `GH_TOKEN`）；否则仓库和所有者的数字 ID 在首次被接受的运行时固定，删除后重建的同名仓库或所有者会被拒绝。建议配合受保护的 GitHub environment（`--environment`）。受信任 job 调用的第三方 action 和可复用 workflow 拥有同样的身份，应视为受信任代码。设置了 `--channel` 时，它签发的每个令牌都带同样的渠道限制（见上文「把令牌限定到渠道」）。每个 GitHub 令牌只能兑换一次，每次兑换都会以运行 ID、commit 和 ref 记入应用审计日志。同样的设置也在应用设置 › 访问 › 可信发布者中。
 
 ## 签名（安卓、macOS、iOS）
 

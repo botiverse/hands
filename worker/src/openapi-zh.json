@@ -912,5 +912,7 @@
   "Base URL for a Velopack app's UpdateManager (HTTP source) and for `vpk download http`. `releases.<velopack channel>.json` lists the newest full package of the channel's active `velopack` release and the delta packages of it and its predecessors; any other file is a package or installer of one of those releases. Publish with `hands builds publish-velopack`.": "Velopack 应用的 UpdateManager（HTTP 更新源）和 `vpk download http` 使用的基础地址。`releases.<velopack channel>.json` 列出该渠道当前生效的 `velopack` 发布中最新的完整包，以及它和之前发布的差量包；其他文件名是这些发布中的更新包或安装包。用 `hands builds publish-velopack` 发布。",
   "Velopack feed JSON, or the file itself when R2 signing is not configured.": "Velopack 更新源 JSON；未配置 R2 签名时直接返回文件本身。",
   "Redirect to a short-lived signed URL for a package or installer.": "重定向到更新包或安装包的短期签名链接。",
-  "No such file in the channel's Velopack releases.": "该渠道的 Velopack 发布中没有这个文件。"
+  "No such file in the channel's Velopack releases.": "该渠道的 Velopack 发布中没有这个文件。",
+  "Channel slugs the token may publish to; null for every channel.": "令牌可以发布到的渠道 slug；null 表示所有渠道。",
+  "Channel slugs (or ids) the token may publish to. A token with channels may only make writes the server can tie to one of them (creating and uploading builds, creating, publishing, rolling out and rolling back releases); every other write is refused with 403 channel_scope_denied. Omit for every channel.": "令牌可以发布到的渠道 slug（或 id）。设置了渠道的令牌只能做服务端能对应到其中某个渠道的写操作（创建和上传构建，创建、发布、推进灰度和回滚 release）；其他写操作一律返回 403 channel_scope_denied。不填表示所有渠道。"
 }

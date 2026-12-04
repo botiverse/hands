@@ -67,3 +67,29 @@ describe("github-oidc-login", () => {
       .rejects.toThrow(/github_oidc_no_trusted_publisher.*refs\/heads\/dev.*event: push/);
   });
 });
+
+describe("trusted-publishers add --channel", () => {
+  it("sends the channels and reports the limit", async () => {
+    setApiBase("https://hands.example.test/");
+    const bodies: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: URL | string, init?: RequestInit) => {
+      if (String(url).startsWith("https://api.github.com/")) return new Response(JSON.stringify({ id: 42 }));
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ trusted_publisher: {
+        id: "tp-1", repository: "botiverse/slock", workflow_path: ".github/workflows/desktop-preview.yml",
+        ref_patterns: ["refs/heads/staging"], app_role: "publisher", channels: ["canary", "canary-frontend"],
+      } }), { status: 201 });
+    }));
+    const out: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: string) => { out.push(line); });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const program = new Command();
+    program.exitOverride();
+    registerTrustedPublisherCommands(program);
+    await program.parseAsync(["node", "hands", "trusted-publishers", "add", "11111111-2222-3333-4444-555555555555",
+      "--repository", "botiverse/slock", "--workflow", ".github/workflows/desktop-preview.yml", "--ref", "refs/heads/staging",
+      "--channel", "canary", "--channel", "canary-frontend"]);
+    expect(bodies[0]).toMatchObject({ channels: ["canary", "canary-frontend"], ref_patterns: ["refs/heads/staging"] });
+    expect(out.join("\n")).toContain("Limited to channels: canary, canary-frontend");
+  });
+});

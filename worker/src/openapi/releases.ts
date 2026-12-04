@@ -157,6 +157,9 @@ const AppDeployToken = z
     token_prefix: z.string(),
     app_role: DeployTokenRole.nullable(),
     scopes: z.array(AppPermission).nullable(),
+    channels: z.array(z.string()).nullable().optional().openapi({
+      description: "Channel slugs the token may publish to; null for every channel.",
+    }),
     grant_valid: z.boolean(),
     effective_permissions: z.array(AppPermission),
     created_by: z.string().nullable().optional(),
@@ -173,6 +176,10 @@ const CreateAppDeployTokenRequest = z
     name: z.string().min(1).max(80),
     app_role: DeployTokenRole.optional(),
     scopes: z.array(AppPermission).min(1).optional(),
+    channels: z.array(z.string()).min(1).max(20).optional().openapi({
+      description:
+        "Channel slugs (or ids) the token may publish to. A token with channels may only make writes the server can tie to one of them (creating and uploading builds, creating, publishing, rolling out and rolling back releases); every other write is refused with 403 channel_scope_denied. Omit for every channel.",
+    }),
     expires_at: z.number().int().nullable().optional().openapi({
       description:
         "Optional absolute expiry as unix timestamp in milliseconds. Must be at least 60 seconds in the future.",
