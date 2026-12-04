@@ -5,6 +5,10 @@
  * R2 object's body must be listed below with its reason, and unless the file is small
  * by nature it must try redirectToR2 first (streaming then only happens where R2
  * signing is not configured, i.e. local development).
+ *
+ * One exception, marked "cache:": a public, immutable asset may be written into the
+ * Cloudflare edge cache and the client answered from that cache (caches.default), so the
+ * Worker still never relays an R2 body to a client.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -21,6 +25,7 @@ const ALLOWED: Record<string, string> = {
   "routes/electron.ts:handleElectronGenericAsset": "latest*.yml is served here (small, may be overridden); every other file redirects",
   "routes/velopack.ts:handleVelopackAsset": "fallback when R2 signing is not configured",
   "routes/external_dl.ts:serveHostedAsset": "fallback when R2 signing is not configured",
+  "dl_edge.ts:serveFromEdgeCache": "cache: fills the download edge cache; the client is answered by cache.match",
   "routes/builds.ts:handleDownloadBuildAsset": "fallback when R2 signing is not configured",
   "routes/public_v2.ts:handleInternalR2Download": "fallback when R2 signing is not configured",
   "routes/public_v2.ts:handlePublicR2Download": "fallback when R2 signing is not configured",
@@ -39,7 +44,7 @@ function files(dir: string): string[] {
 
 /** Every `new Response(<x>.body` / `c.body(<x>.body` with the function it sits in. */
 function streamingSites() {
-  const sites: Array<{ key: string; fnBody: string }> = [];
+  const sites: Array<{ key: string; fnBody: string; lead: string }> = [];
   for (const path of files(SRC)) {
     const text = readFileSync(path, "utf8");
     // R2 objects are bound as `object` across the Worker (R2Object / R2ObjectBody);
@@ -51,7 +56,11 @@ function streamingSites() {
       const last = fns.at(-1);
       const name = last?.[1] ?? "<module>";
       const start = last?.index ?? 0;
-      sites.push({ key: `${relative(SRC, path)}:${name}`, fnBody: text.slice(start, match.index) });
+      sites.push({
+        key: `${relative(SRC, path)}:${name}`,
+        fnBody: text.slice(start, match.index),
+        lead: text.slice(text.lastIndexOf("\n", match.index) + 1, match.index),
+      });
     }
   }
   return sites;
@@ -70,8 +79,16 @@ describe("stored files are not proxied through the Worker", () => {
   });
 
   it("tries a signed R2 redirect first wherever a file can be large", () => {
-    const missing = sites.filter((s) => !ALLOWED[s.key]?.startsWith("small:") && !/redirectToR2\(|presignR2DownloadUrl\(/.test(s.fnBody))
+    const missing = sites.filter((s) => !/^(small|cache):/.test(ALLOWED[s.key] ?? "") && !/redirectToR2\(|presignR2DownloadUrl\(/.test(s.fnBody))
       .map((s) => s.key);
     expect(missing).toEqual([]);
+  });
+
+  it("answers from the edge cache wherever it fills one", () => {
+    // The R2 body may only be the value handed to cache.put, never a client response.
+    const relaying = sites.filter((s) => ALLOWED[s.key]?.startsWith("cache:"))
+      .filter((s) => !/\bcache\.put\([^;]*,\s*$/.test(s.lead) || !/\bcache\.match\(/.test(s.fnBody))
+      .map((s) => s.key);
+    expect(relaying).toEqual([]);
   });
 });

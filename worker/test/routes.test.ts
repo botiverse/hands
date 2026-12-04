@@ -8171,6 +8171,7 @@ describe("quiver public API v2 — scope resolution", () => {
         req: {
           param: (name: string) => params[name] ?? "",
           query: (name: string) => query[name],
+          header: () => undefined,
         },
         json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
       }) as any;

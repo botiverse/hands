@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hands-dl-edge",
+
+  // Download edge Worker; see src/dl_edge.ts. It runs on a route in front of the business
+  // Worker's hands.build custom domain and caches hosted release files in the data center
+  // that received the download. No Smart Placement: running near the user is the point.
+  "main": "src/dl_edge.ts",
+  "compatibility_date": "2025-10-08",
+  "observability": { "enabled": true },
+  "upload_source_maps": true,
+  "preview_urls": false,
+  "workers_dev": false,
+
+  "routes": [
+    { "pattern": "hands.build/dl/*", "zone_name": "hands.build" }
+  ],
+
+  // Read-only use of the Hands bucket. The deploy step sets bucket_name from the same
+  // repository variable as the business Worker.
+  "r2_buckets": [
+    { "binding": "APK_BUCKET", "bucket_name": "local-artifacts" }
+  ]
+}
