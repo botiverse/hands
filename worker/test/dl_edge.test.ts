@@ -66,28 +66,37 @@ function setup(size = BYTES.length) {
     }
     return new Response(null, { status: 302, headers });
   };
+  const background: Promise<unknown>[] = [];
   const request = (init: RequestInit = {}, url = URL_RELEASE) =>
-    handleDlEdge(new Request(url, init), env, { upstream, cache });
-  return { cache, gets, upstreamCalls, request };
+    handleDlEdge(new Request(url, init), env, { upstream, cache, waitUntil: (p) => background.push(p) });
+  const settle = () => Promise.all(background.splice(0));
+  return { cache, gets, upstreamCalls, request, settle };
 }
 
 describe("download edge Worker", () => {
-  it("fills the local cache from R2 once, then serves every download from it", async () => {
-    const { cache, gets, upstreamCalls, request } = setup();
+  it("redirects on a miss while filling the cache, then serves every download from it", async () => {
+    const { cache, gets, upstreamCalls, request, settle } = setup();
 
+    // The first client is not held back by the fill: it gets the signed redirect at once.
     const first = await request();
-    expect(first.status).toBe(200);
+    expect(first.status).toBe(302);
+    expect(first.headers.get("location")).toBe("https://acct.r2.cloudflarestorage.com/signed");
     expect(first.headers.get("x-hands-edge-cache")).toBe("MISS");
-    expect(first.headers.get("content-disposition")).toBe(DISPOSITION);
-    expect(first.headers.get("cache-control")).toBe("no-cache");
     expect(first.headers.get("x-hands-r2-key")).toBeNull();
-    expect(await first.text()).toBe(BYTES);
+    expect(first.headers.get("x-hands-content-disposition")).toBeNull();
+    expect(cache.entries.size).toBe(0);
+
+    await settle();
     expect([...cache.entries.keys()]).toEqual([CACHE_URL]);
     expect(cache.entries.get(CACHE_URL)!.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     expect(cache.entries.get(CACHE_URL)!.headers.get("content-length")).toBe(String(BYTES.length));
 
     const second = await request();
+    expect(second.status).toBe(200);
     expect(second.headers.get("x-hands-edge-cache")).toBe("HIT");
+    expect(second.headers.get("content-disposition")).toBe(DISPOSITION);
+    expect(second.headers.get("cache-control")).toBe("no-cache");
+    expect(second.headers.get("x-hands-r2-key")).toBeNull();
     expect(await second.text()).toBe(BYTES);
     expect(gets).toEqual([KEY]);
     // Every download still passes the business Worker's release checks.
@@ -96,8 +105,9 @@ describe("download edge Worker", () => {
   });
 
   it("answers Range from the cache so downloads can resume", async () => {
-    const { cache, request } = setup();
-    await (await request()).text();
+    const { cache, request, settle } = setup();
+    await request();
+    await settle();
 
     const resumed = await request({ headers: { range: "bytes=5-" } });
     expect(resumed.status).toBe(206);
@@ -126,9 +136,12 @@ describe("download edge Worker", () => {
     failing.cache.failPut = true;
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const fallback = await failing.request();
+    await failing.settle();
     expect(fallback.status).toBe(302);
-    expect(fallback.headers.get("location")).toBe("https://acct.r2.cloudflarestorage.com/signed");
-    expect(fallback.headers.get("x-hands-r2-key")).toBeNull();
+    expect(failing.cache.entries.size).toBe(0);
+    const again = await failing.request();
+    expect(again.status).toBe(302);
+    expect(again.headers.get("location")).toBe("https://acct.r2.cloudflarestorage.com/signed");
   });
 });
 

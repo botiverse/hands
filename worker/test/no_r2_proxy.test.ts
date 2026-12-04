@@ -25,7 +25,7 @@ const ALLOWED: Record<string, string> = {
   "routes/electron.ts:handleElectronGenericAsset": "latest*.yml is served here (small, may be overridden); every other file redirects",
   "routes/velopack.ts:handleVelopackAsset": "fallback when R2 signing is not configured",
   "routes/external_dl.ts:serveHostedAsset": "fallback when R2 signing is not configured",
-  "dl_edge.ts:serveFromEdgeCache": "cache: fills the download edge cache; the client is answered by cache.match",
+  "dl_edge.ts:fillEdgeCache": "cache: background fill of the download edge cache; clients get cache.match or the redirect",
   "routes/builds.ts:handleDownloadBuildAsset": "fallback when R2 signing is not configured",
   "routes/public_v2.ts:handleInternalR2Download": "fallback when R2 signing is not configured",
   "routes/public_v2.ts:handlePublicR2Download": "fallback when R2 signing is not configured",
@@ -84,10 +84,10 @@ describe("stored files are not proxied through the Worker", () => {
     expect(missing).toEqual([]);
   });
 
-  it("answers from the edge cache wherever it fills one", () => {
+  it("hands an R2 body only to the edge cache where it fills one", () => {
     // The R2 body may only be the value handed to cache.put, never a client response.
     const relaying = sites.filter((s) => ALLOWED[s.key]?.startsWith("cache:"))
-      .filter((s) => !/\bcache\.put\([^;]*,\s*$/.test(s.lead) || !/\bcache\.match\(/.test(s.fnBody))
+      .filter((s) => !/\bcache\.put\([^;]*,\s*$/.test(s.lead))
       .map((s) => s.key);
     expect(relaying).toEqual([]);
   });

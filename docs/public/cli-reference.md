@@ -351,10 +351,11 @@ and verify the declared digest as before. Keep the Hands release URL for
 future downloads; the final R2 URL expires. A HEAD request receives a URL
 signed for HEAD, while GET receives one signed for GET. Redirects are
 `Cache-Control: no-store`. On hands.build, a GET for a hosted file up to 500 MB
-is instead answered with the bytes from the Cloudflare cache of the data center
-that received it (`X-Hands-Edge-Cache: HIT` or `MISS`); `Range` requests are
-supported, so interrupted downloads can resume. Larger files and HEAD keep the
-redirect. Self-hosted instances without R2 signing continue to stream through
+is answered with the bytes from the Cloudflare cache of the data center that
+received it once that data center has the file (`X-Hands-Edge-Cache: HIT`);
+`Range` requests are supported, so interrupted downloads can resume. Until then
+the request gets the redirect (`X-Hands-Edge-Cache: MISS`) while the cache is
+filled in the background. Larger files and HEAD always get the redirect. Self-hosted instances without R2 signing continue to stream through
 Hands.
 
 ## Publish Android

@@ -292,7 +292,7 @@ hands builds publish-cli-binary raft-computer \
 
 命令创建待处理构建，冻结其完整文件槽位集合，将各文件流式传至短期单对象上传 URL，并请求 Hands 验证精确 SHA-256 摘要和字节大小。所有冻结槽位均就绪后，Hands 才将构建标记为成功并创建版本。中断后可以重放相同声明：待处理文件保留声明的摘要和大小，已就绪文件不再返回上传 URL。客户端不会收到 R2 存储桶凭据。
 
-配置 R2 签名后，`/dl/:slug/releases/:releaseId/:file` 下的托管版本 URL 会重定向到短期、对象级 R2 下载 URL。渠道 URL `/dl/:slug/:channel/:file` 首先重定向到不可变版本 URL。下载客户端必须跟随重定向，例如使用 `curl -L`，并照常验证声明的摘要。请保留 Hands 版本 URL 供后续下载；最终 R2 URL 会过期。HEAD 请求获得针对 HEAD 签名的 URL，GET 请求获得针对 GET 签名的 URL。重定向使用 `Cache-Control: no-store`。在 hands.build 上，对 500 MB 以内托管文件的 GET 请求会直接由接收请求的数据中心的 Cloudflare 缓存返回文件内容（响应头 `X-Hands-Edge-Cache: HIT` 或 `MISS`），支持 `Range` 请求，下载中断后可以续传。更大的文件和 HEAD 请求仍然返回重定向。未配置 R2 签名的自托管实例继续通过 Hands 流式传输。
+配置 R2 签名后，`/dl/:slug/releases/:releaseId/:file` 下的托管版本 URL 会重定向到短期、对象级 R2 下载 URL。渠道 URL `/dl/:slug/:channel/:file` 首先重定向到不可变版本 URL。下载客户端必须跟随重定向，例如使用 `curl -L`，并照常验证声明的摘要。请保留 Hands 版本 URL 供后续下载；最终 R2 URL 会过期。HEAD 请求获得针对 HEAD 签名的 URL，GET 请求获得针对 GET 签名的 URL。重定向使用 `Cache-Control: no-store`。在 hands.build 上，对 500 MB 以内托管文件的 GET 请求，如果接收请求的数据中心已缓存该文件，会直接由 Cloudflare 缓存返回文件内容（响应头 `X-Hands-Edge-Cache: HIT`），支持 `Range` 请求，下载中断后可以续传。尚未缓存时仍返回重定向（`X-Hands-Edge-Cache: MISS`），同时在后台填充缓存。更大的文件和 HEAD 请求始终返回重定向。未配置 R2 签名的自托管实例继续通过 Hands 流式传输。
 
 ## 发布 Android
 

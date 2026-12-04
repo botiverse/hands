@@ -14,9 +14,12 @@
  * What it does, for `GET /dl/{slug}/releases/{releaseId}/{file}` only:
  *   1. Forwards the request to the business Worker, which runs every release check as before
  *      and, for a hosted asset, names the R2 object behind its redirect.
- *   2. Answers from this data center's cache, filling it from R2 on a miss. The R2 key is
- *      immutable (it carries the build and asset ids), so an entry never goes stale. `Range`
- *      (resume) is answered by the cache.
+ *   2. Answers from this data center's cache when the file is there. The R2 key is immutable
+ *      (it carries the build and asset ids), so an entry never goes stale. `Range` (resume) is
+ *      answered by the cache.
+ *   3. On a miss, answers with the business Worker's signed redirect at once, exactly as
+ *      before, and fills the cache from R2 in the background (ctx.waitUntil). The client never
+ *      waits for the fill, and the Worker never relays an R2 body to a client.
  * Every other request, and any failure here, gets the business Worker's own response.
  */
 
@@ -40,6 +43,8 @@ export interface DlEdgeDeps {
   /** The business Worker. On the route, a same-zone fetch reaches its custom domain. */
   upstream: (request: Request) => Promise<Response>;
   cache: EdgeCache | undefined;
+  /** ctx.waitUntil: keeps the background cache fill running after the response. */
+  waitUntil: (promise: Promise<unknown>) => void;
 }
 
 export async function handleDlEdge(request: Request, env: DlEdgeEnv, deps: DlEdgeDeps): Promise<Response> {
@@ -57,53 +62,37 @@ export async function handleDlEdge(request: Request, env: DlEdgeEnv, deps: DlEdg
     return withoutInternalHeaders(upstream);
   }
 
-  const served = await serveFromEdgeCache(env, deps.cache, {
-    origin: url.origin,
+  const asset = {
+    keyUrl: `${url.origin}${CACHE_KEY_PREFIX}${key.split("/").map(encodeURIComponent).join("/")}`,
     key,
     size,
     contentDisposition: upstream.headers.get("x-hands-content-disposition"),
     range: request.headers.get("range"),
-  });
-  return served ?? withoutInternalHeaders(upstream);
+  };
+  const served = await serveFromEdgeCache(deps.cache, asset);
+  if (served) return served;
+
+  deps.waitUntil(fillEdgeCache(env, deps.cache, asset));
+  const redirect = withoutInternalHeaders(upstream, true);
+  redirect.headers.set("x-hands-edge-cache", "MISS");
+  return redirect;
 }
 
-async function serveFromEdgeCache(
-  env: DlEdgeEnv,
-  cache: EdgeCache,
-  asset: { origin: string; key: string; size: number; contentDisposition: string | null; range: string | null },
-): Promise<Response | null> {
-  const keyUrl = `${asset.origin}${CACHE_KEY_PREFIX}${asset.key.split("/").map(encodeURIComponent).join("/")}`;
-  const lookup = () => new Request(keyUrl, asset.range ? { headers: { range: asset.range } } : undefined);
-  try {
-    let hit = await cache.match(lookup());
-    let state = "HIT";
-    if (!hit) {
-      const object = await env.APK_BUCKET.get(asset.key);
-      if (!object) return null;
-      const headers = new Headers();
-      object.writeHttpMetadata(headers);
-      if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
-      headers.set("etag", object.httpEtag);
-      // Needed for the cache to answer Range requests.
-      headers.set("content-length", String(object.size ?? asset.size));
-      // Lifetime of the entry. The key is immutable, so it never goes stale.
-      headers.set("cache-control", "public, max-age=31536000, immutable");
-      // Written to the cache first; the client is then answered from the cache.
-      await cache.put(new Request(keyUrl), new Response(object.body, { headers }));
-      hit = await cache.match(lookup());
-      state = "MISS";
-    }
-    if (!hit) return null;
+type EdgeAsset = { keyUrl: string; key: string; size: number; contentDisposition: string | null; range: string | null };
 
+async function serveFromEdgeCache(cache: EdgeCache, asset: EdgeAsset): Promise<Response | null> {
+  try {
+    const hit = await cache.match(new Request(asset.keyUrl, asset.range ? { headers: { range: asset.range } } : undefined));
+    if (!hit) return null;
     const response = new Response(hit.body, hit);
     if (asset.contentDisposition) response.headers.set("content-disposition", asset.contentDisposition);
     // Browsers and proxies revalidate: the release may be hidden later, and every request
     // must pass the business Worker's checks again.
     response.headers.set("cache-control", "no-cache");
-    response.headers.set("x-hands-edge-cache", state);
+    response.headers.set("x-hands-edge-cache", "HIT");
     return response;
   } catch (error) {
-    console.warn("dl edge cache unavailable, answering with the signed redirect", {
+    console.warn("dl edge cache read failed, answering with the signed redirect", {
       key: asset.key,
       error: error instanceof Error ? error.message : String(error),
     });
@@ -111,8 +100,33 @@ async function serveFromEdgeCache(
   }
 }
 
-function withoutInternalHeaders(response: Response): Response {
-  if (!INTERNAL_HEADERS.some((name) => response.headers.has(name))) return response;
+/**
+ * Copy the object from R2 into this data center's cache. Runs after the response, so a
+ * failure (or the runtime ending the background work) only means a later request fills it.
+ */
+async function fillEdgeCache(env: DlEdgeEnv, cache: EdgeCache, asset: EdgeAsset): Promise<void> {
+  try {
+    const object = await env.APK_BUCKET.get(asset.key);
+    if (!object) return;
+    const headers = new Headers();
+    object.writeHttpMetadata(headers);
+    if (!headers.has("content-type")) headers.set("content-type", "application/octet-stream");
+    headers.set("etag", object.httpEtag);
+    // Needed for the cache to answer Range requests.
+    headers.set("content-length", String(object.size ?? asset.size));
+    // Lifetime of the entry. The key is immutable, so it never goes stale.
+    headers.set("cache-control", "public, max-age=31536000, immutable");
+    await cache.put(new Request(asset.keyUrl), new Response(object.body, { headers }));
+  } catch (error) {
+    console.warn("dl edge cache fill failed", {
+      key: asset.key,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+function withoutInternalHeaders(response: Response, mutable = false): Response {
+  if (!mutable && !INTERNAL_HEADERS.some((name) => response.headers.has(name))) return response;
   const copy = new Response(response.body, response);
   for (const name of INTERNAL_HEADERS) copy.headers.delete(name);
   return copy;
@@ -125,6 +139,7 @@ export default {
     return handleDlEdge(request, env, {
       upstream: (req) => fetch(req),
       cache: (globalThis as { caches?: { default?: Cache } }).caches?.default,
+      waitUntil: (promise) => ctx.waitUntil(promise),
     });
   },
 };
