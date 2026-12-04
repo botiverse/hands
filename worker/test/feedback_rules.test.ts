@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Hono } from "hono";
-import { ruleMatches, validateMatch, isHighRiskExit, descriptionMatches } from "../src/lib/feedback_rules";
+import { ruleMatches, validateMatch, isHighRiskExit, descriptionMatches, DEFAULT_FEEDBACK_RULES } from "../src/lib/feedback_rules";
 import { handleCreateFeedbackRule, handleDeleteFeedbackRule, handleListFeedbackRules, handlePreviewFeedbackRule, handleUpdateFeedbackRule } from "../src/routes/feedback_rules";
 
 const dir = fileURLToPath(new URL("../../migrations/sql/", import.meta.url));
@@ -91,9 +91,73 @@ describe("feedback rule matching", () => {
       "iAwareF[LowMem](fg-service) 12345678901234567ms"]) {
       expect([d, descriptionMatches(p, d)]).toEqual([d, false]);
     }
-    // Without the *ms suffix, entries stay exact.
+    // Without the *ms suffix or a "*" word, entries stay exact.
     expect(descriptionMatches("a*", "abc")).toBe(false);
+    expect(descriptionMatches("a *b", "a xb")).toBe(false);
+    expect(descriptionMatches("a *b", "a *b")).toBe(true);
     expect(descriptionMatches("SwipeUpClean", "SwipeUpClean")).toBe(true);
+  });
+
+  it("matches a word that is exactly * against any one word", () => {
+    const p = "[UNKNOWN] stop * due to o-stop(40)";
+    for (const d of ["[UNKNOWN] stop build.raft.app due to o-stop(40)", "[UNKNOWN] stop com.example.app.preview due to o-stop(40)"]) {
+      expect([d, descriptionMatches(p, d)]).toEqual([d, true]);
+    }
+    for (const d of ["[UNKNOWN] stop  due to o-stop(40)", "[UNKNOWN] stop a b due to o-stop(40)", "[UNKNOWN] stop a due to o-stop(4008)",
+      "[UNKNOWN] stop a due to o-stop(40) ", "[UNKNOWN] stop a due to o-stopX40)", "x[UNKNOWN] stop a due to o-stop(40)"]) {
+      expect([d, descriptionMatches(p, d)]).toEqual([d, false]);
+    }
+    expect(descriptionMatches("* killed", "app killed")).toBe(true);
+    expect(descriptionMatches("killed *", "killed app")).toBe(true);
+    expect(descriptionMatches("killed *", "killed ")).toBe(false);
+    expect(descriptionMatches("kill * after *ms", "kill app after 12ms")).toBe(true);
+    expect(descriptionMatches("kill * after *ms", "kill app after 0ms")).toBe(false);
+  });
+
+  it("matches the app's recent foreground evidence and background timings", () => {
+    const base = { crash_recent_foreground: true, crash_background_duration_ms: 39734, crash_last_interaction_age_ms: 40390 };
+    const m = (match: Record<string, unknown>) => ruleMatches({ match, protect_high_risk: true }, kill(base));
+    expect(m({ recent_foreground: true })).toBe(true);
+    expect(m({ recent_foreground: false })).toBe(false);
+    expect(ruleMatches({ match: { recent_foreground: false }, protect_high_risk: true }, kill({}))).toBe(false);
+    expect(m({ background_duration_ms_min: 39734 })).toBe(true);
+    expect(m({ background_duration_ms_min: 60000 })).toBe(false);
+    expect(m({ background_duration_ms_max: 39733 })).toBe(false);
+    expect(m({ last_interaction_age_ms_min: 300000 })).toBe(false);
+    expect(m({ last_interaction_age_ms_min: 1000, last_interaction_age_ms_max: 40390 })).toBe(true);
+    // Unknown (-1) or missing values never satisfy a bound.
+    expect(ruleMatches({ match: { last_interaction_age_ms_max: 100 }, protect_high_risk: true },
+      kill({ crash_last_interaction_age_ms: -1 }))).toBe(false);
+    expect(ruleMatches({ match: { background_duration_ms_max: 100 }, protect_high_risk: true }, kill({}))).toBe(false);
+    expect(validateMatch({ background_duration_ms_min: 1.5 })).toMatchObject({ error: expect.stringMatching(/integer/) });
+    expect(validateMatch({ recent_foreground: "no" })).toEqual({ error: "match.recent_foreground must be true or false" });
+    expect(validateMatch({ recent_foreground: false, last_interaction_age_ms_min: 60000 }))
+      .toEqual({ match: { recent_foreground: false, last_interaction_age_ms_min: 60000 } });
+  });
+
+  it("closes ColorOS background reclaims and REQUEST_INSTALL_PACKAGES restarts by default", () => {
+    const rule = (key: string) => DEFAULT_FEEDBACK_RULES.find((r) => r.key === key)!;
+    const coloros = rule("coloros-background-reclaim");
+    const oppo = (extra: Record<string, unknown>) => kill({ crash_exit_reason: "other", crash_exit_reason_code: 13, crash_exit_status: 0,
+      crash_exit_importance: 400, crash_foreground: false, device_brand: "OnePlus", device_manufacturer: "OnePlus",
+      crash_exit_description: "[UNKNOWN] stop build.raft.app due to o-stop(40)", ...extra });
+    expect(ruleMatches(coloros, oppo({}))).toBe(true);
+    for (const d of ["[UNKNOWN] stop com.example.preview due to o-stop(2)", "[UNKNOWN] o-kill(40)", "[UNKNOWN] o-kill(4008)",
+      "[UNKNOWN] o-kill(4012)", "[UNKNOWN] o-kill(2)"]) {
+      expect([d, ruleMatches(coloros, oppo({ crash_exit_description: d }))]).toEqual([d, true]);
+    }
+    expect(ruleMatches(coloros, oppo({ crash_exit_description: "[UNKNOWN] o-kill(4014)" }))).toBe(false);
+    expect(ruleMatches(coloros, oppo({ crash_exit_importance: 100, crash_foreground: true }))).toBe(false);
+    expect(ruleMatches(coloros, oppo({ crash_exit_importance: 300 }))).toBe(false);
+    expect(ruleMatches(coloros, oppo({ device_brand: "Xiaomi", device_manufacturer: "Xiaomi" }))).toBe(false);
+    expect(ruleMatches(coloros, oppo({ crash_exit_reason_code: 6 }))).toBe(false);
+
+    const install = rule("request-install-packages-changed");
+    const restart = kill({ crash_exit_reason: "other", crash_exit_reason_code: 13, crash_exit_status: 0, crash_exit_importance: 100,
+      crash_exit_description: "[KILL UID] REQUEST_INSTALL_PACKAGES changed." });
+    expect(ruleMatches(install, restart)).toBe(true);
+    expect(ruleMatches(install, { ...restart, metadata: { ...restart.metadata, crash_exit_reason_code: 10 } })).toBe(false);
+    expect(ruleMatches(install, { ...restart, metadata: { ...restart.metadata, crash_exit_description: "[KILL UID] other" } })).toBe(false);
   });
   it("validates conditions", () => {
     expect(validateMatch({ kinds: ["crash"] })).toEqual({ error: "match needs at least one condition besides kinds" });
@@ -125,7 +189,7 @@ describe("feedback rule routes", () => {
     const byId = await (await call("POST", "/r/app/preview", { rule_id: rule.id })).json() as any;
     expect(byId.matched).toBe(2);
     expect(((await (await call("PATCH", `/r/app/${rule.id}`, { enabled: true })).json()) as any).rule.enabled).toBe(true);
-    expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => r.source)).toEqual(["app", "default", "default"]);
+    expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => r.source)).toEqual(["app", "default", "default", "default", "default"]);
     expect((await call("DELETE", `/r/app/${rule.id}`)).status).toBe(200);
     expect((await call("DELETE", `/r/app/${rule.id}`)).status).toBe(404);
     expect(sqlite.prepare("SELECT action FROM audit_logs ORDER BY created_at").all().map((r: any) => r.action))
@@ -139,7 +203,8 @@ describe("feedback rule routes", () => {
     expect((await call("PATCH", "/r/ios/default:xiaomi-swipe-up-clean", { enabled: false })).status).toBe(404);
     const [rule] = ((await (await call("GET", "/r/app")).json()) as any).rules;
     expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => [r.id, r.version])).toEqual([
-      ["default:xiaomi-swipe-up-clean", 1], ["default:huawei-honor-lowmem-fg-service", 3]]);
+      ["default:xiaomi-swipe-up-clean", 1], ["default:huawei-honor-lowmem-fg-service", 3],
+      ["default:coloros-background-reclaim", 1], ["default:request-install-packages-changed", 1]]);
     expect(rule).toMatchObject({ id: "default:xiaomi-swipe-up-clean", source: "default", version: 1, enabled: true, action: "close",
       category: "user_cleanup", hits: 0, match: { exit_descriptions: ["SwipeUpClean"], device_brands: ["Xiaomi", "Redmi"] } });
     expect((await call("PATCH", "/r/app/default:xiaomi-swipe-up-clean", { name: "x" })).status).toBe(400);

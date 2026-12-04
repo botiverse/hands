@@ -22,11 +22,21 @@ export type FeedbackRuleMatch = {
   exit_importance_max?: number;
   /**
    * Exact, case-sensitive match on the Android exit description
-   * (crash_exit_description). An entry ending in "*ms" matches its text before
-   * the "*" followed by "-1ms" or a positive whole number of milliseconds.
+   * (crash_exit_description). A word that is exactly "*" matches any one word
+   * (one or more characters other than whitespace), such as a package name.
+   * An entry ending in "*ms" matches its text before the "*" followed by
+   * "-1ms" or a positive whole number of milliseconds.
    */
   exit_descriptions?: string[];
   foreground?: boolean;
+  /** The app's `crash_recent_foreground`: a foreground sample or user interaction shortly before exit. */
+  recent_foreground?: boolean;
+  /** Range on `crash_background_duration_ms`: how long the app had been in the background at exit. */
+  background_duration_ms_min?: number;
+  background_duration_ms_max?: number;
+  /** Range on `crash_last_interaction_age_ms`: time from the user's last interaction to exit. */
+  last_interaction_age_ms_min?: number;
+  last_interaction_age_ms_max?: number;
   channels?: string[];
   /** Case-insensitive; matches device_brand or device_manufacturer. */
   device_brands?: string[];
@@ -94,8 +104,12 @@ export function ruleFromRow(row: Row): FeedbackRule {
 
 const STRING_LISTS = ["kinds", "signatures", "crash_types", "channels", "device_brands", "device_models"] as const;
 const NUMBER_LISTS = ["exit_reason_codes", "exit_statuses"] as const;
-const NUMBERS = ["exit_importance_min", "exit_importance_max", "version_code_min", "version_code_max"] as const;
-const KNOWN = new Set<string>([...STRING_LISTS, ...NUMBER_LISTS, ...NUMBERS, "foreground", "exit_descriptions"]);
+const NUMBERS = [
+  "exit_importance_min", "exit_importance_max", "version_code_min", "version_code_max",
+  "background_duration_ms_min", "background_duration_ms_max", "last_interaction_age_ms_min", "last_interaction_age_ms_max",
+] as const;
+const BOOLEANS = ["foreground", "recent_foreground"] as const;
+const KNOWN = new Set<string>([...STRING_LISTS, ...NUMBER_LISTS, ...NUMBERS, ...BOOLEANS, "exit_descriptions"]);
 /** Android exit descriptions are free text and can be longer than other condition values. */
 const MAX_DESCRIPTION_LENGTH = 1000;
 
@@ -135,9 +149,11 @@ export function validateMatch(value: unknown): { match: FeedbackRuleMatch } | { 
     }
     out.exit_descriptions = v;
   }
-  if (input.foreground !== undefined) {
-    if (typeof input.foreground !== "boolean") return { error: "match.foreground must be true or false" };
-    out.foreground = input.foreground;
+  for (const key of BOOLEANS) {
+    const v = input[key];
+    if (v === undefined) continue;
+    if (typeof v !== "boolean") return { error: `match.${key} must be true or false` };
+    out[key] = v;
   }
   const conditions = Object.keys(out).filter((k) => k !== "kinds");
   if (conditions.length === 0) return { error: "match needs at least one condition besides kinds" };
@@ -173,6 +189,18 @@ export function isHighRiskExit(facts: ReportFacts): boolean {
   return code === 4 || code === 5 || code === 6;
 }
 
+/**
+ * True when no bound is given; otherwise the value must be a whole number of
+ * zero or more (the SDK records -1 or nothing when it could not tell) within
+ * the given bounds.
+ */
+function inRange(raw: unknown, min: number | undefined, max: number | undefined): boolean {
+  if (min === undefined && max === undefined) return true;
+  const v = int(raw);
+  if (v === null || v < 0) return false;
+  return (min === undefined || v >= min) && (max === undefined || v <= max);
+}
+
 export function ruleMatches(rule: Pick<FeedbackRule, "match" | "protect_high_risk">, facts: ReportFacts): boolean {
   const m = rule.match;
   if (facts.kind !== "crash" && facts.kind !== "error") return false;
@@ -199,6 +227,9 @@ export function ruleMatches(rule: Pick<FeedbackRule, "match" | "protect_high_ris
     if (typeof description !== "string" || !m.exit_descriptions.some((d) => descriptionMatches(d, description))) return false;
   }
   if (m.foreground !== undefined && facts.metadata.crash_foreground !== m.foreground) return false;
+  if (m.recent_foreground !== undefined && facts.metadata.crash_recent_foreground !== m.recent_foreground) return false;
+  if (!inRange(facts.metadata.crash_background_duration_ms, m.background_duration_ms_min, m.background_duration_ms_max)) return false;
+  if (!inRange(facts.metadata.crash_last_interaction_age_ms, m.last_interaction_age_ms_min, m.last_interaction_age_ms_max)) return false;
   if (m.channels && !(facts.channel && m.channels.includes(facts.channel))) return false;
   if (m.device_brands) {
     const brands = [lower(facts.metadata.device_brand), lower(facts.metadata.device_manufacturer)].filter(Boolean);
@@ -244,11 +275,24 @@ export type DefaultFeedbackRule = {
 
 const DURATION_MS = /^(?:-1|[1-9][0-9]{0,15})ms$/;
 
-/** Exact, or "<text>*ms": <text> then -1ms or a positive whole number of milliseconds. */
+/** A word that is exactly "*": delimited by a space or the start / end of the entry. */
+const WORD_WILDCARD = /(?<=^| )\*(?= |$)/;
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Exact, except: a word that is exactly "*" matches one or more characters
+ * other than whitespace, and a trailing "<text>*ms" matches <text> then -1ms or
+ * a positive whole number of milliseconds.
+ */
 export function descriptionMatches(pattern: string, description: string): boolean {
-  if (!pattern.endsWith("*ms")) return pattern === description;
-  const head = pattern.slice(0, -3);
-  return description.startsWith(head) && DURATION_MS.test(description.slice(head.length));
+  const duration = pattern.endsWith("*ms");
+  const body = duration ? pattern.slice(0, -3) : pattern;
+  if (!WORD_WILDCARD.test(body)) {
+    if (!duration) return pattern === description;
+    return description.startsWith(body) && DURATION_MS.test(description.slice(body.length));
+  }
+  const source = body.split(WORD_WILDCARD).map(escapeRegExp).join("\\S+");
+  return new RegExp(`^${source}${duration ? DURATION_MS.source.slice(1, -1) : ""}$`).test(description);
 }
 
 export const DEFAULT_RULE_ID_PREFIX = "default:";
@@ -300,6 +344,56 @@ export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
       exit_importance_max: 125,
       exit_descriptions: ["iAwareF[LowMem](fg-service) *ms", "iAwareF[LowMemoryKill](fg-service) -1ms"],
       foreground: false,
+    },
+    protect_high_risk: true,
+  },
+  {
+    // ColorOS (OPPO/OnePlus/realme) records its own background reclaims of a
+    // cached app as REASON_OTHER (13), status 0, importance 400, with an
+    // "o-stop(<n>)" or "o-kill(<n>)" description: "[UNKNOWN] stop <package>
+    // due to o-stop(40)" and the like. Only the codes seen to be reclaims of an
+    // app already in the background are listed; "o-kill(4014)" is not (it was
+    // also seen right after the user left the app).
+    key: "coloros-background-reclaim",
+    version: 1,
+    platforms: ["android"],
+    name: "OPPO/OnePlus/realme background ColorOS o-stop / o-kill",
+    action: "close",
+    category: null,
+    match: {
+      crash_types: ["system_kill"],
+      device_brands: ["OPPO", "OnePlus", "realme"],
+      exit_reason_codes: [13],
+      exit_statuses: [0],
+      exit_importance_min: 400,
+      exit_importance_max: 400,
+      exit_descriptions: [
+        "[UNKNOWN] stop * due to o-stop(40)",
+        "[UNKNOWN] stop * due to o-stop(2)",
+        "[UNKNOWN] o-kill(40)",
+        "[UNKNOWN] o-kill(4008)",
+        "[UNKNOWN] o-kill(4012)",
+        "[UNKNOWN] o-kill(2)",
+      ],
+      foreground: false,
+    },
+    protect_high_risk: true,
+  },
+  {
+    // Android restarts an app's processes when the user changes its "install
+    // unknown apps" permission (REQUEST_INSTALL_PACKAGES), recorded as
+    // REASON_OTHER (13) with this exact description: a settings change, not a
+    // failure. The app is usually in the background, in Settings, at the time.
+    key: "request-install-packages-changed",
+    version: 1,
+    platforms: ["android"],
+    name: "Restarted after the install unknown apps permission changed",
+    action: "close",
+    category: null,
+    match: {
+      crash_types: ["system_kill"],
+      exit_reason_codes: [13],
+      exit_descriptions: ["[KILL UID] REQUEST_INSTALL_PACKAGES changed."],
     },
     protect_high_risk: true,
   },

@@ -1648,9 +1648,14 @@ Conditions (all given ones must hold): `kinds`, `signatures` and `device_models`
 (exact, or a prefix ending in `*`), `crash_types`, `exit_reason_codes`,
 `exit_statuses`, `exit_importance_min` / `exit_importance_max`,
 `exit_descriptions` (the Android exit description, whole string, case-sensitive;
-an entry ending in `*ms` matches its text before the `*` followed by `-1ms` or
+a word that is exactly `*` matches any one word, such as a package name; an
+entry ending in `*ms` matches its text before the `*` followed by `-1ms` or
 a positive whole number of milliseconds),
-`foreground`,
+`foreground`, `recent_foreground` (the app recorded a foreground sample or a
+user interaction shortly before exit), `background_duration_ms_min` /
+`background_duration_ms_max` (time in the background at exit) and
+`last_interaction_age_ms_min` / `last_interaction_age_ms_max` (time since the
+user's last interaction; a missing or unknown value never matches a bound),
 `channels`, `device_brands` (brand or manufacturer, any case),
 `version_code_min` / `version_code_max`. A rule needs at least one condition
 besides `kinds`. The preview scans the newest 5000 crash and error tickets of up
@@ -1679,6 +1684,15 @@ Defaults today:
   milliseconds) or exactly `iAwareF[LowMemoryKill](fg-service) -1ms`, not in
   the foreground: iAware
   reclaimed memory from the backgrounded app while it held a foreground service.
+- `default:coloros-background-reclaim` (Android, `close`): OPPO, OnePlus or
+  realme system kill, exit reason 13, status 0, importance 400, description
+  `[UNKNOWN] stop * due to o-stop(40)` or `o-stop(2)`, or exactly
+  `[UNKNOWN] o-kill(40)`, `o-kill(4008)`, `o-kill(4012)` or `o-kill(2)`, not in
+  the foreground: ColorOS reclaimed the cached app.
+- `default:request-install-packages-changed` (Android, `close`): system kill,
+  exit reason 13, description exactly
+  `[KILL UID] REQUEST_INSTALL_PACKAGES changed.`: Android restarted the app
+  because the user changed its "install unknown apps" permission.
 
 ```bash
 hands feedback rules disable raft-android default:xiaomi-swipe-up-clean
