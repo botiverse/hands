@@ -201,7 +201,11 @@ export async function handleGithubOidcExchange(c: Context<{ Bindings: Env }>) {
        ORDER BY created_at`,
     ).bind(app.id).all<PublisherRow>()
     : { results: [] as PublisherRow[] };
-  const match = results.find((row) => trustedPublisherMismatch(toPublisher(row), claims) === null) ?? null;
+  // When several publishers match one run, a channel-limited one wins: adding
+  // a limited publisher must not be undone by an older, broader one that
+  // happens to match the same workflow.
+  const matching = results.filter((row) => trustedPublisherMismatch(toPublisher(row), claims) === null);
+  const match = matching.find((row) => row.channel_ids_json !== null) ?? matching[0] ?? null;
   if (!app || !match) {
     // One answer whether the app is unknown, has no publishers, or none match,
     // so the endpoint cannot be used to probe apps. It echoes only the caller's

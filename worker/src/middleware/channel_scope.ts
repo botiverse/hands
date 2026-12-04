@@ -16,7 +16,6 @@ export const CHANNEL_SCOPED_ROUTES: readonly ScopedRoute[] = [
   { method: "POST", path: `${A}/desktop/files/complete`, source: { kind: "none" } },
 
   { method: "POST", path: `${A}/builds`, source: { kind: "body", fields: ["channel_id"] } },
-  { method: "POST", path: `${A}/builds/publish-version`, source: { kind: "body", fields: ["channel_id"] } },
   { method: "PATCH", path: `${A}/builds/:buildId`, source: { kind: "build" } },
   { method: "POST", path: `${A}/builds/:buildId/inventory`, source: { kind: "build" } },
   { method: "POST", path: `${A}/builds/:buildId/assets`, source: { kind: "build" } },

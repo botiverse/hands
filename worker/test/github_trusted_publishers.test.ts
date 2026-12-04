@@ -279,6 +279,14 @@ describe("trusted publishers", () => {
     const audit = sqlite.prepare("SELECT payload FROM audit_logs WHERE action = 'trusted_publisher.exchange'").get() as any;
     expect(JSON.parse(audit.payload).channel_ids).toEqual(["ch-canary"]);
 
+    // An older, broader publisher matching the same run does not undo the limit.
+    sqlite.prepare("UPDATE app_github_trusted_publishers SET created_at = 10").run();
+    await addPublisher(env);
+    sqlite.prepare("UPDATE app_github_trusted_publishers SET created_at = 5 WHERE channel_ids_json IS NULL").run();
+    const both = await exchange(env, { app: "raft-deck", token: await signJwt(claims({ jti: "both-jti" })) });
+    expect(both.body.channels).toEqual(["canary"]);
+    sqlite.prepare("DELETE FROM app_github_trusted_publishers WHERE channel_ids_json IS NULL").run();
+
     // An unrestricted publisher mints an unrestricted token.
     sqlite.prepare("UPDATE app_github_trusted_publishers SET channel_ids_json = NULL").run();
     const open = await exchange(env, { app: "raft-deck", token: await signJwt(claims({ jti: "another-jti" })) });

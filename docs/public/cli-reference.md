@@ -94,7 +94,7 @@ Such a credential can still read the app, but the only writes it may make are on
 - creating a release on one of its channels (when the request names no channel, the build's channel counts);
 - updating, publishing, cancelling, rolling out and rolling back a release on one of its channels.
 
-Every other write is refused with `403` and code `channel_scope_denied`. This includes a release on another channel, a build already released to another channel, and app-wide changes such as device groups, feature flags, shares and tokens. Lists show each credential's channels (`all` when unlimited).
+Every other write is refused with `403` and code `channel_scope_denied`. This includes a release on another channel, a build already released to another channel, and app-wide changes such as device groups, feature flags, shares and tokens. Lists show each credential's channels (`all` when unlimited). The limit covers what the token itself can change: a build it published can still be released to another channel by someone with wider access, and then ships with everything the token added to it, so review a build before promoting it. When several trusted publishers match one run, a channel-limited one is used.
 
 ## GitHub Actions without a stored token (trusted publishers)
 

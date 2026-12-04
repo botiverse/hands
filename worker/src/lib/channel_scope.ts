@@ -31,9 +31,14 @@ export async function resolveScopedChannels(
     `SELECT id, slug FROM channels WHERE app_id = ?1
        AND (slug IN (SELECT value FROM json_each(?2)) OR id IN (SELECT value FROM json_each(?2)))`,
   ).bind(appId, JSON.stringify(wanted)).all<ChannelRow>();
-  const missing = wanted.filter((w) => !results.some((r) => r.slug === w || r.id === w));
+  const ids: string[] = [];
+  const missing: string[] = [];
+  for (const w of wanted) {
+    const hit = results.find((r) => r.id === w) ?? results.find((r) => r.slug === w);
+    if (hit) ids.push(hit.id); else missing.push(w);
+  }
   if (missing.length > 0) return { error: `unknown channel(s): ${missing.join(", ")}` };
-  return { channel_ids: [...new Set(results.map((r) => r.id))].sort() };
+  return { channel_ids: [...new Set(ids)].sort() };
 }
 
 /** The app's channel slugs for these ids, in the same order; unknown ids are kept as ids. */
@@ -134,24 +139,28 @@ export async function decideChannelScope(input: {
 
   const named: string[] = [];
   const source = route.source;
-  const buildChannels = async (buildId: string): Promise<string[] | null> => {
+  const buildChannels = async (buildId: string): Promise<string[]> => {
     const { results } = await input.db.prepare(
       `SELECT channel_id FROM builds WHERE id = ?1 AND app_id = ?2
        UNION ALL
        SELECT channel_id FROM releases WHERE build_id = ?1 AND app_id = ?2`,
     ).bind(buildId, input.appId).all<{ channel_id: string | null }>();
-    // An unknown build is the handler's 404 to give; nothing can be written to it.
-    return results.length === 0 ? null : results.map((r) => r.channel_id ?? "");
+    return results.map((r) => r.channel_id ?? "");
   };
   if (source.kind === "build") {
+    // An id that is not exactly one of the app's builds is refused: some
+    // handlers resolve ids loosely (by prefix), so "not found here" is not
+    // proof that nothing will be written.
     const channels = await buildChannels(params.buildId ?? "");
-    if (channels && channels.some((id) => !allowed.has(id))) {
+    if (channels.length === 0) return deny("the build was not found");
+    if (channels.some((id) => !allowed.has(id))) {
       return deny("the build is on, or released to, another channel");
     }
   } else if (source.kind === "release") {
     const row = await input.db.prepare("SELECT channel_id FROM releases WHERE id = ?1 AND app_id = ?2")
       .bind(params.releaseId ?? "", input.appId).first<{ channel_id: string | null }>();
-    if (row && (row.channel_id === null || !allowed.has(row.channel_id))) return deny("the release is on another channel");
+    if (!row) return deny("the release was not found");
+    if (row.channel_id === null || !allowed.has(row.channel_id)) return deny("the release is on another channel");
   } else if (source.kind === "body" || source.kind === "release_create") {
     const body = await input.readJson().catch(() => undefined);
     const record = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : {};
@@ -178,7 +187,7 @@ export async function decideChannelScope(input: {
          AND (slug IN (SELECT value FROM json_each(?2)) OR id IN (SELECT value FROM json_each(?2)))`,
     ).bind(input.appId, JSON.stringify(named)).all<ChannelRow>();
     for (const name of named) {
-      const hit = results.find((r) => r.slug === name || r.id === name);
+      const hit = results.find((r) => r.id === name) ?? results.find((r) => r.slug === name);
       if (!hit || !allowed.has(hit.id)) return deny(`channel ${name} is not allowed`, { channel: name });
     }
   }

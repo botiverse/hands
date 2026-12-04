@@ -163,6 +163,12 @@ describe("channel-limited deploy credentials", () => {
     await refused("POST", `${A}/releases/r-main/rollback`, {});
     await refused("DELETE", `${A}/releases/r-main`);
     await refused("POST", `${A}/releases/r-main/bump-rollout`, {});
+    // Ids that are not exactly a build or release of the app: some handlers match by prefix.
+    await refused("POST", `${A}/builds/b-mai/generate-delta-patches`, {});
+    await refused("POST", `${A}/builds/%25/generate-delta-patches`, {});
+    await refused("POST", `${A}/releases/r-mai/publish`, {});
+    // Adds a target to an existing build by version name; not a channel publish.
+    await refused("POST", `${A}/builds/publish-version`, { channel_id: "ch-canary", version_name: "1" });
     // Writes that are not a channel publish, and other apps.
     await refused("PUT", `${A}/feature-flags/x`, { value: true });
     await refused("POST", `${A}/device-groups`, { name: "x" });
