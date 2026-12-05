@@ -318,6 +318,7 @@ declare global {
     PUBLIC_DOWNLOADS_ORIGIN?: string;
     /** `*` or a comma list of `app-slug/channel-slug` whose releases get public copies. */
     PUBLIC_DOWNLOADS_SCOPE?: string;
+    PUBLIC_DOWNLOADS_SIGNED_SCOPE?: string;
     SHARE_STATS_SALT?: string;
     // AES-GCM key material for encrypting per-app App Store Connect .p8 keys
     // (see lib/asc_credentials.ts). Set via `wrangler secret put ASC_CRED_ENC_KEY`.

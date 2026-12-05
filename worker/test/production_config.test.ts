@@ -222,6 +222,7 @@ test("production config binds the public downloads bucket apart from the Hands b
     ]);
     assert.equal(config.vars.PUBLIC_DOWNLOADS_ORIGIN, "https://cdn.hands.build");
     assert.equal(config.vars.PUBLIC_DOWNLOADS_SCOPE, "*");
+    assert.equal(config.vars.PUBLIC_DOWNLOADS_SIGNED_SCOPE, "raft-android/alpha");
   } finally {
     fixture.cleanup();
   }
@@ -241,6 +242,7 @@ test("production config binds the public downloads bucket apart from the Hands b
     [{ HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME: "hands-test-artifacts" }, /must not be the Hands bucket/],
     [{ HANDS_PUBLIC_DOWNLOADS_ORIGIN: "https://cdn.hands.build/x" }, /https origin without a path/],
     [{ HANDS_PUBLIC_DOWNLOADS_SCOPE: "raft-computer-cli" }, /comma list of app-slug\/channel-slug/],
+    [{ HANDS_PUBLIC_DOWNLOADS_SIGNED_SCOPE: "raft-android" }, /SIGNED_SCOPE must be \* or a comma list/],
   ] as const) {
     const bad = render(env);
     try {

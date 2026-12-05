@@ -21,6 +21,13 @@
 import type { Context } from "hono";
 import { requestOrigin } from "../lib/origin";
 import { presignR2DownloadUrl, redirectToR2 } from "../lib/r2_presign";
+import {
+  copyToPublicDownloads,
+  existingPublicCopyUrl,
+  publicDownloadsAllowedForSignedUrl,
+  publicDownloadsEnabled,
+  servedReleasesForKey,
+} from "../lib/public_downloads";
 import { parseReleaseNotes, resolveReleaseNote, type ReleaseNotes } from "../lib/release_notes";
 import { isFeatureEnabled } from "../lib/feature_flags";
 import {
@@ -1674,7 +1681,7 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
   // build staying downloadable is intended. Taking bytes down is a separate act -- cancelling
   // the release or deleting the object -- and rollback does neither: it only re-marks status.
   const asset = await c.env.DB.prepare(
-    `SELECT ba.filetype, ba.size_bytes, ba.variant,
+    `SELECT ba.filetype, ba.size_bytes, ba.variant, ba.file_hash,
             b.version_name, b.version_code,
             a.slug AS app_slug
      FROM build_assets ba
@@ -1696,6 +1703,7 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
       filetype: string;
       size_bytes: number;
       variant: string | null;
+      file_hash: string | null;
       version_name: string;
       version_code: number;
       app_slug: string;
@@ -1735,6 +1743,8 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
   }
 
   const contentDisposition = contentDispositionForAsset(asset);
+  const publicUrl = await publicCopyForSignedKey(c, key, asset, contentDisposition);
+  if (publicUrl) return c.redirect(publicUrl, 302);
   const directUrl = await presignR2DownloadUrl(c.env, {
     key,
     filetype: asset.filetype,
@@ -1760,6 +1770,47 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
   headers.set("content-length", String(asset.size_bytes));
   headers.set("content-disposition", contentDisposition);
   return new Response(object.body, { headers });
+}
+
+/**
+ * The CDN copy of a signed key's file (lib/public_downloads.ts), when a release `/dl` serves
+ * references the key and is in PUBLIC_DOWNLOADS_SIGNED_SCOPE. Drafts and hidden releases never
+ * qualify, so a signed URL for one keeps the private redirect. Without the copy yet, a GET
+ * starts it in the background and this request keeps the signed redirect.
+ */
+async function publicCopyForSignedKey(
+  c: Context<{ Bindings: Env }>,
+  key: string,
+  asset: { filetype: string; size_bytes: number; file_hash: string | null },
+  contentDisposition: string,
+): Promise<string | null> {
+  if (!publicDownloadsEnabled(c.env) || !asset.file_hash) return null;
+  let releases;
+  try {
+    releases = await servedReleasesForKey(c.env.DB, key);
+  } catch (error) {
+    console.warn("public download release lookup failed", { error: error instanceof Error ? error.name : typeof error });
+    return null;
+  }
+  if (!releases.some((release) => publicDownloadsAllowedForSignedUrl(c.env, release))) return null;
+  const publicAsset = {
+    key,
+    size: asset.size_bytes,
+    sha256: asset.file_hash,
+    contentType: contentTypeForAsset(asset.filetype),
+    contentDisposition,
+  };
+  const url = await existingPublicCopyUrl(c.env, publicAsset);
+  if (url) return url;
+  if (c.req.method === "GET") {
+    const work = copyToPublicDownloads(c.env, publicAsset);
+    try {
+      c.executionCtx.waitUntil(work);
+    } catch {
+      void work;
+    }
+  }
+  return null;
 }
 
 const DESKTOP_FILE_KEY_RE = /^apps\/([^/]+)\/files\/sha256\/([0-9a-f]{64})$/;

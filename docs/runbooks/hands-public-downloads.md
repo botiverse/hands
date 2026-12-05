@@ -16,6 +16,7 @@ Hosted files of public releases are copied to a public R2 bucket and served from
 `render-production-config.mjs` binds the bucket. `HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME`, `HANDS_PUBLIC_DOWNLOADS_ORIGIN` and `HANDS_PUBLIC_DOWNLOADS_SCOPE` override the defaults.
 
 - `PUBLIC_DOWNLOADS_SCOPE` controls which releases get public copies. It is either `*` (all releases) or a comma-separated list of `app-slug/channel-slug` pairs. The default is `*`. A list narrows a rollout or a rollback to some apps and channels.
+- `PUBLIC_DOWNLOADS_SIGNED_SCOPE` (same format, within `PUBLIC_DOWNLOADS_SCOPE`) controls which releases the signed `/public/r2/{key}` URLs serve from public copies. Those are the URLs app update checks (Android full APKs and delta patches) and share pages hand out. The default is `raft-android/alpha` while it rolls out; empty keeps every signed URL on the R2 redirect.
 - An empty origin or an empty scope turns the feature off: `/dl` goes back to signed redirects and the sweep stops.
 - Narrowing the scope makes the next sweep delete copies that now fall outside it.
 
@@ -25,6 +26,7 @@ Hosted files of public releases are copied to a public R2 bucket and served from
   - if the release is in scope and a public copy exists with the asset's size and SHA-256, it answers 302 to the copy on `https://cdn.hands.build/`;
   - otherwise it answers with the signed R2 redirect as before. For an in-scope release it also copies the file in the background (GET only, files up to 500 MB). R2 checks the copy against the asset's SHA-256 as it is written. While a copy runs, a marker object in the Hands bucket (`public-downloads/copying/…`) keeps a burst of requests from starting more copies.
 - The copy has the same key as in the Hands bucket. A file name without an extension that Cloudflare caches by default gets `.bin` appended (`raft-computer-linux-x64` becomes `raft-computer-linux-x64.bin`), so the CDN caches it without a zone cache rule. The download keeps its real name through `Content-Disposition`.
+- A signed `/public/r2/{key}` URL checks its signature as before. When the key belongs to a release `/dl` serves by id and that release is in `PUBLIC_DOWNLOADS_SIGNED_SCOPE`, it redirects to the same public copy (or starts the copy, as above). Drafts, hidden releases and QA builds never qualify, so their signed URLs keep the private R2 redirect. Desktop bundle files and feedback attachments are unchanged.
 - The channel hop (`/dl/{slug}/{channel}/{file}` → `/dl/{slug}/releases/{id}/{file}`) and every JSON endpoint stay on hands.build.
 - Each copy has `Cache-Control: public, max-age=86400` and the asset's `Content-Disposition`.
 

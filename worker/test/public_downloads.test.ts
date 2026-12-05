@@ -7,6 +7,8 @@ import {
   sweepPublicDownloads,
 } from "../src/lib/public_downloads";
 import { handleExternalReleaseDl } from "../src/routes/external_dl";
+import { generateSignedR2Url, handlePublicR2Download } from "../src/routes/public_v2";
+import { Hono } from "hono";
 
 const KEY = "apps/app-1/build-ingest/verified/b-1/a-1/g1/raft-computer-linux-x64";
 const PUBLIC_KEY = `${KEY}.bin`;
@@ -338,5 +340,105 @@ describe("sweepPublicDownloads", () => {
       expect(await sweepPublicDownloads(env)).toEqual({ checked: 0, removed: 0 });
     }
     expect(pub.objects.size).toBe(1);
+  });
+});
+
+describe("signed /public/r2 URLs with public copies", () => {
+  const APK_KEY = "apps/app-1/builds/b-1/raft-android-1.2.3.apk";
+  const APK = "APK-BYTES";
+
+  type SignedEnv = {
+    hands: FakeBucket;
+    pub: FakeBucket;
+    signedScope?: string;
+    served?: Array<{ app_slug: string; channel_slug: string }>;
+    hash?: string | null;
+  };
+
+  function fakeDb(env: SignedEnv) {
+    return {
+      prepare(sql: string) {
+        const statement = {
+          bind: () => statement,
+          first: async () => sql.includes("ba.filetype, ba.size_bytes")
+            ? {
+              filetype: "apk", size_bytes: APK.length, variant: null,
+              file_hash: env.hash === undefined ? SHA : env.hash,
+              version_name: "1.2.3", version_code: 123, app_slug: "raft-android",
+            }
+            : null,
+          all: async () => {
+            if (!sql.includes("r.status = 'active'")) throw new Error(`unexpected query: ${sql}`);
+            return { results: env.served ?? [{ app_slug: "raft-android", channel_slug: "alpha" }] };
+          },
+        };
+        return statement;
+      },
+    };
+  }
+
+  async function call(env: SignedEnv, method = "GET") {
+    const workerEnv = {
+      DB: fakeDb(env),
+      APK_BUCKET: env.hands,
+      PUBLIC_DOWNLOADS: env.pub,
+      PUBLIC_DOWNLOADS_ORIGIN: ORIGIN,
+      PUBLIC_DOWNLOADS_SCOPE: "*",
+      PUBLIC_DOWNLOADS_SIGNED_SCOPE: env.signedScope ?? "raft-android/alpha",
+      SIGNED_URL_SECRET: "test-secret",
+      R2_ACCOUNT_ID: "acct",
+      R2_BUCKET_NAME: "hands-artifacts",
+      R2_S3_ACCESS_KEY_ID: "id",
+      R2_S3_SECRET_ACCESS_KEY: "secret",
+    } as any;
+    const url = await generateSignedR2Url(workerEnv, APK_KEY, 600, "https://hands.build");
+    const background: Promise<unknown>[] = [];
+    const executionCtx = { waitUntil: (p: Promise<unknown>) => background.push(p), passThroughOnException: () => {}, props: {} } as any;
+    const app = new Hono();
+    app.get("/public/r2/:key", handlePublicR2Download as any);
+    const response = await app.request(url, { method }, workerEnv, executionCtx);
+    return { response, background };
+  }
+
+  const signed = /^https:\/\/acct\.r2\.cloudflarestorage\.com\//;
+
+  it("copies on the first request and then redirects to the CDN copy", async () => {
+    const hands = bucketWith({ [APK_KEY]: APK });
+    const pub = new FakeBucket();
+
+    const first = await call({ hands, pub, served: [{ app_slug: "raft-android", channel_slug: "alpha" }] });
+    expect(first.response.status).toBe(302);
+    expect(first.response.headers.get("location")).toMatch(signed);
+    expect(first.background).toHaveLength(1);
+    await Promise.all(first.background);
+    const copy = pub.objects.get(APK_KEY);
+    expect(copy?.body).toBe(APK);
+    expect(copy?.sha256).toBe(SHA);
+    expect(copy?.httpMetadata?.contentType).toBe("application/vnd.android.package-archive");
+
+    const second = await call({ hands, pub });
+    expect(second.response.status).toBe(302);
+    expect(second.response.headers.get("location")).toBe(`${ORIGIN}/${APK_KEY}`);
+    expect(second.background).toHaveLength(0);
+  });
+
+  it("keeps the signed redirect for drafts, hidden releases, other scopes and missing hashes", async () => {
+    const hands = bucketWith({ [APK_KEY]: APK });
+    const pub = bucketWith({ [APK_KEY]: { body: APK, customMetadata: { sha256: SHA } } });
+    const cases: SignedEnv[] = [
+      { hands, pub, served: [] },
+      { hands, pub, served: [{ app_slug: "raft-android", channel_slug: "main" }] },
+      { hands, pub, signedScope: "" },
+      { hands, pub, signedScope: "raft-deck-android/alpha" },
+      { hands, pub, hash: null },
+    ];
+    for (const env of cases) {
+      const { response, background } = await call(env);
+      expect(response.status).toBe(302);
+      expect(response.headers.get("location")).toMatch(signed);
+      expect(background).toHaveLength(0);
+    }
+    const all = await call({ hands, pub, signedScope: "*", served: [{ app_slug: "raft-android", channel_slug: "main" }] });
+    expect(all.response.headers.get("location")).toBe(`${ORIGIN}/${APK_KEY}`);
   });
 });

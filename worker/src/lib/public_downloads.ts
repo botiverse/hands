@@ -56,6 +56,11 @@ export type PublicDownloadsEnv = Pick<Env, "APK_BUCKET"> & {
    * Empty or unset: none (the feature stays off).
    */
   PUBLIC_DOWNLOADS_SCOPE?: string;
+  /**
+   * Which releases the signed `/public/r2/{key}` route (app update checks, share pages) serves
+   * from public copies, within PUBLIC_DOWNLOADS_SCOPE. Same format; empty or unset: none.
+   */
+  PUBLIC_DOWNLOADS_SIGNED_SCOPE?: string;
 };
 
 /** `sha256` is the asset's declared SHA-256 (hex): the copy is checked against it. */
@@ -79,7 +84,11 @@ function origin(env: PublicDownloadsEnv): string | null {
 type Scope = { all: boolean; pairs: Set<string> };
 
 function scope(env: PublicDownloadsEnv): Scope {
-  const raw = (env.PUBLIC_DOWNLOADS_SCOPE ?? "").trim();
+  return parseScope(env.PUBLIC_DOWNLOADS_SCOPE);
+}
+
+function parseScope(value: string | undefined): Scope {
+  const raw = (value ?? "").trim();
   if (raw === "*") return { all: true, pairs: new Set() };
   const pairs = new Set(
     raw.split(",").map((entry) => entry.trim()).filter((entry) => /^[^/\s]+\/[^/\s]+$/.test(entry)),
@@ -100,6 +109,30 @@ export function publicDownloadsEnabled(env: PublicDownloadsEnv): boolean {
 /** Whether `/dl` may serve this release's files from public copies. */
 export function publicDownloadsAllowed(env: PublicDownloadsEnv, release: PublicRelease): boolean {
   return publicDownloadsEnabled(env) && inScope(scope(env), release);
+}
+
+/** Whether the signed `/public/r2/{key}` route may serve this release's files from public copies. */
+export function publicDownloadsAllowedForSignedUrl(env: PublicDownloadsEnv, release: PublicRelease): boolean {
+  return publicDownloadsAllowed(env, release) && inScope(parseScope(env.PUBLIC_DOWNLOADS_SIGNED_SCOPE), release);
+}
+
+/**
+ * The releases `/dl` serves by id that reference the Hands bucket object `key`, by app and
+ * channel. The sweep keeps a copy exactly while one of them is in scope, so a caller that
+ * redirects to a copy must find one of these in scope first.
+ */
+export async function servedReleasesForKey(db: D1Database, key: string): Promise<PublicRelease[]> {
+  const rows = await db.prepare(
+    `SELECT DISTINCT a.slug AS app_slug, ch.slug AS channel_slug
+       FROM build_assets ba
+       JOIN releases r ON r.build_id = ba.build_id
+       JOIN builds b ON b.id = r.build_id
+       JOIN apps a ON a.id = r.app_id
+       JOIN channels ch ON ch.id = r.channel_id
+      WHERE ba.r2_key = ?1
+        AND ${PUBLIC_RELEASE_PREDICATE}`,
+  ).bind(key).all<{ app_slug: string; channel_slug: string }>();
+  return (rows.results ?? []).map((row) => ({ appSlug: row.app_slug, channelSlug: row.channel_slug }));
 }
 
 /**
