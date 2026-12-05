@@ -36,7 +36,7 @@ import {
   PUBLIC_RELEASE_PREDICATE,
   copyToPublicDownloads,
   existingPublicCopyUrl,
-  publicDownloadsEnabled,
+  publicDownloadsAllowed,
 } from "../lib/public_downloads";
 
 type DlTargetRow = {
@@ -95,6 +95,7 @@ async function serveHostedAsset(
   target: string,
   kind: { variant: string | null; filetype: string | null },
   gzip = false,
+  publicCopies = false,
 ): Promise<Response | null> {
   // A `.gz` request names the gzip REPRESENTATION of this target, whose declared sha256/size
   // are of the COMPRESSED stream. It is a distinct object from the raw binary, so it is looked
@@ -132,16 +133,17 @@ async function serveHostedAsset(
   const filename = asset.r2_key.split("/").pop() || `${target}.${asset.filetype}`;
   const contentDisposition = `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`;
 
-  // A public copy on the CDN domain (lib/public_downloads.ts) answers instead of a signed URL.
-  // The release checks above have already passed; without the copy, this request keeps the
-  // signed redirect and starts the copy for later requests.
+  // A public copy on the CDN domain (lib/public_downloads.ts) answers instead of a signed URL,
+  // for releases in PUBLIC_DOWNLOADS_SCOPE. The release checks have already passed; without the
+  // copy, this request keeps the signed redirect and starts the copy for later requests.
   const publicAsset = {
     key: asset.r2_key,
     size: asset.size_bytes,
+    sha256: asset.file_hash,
     contentType: contentTypeForPresignedAsset(asset.filetype),
     contentDisposition,
   };
-  if (publicDownloadsEnabled(c.env)) {
+  if (publicCopies) {
     const publicUrl = await existingPublicCopyUrl(c.env, publicAsset);
     if (publicUrl) {
       return new Response(null, { status: 302, headers: { location: publicUrl, ...noStore } });
@@ -206,14 +208,15 @@ export async function handleExternalReleaseDl(c: Context<{ Bindings: Env }>) {
   // A hidden or QA release is never served by id: hiding a release, or building it for
   // QA only, means no public surface hands it out, so its id must not be a back door.
   const release = await c.env.DB.prepare(
-    `SELECT r.id, r.build_id FROM releases r
+    `SELECT r.id, r.build_id, ch.slug AS channel_slug FROM releases r
      JOIN apps a ON a.id = r.app_id
      JOIN builds b ON b.id = r.build_id
+     LEFT JOIN channels ch ON ch.id = r.channel_id
      WHERE a.slug = ?1 AND r.id = ?2
        AND ${PUBLIC_RELEASE_PREDICATE}`,
   )
     .bind(slug, releaseId)
-    .first<{ id: string; build_id: string }>();
+    .first<{ id: string; build_id: string; channel_slug: string | null }>();
   if (!release) return c.json({ error: "release not found" }, 404);
 
   // A target is served by exactly one hosting mode. Which one decides the miss rule, so the
@@ -230,7 +233,9 @@ export async function handleExternalReleaseDl(c: Context<{ Bindings: Env }>) {
   //              `<source_url>.gz`, else 404) is unchanged.
   const isHosted = await buildIsHosted(c.env, release.build_id);
   if (isHosted) {
-    const hosted = await serveHostedAsset(c, release.build_id, parsed.target, kind, parsed.gzip);
+    const publicCopies = release.channel_slug !== null
+      && publicDownloadsAllowed(c.env, { appSlug: slug, channelSlug: release.channel_slug });
+    const hosted = await serveHostedAsset(c, release.build_id, parsed.target, kind, parsed.gzip, publicCopies);
     if (hosted) return hosted;
     if (parsed.gzip) {
       return c.json({ error: "no gzip transport declared for this target" }, 404);

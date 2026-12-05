@@ -120,6 +120,15 @@ r2.bucket_name = required("HANDS_R2_BUCKET_NAME");
 // because a custom domain makes a whole bucket public; the Hands bucket must stay private.
 const publicDownloadsBucket = (process.env.HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME ?? "hands-public-downloads").trim();
 const publicDownloadsOrigin = (process.env.HANDS_PUBLIC_DOWNLOADS_ORIGIN ?? "https://cdn.hands.build").trim();
+// Which releases get public copies: `*` or `app-slug/channel-slug,...`. Rolled out per app
+// and channel first, so a client can be checked against the CDN before every download moves.
+const publicDownloadsScope = (
+  process.env.HANDS_PUBLIC_DOWNLOADS_SCOPE ?? "raft-computer-installer/alpha,raft-computer-cli/alpha"
+).trim();
+if (publicDownloadsScope && publicDownloadsScope !== "*"
+  && !publicDownloadsScope.split(",").every((entry) => /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9_-]*$/.test(entry.trim()))) {
+  throw new Error("HANDS_PUBLIC_DOWNLOADS_SCOPE must be * or a comma list of app-slug/channel-slug");
+}
 if (publicDownloadsBucket === r2.bucket_name) {
   throw new Error("The public downloads bucket must not be the Hands bucket");
 }
@@ -141,7 +150,9 @@ config.vars = {
   RAFT_CLIENT_ID: required("HANDS_RAFT_CLIENT_ID"),
   HANDS_ADMIN_ALLOWED_SERVER_IDS: required("HANDS_ADMIN_ALLOWED_SERVER_IDS"),
   R2_BUCKET_NAME: r2.bucket_name,
-  ...(publicDownloadsBucket && publicDownloadsOrigin ? { PUBLIC_DOWNLOADS_ORIGIN: publicDownloadsOrigin } : {}),
+  ...(publicDownloadsBucket && publicDownloadsOrigin
+    ? { PUBLIC_DOWNLOADS_ORIGIN: publicDownloadsOrigin, PUBLIC_DOWNLOADS_SCOPE: publicDownloadsScope }
+    : {}),
   FEEDBACK_REPORTER_SESSION_ENABLED: reporterSessionEnabled,
 };
 if (reporterSessionActiveKeyVersion) {

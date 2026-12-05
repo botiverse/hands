@@ -8,24 +8,38 @@ Hosted files of public releases are copied to a public R2 bucket and served from
 | --- | --- |
 | Bucket | `hands-public-downloads` (location hint WNAM, like `hands-artifacts`) |
 | Custom domain | `cdn.hands.build`, attached in R2 > bucket > Settings > Custom Domains (zone `hands.build`) |
-| Worker binding | `PUBLIC_DOWNLOADS`, plus var `PUBLIC_DOWNLOADS_ORIGIN=https://cdn.hands.build` |
+| Worker binding | `PUBLIC_DOWNLOADS`, plus vars `PUBLIC_DOWNLOADS_ORIGIN=https://cdn.hands.build` and `PUBLIC_DOWNLOADS_SCOPE` |
 | CORS | `worker/r2-cors.json` (GET/HEAD), applied on every deploy |
 
 `deploy-hands-server.yml` creates the bucket when it is missing. The custom domain is attached once by hand or through the API (`POST /accounts/{account}/r2/buckets/hands-public-downloads/domains/custom`).
 
-`render-production-config.mjs` binds the bucket. `HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME` and `HANDS_PUBLIC_DOWNLOADS_ORIGIN` override the defaults. An empty `HANDS_PUBLIC_DOWNLOADS_ORIGIN` turns the feature off: `/dl` goes back to signed redirects and the sweep stops.
+`render-production-config.mjs` binds the bucket. `HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME`, `HANDS_PUBLIC_DOWNLOADS_ORIGIN` and `HANDS_PUBLIC_DOWNLOADS_SCOPE` override the defaults.
+
+- `PUBLIC_DOWNLOADS_SCOPE` controls which releases get public copies. It is either `*` (all releases) or a comma-separated list of `app-slug/channel-slug` pairs. The default list in the render script is the current rollout step.
+- An empty origin or an empty scope turns the feature off: `/dl` goes back to signed redirects and the sweep stops.
+- Narrowing the scope makes the next sweep delete copies that now fall outside it.
 
 ## Behaviour
 
 - `/dl/{slug}/releases/{id}/{file}` runs every release check, then:
-  - if the public copy exists with the asset's size, it answers 302 to `https://cdn.hands.build/<object key>`;
-  - otherwise it answers with the signed R2 redirect as before, and copies the file in the background (GET only, files up to 500 MB).
+  - if the release is in scope and a public copy exists with the asset's size and SHA-256, it answers 302 to the copy on `https://cdn.hands.build/`;
+  - otherwise it answers with the signed R2 redirect as before. For an in-scope release it also copies the file in the background (GET only, files up to 500 MB). R2 checks the copy against the asset's SHA-256 as it is written. While a copy runs, a marker object in the Hands bucket (`public-downloads/copying/…`) keeps a burst of requests from starting more copies.
+- The copy has the same key as in the Hands bucket. A file name without an extension that Cloudflare caches by default gets `.bin` appended (`raft-computer-linux-x64` becomes `raft-computer-linux-x64.bin`), so the CDN caches it without a zone cache rule. The download keeps its real name through `Content-Disposition`.
 - The channel hop (`/dl/{slug}/{channel}/{file}` → `/dl/{slug}/releases/{id}/{file}`) and every JSON endpoint stay on hands.build.
 - Each copy has `Cache-Control: public, max-age=86400` and the asset's `Content-Disposition`.
 
 ## Removal
 
-The cron (every 5 minutes) lists the public bucket and deletes every key that no longer belongs to a release `/dl` serves by id: an active release, or a superseded one that is neither hidden nor a QA build. Hiding a release therefore stops `/dl` redirecting at once, removes the copy within 5 minutes, and leaves cached copies in Cloudflare data centers until they expire (at most a day). To remove a file from the cache sooner, purge its URL in the dashboard (Caching > Configuration > Custom Purge).
+The cron runs every 5 minutes. It lists the public bucket and deletes every copy that no longer belongs to an in-scope release that `/dl` serves by id. `/dl` serves an active release, and a superseded release that is neither hidden nor a QA build.
+
+An active release is served even when it is hidden or a QA build. That is the route's existing rule, and its copy stays until the release is superseded.
+
+When a superseded release is hidden:
+- `/dl` stops redirecting to its copy at once;
+- the sweep deletes the copy within 5 minutes;
+- copies already cached in Cloudflare data centers stay until they expire, at most a day.
+
+To remove a file from the cache sooner, purge its URL in the dashboard (Caching > Configuration > Custom Purge).
 
 ## Firewalls
 
@@ -36,5 +50,5 @@ Networks with an allowlist need `hands.build` and `cdn.hands.build`. `*.r2.cloud
 ```sh
 curl -sI https://hands.build/dl/<slug>/<channel>/<target>     # 302 to /dl/<slug>/releases/<id>/<target>
 curl -sI https://hands.build/dl/<slug>/releases/<id>/<target> # 302 to cdn.hands.build (after the first request)
-curl -sI https://cdn.hands.build/<key>                        # 200; cf-cache-status shows HIT after a repeat
+curl -sI https://cdn.hands.build/<key>[.bin]                  # 200; cf-cache-status shows HIT after a repeat
 ```

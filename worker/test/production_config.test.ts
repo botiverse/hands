@@ -35,6 +35,7 @@ function render(extraEnv: Record<string, string> = {}) {
   delete inheritedEnv.HANDS_PLAY_CRED_ENC_ACTIVE_KEY_VERSION;
   delete inheritedEnv.HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME;
   delete inheritedEnv.HANDS_PUBLIC_DOWNLOADS_ORIGIN;
+  delete inheritedEnv.HANDS_PUBLIC_DOWNLOADS_SCOPE;
   const result = spawnSync(process.execPath, [renderScript, "--output", output], {
     cwd: workerDir,
     encoding: "utf8",
@@ -220,6 +221,7 @@ test("production config binds the public downloads bucket apart from the Hands b
       { binding: "PUBLIC_DOWNLOADS", bucket_name: "hands-public-downloads" },
     ]);
     assert.equal(config.vars.PUBLIC_DOWNLOADS_ORIGIN, "https://cdn.hands.build");
+    assert.equal(config.vars.PUBLIC_DOWNLOADS_SCOPE, "raft-computer-installer/alpha,raft-computer-cli/alpha");
   } finally {
     fixture.cleanup();
   }
@@ -230,6 +232,7 @@ test("production config binds the public downloads bucket apart from the Hands b
     const config = JSON.parse(readFileSync(off.output, "utf8"));
     assert.deepEqual(config.r2_buckets.map((b: { binding: string }) => b.binding), ["APK_BUCKET"]);
     assert.equal("PUBLIC_DOWNLOADS_ORIGIN" in config.vars, false);
+    assert.equal("PUBLIC_DOWNLOADS_SCOPE" in config.vars, false);
   } finally {
     off.cleanup();
   }
@@ -237,6 +240,7 @@ test("production config binds the public downloads bucket apart from the Hands b
   for (const [env, message] of [
     [{ HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME: "hands-test-artifacts" }, /must not be the Hands bucket/],
     [{ HANDS_PUBLIC_DOWNLOADS_ORIGIN: "https://cdn.hands.build/x" }, /https origin without a path/],
+    [{ HANDS_PUBLIC_DOWNLOADS_SCOPE: "raft-computer-cli" }, /comma list of app-slug\/channel-slug/],
   ] as const) {
     const bad = render(env);
     try {
