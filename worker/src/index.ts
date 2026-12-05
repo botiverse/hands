@@ -1,5 +1,5 @@
 import { handleGetPlayReviewStatus } from "./routes/play_review_status";
-import { sweepPublicDownloads } from "./lib/public_downloads";
+import { handlePublicDownloadsQueue, prewarmPublicDownloads, sweepPublicDownloads } from "./lib/public_downloads";
 import { handleDeleteHarmonyAgcCertificates, handleListHarmonyAgcCertificates, handleCreateHarmonySigningJob, handleGetHarmonySigningJob, handleRunHarmonySigningJob, handleAddHarmonyDevices, handleCreateHarmonyIdentity, handleCreateHarmonyProfile, handleEnsureHarmonyAgcApp, handleListHarmonyDevices, handleListHarmonyIdentities, handleListHarmonyProfiles } from "./routes/harmony_signing";
 import { handleCreateFeedbackRule, handleDeleteFeedbackRule, handleListFeedbackRules, handlePreviewFeedbackRule, handleUpdateFeedbackRule } from "./routes/feedback_rules";
 import { jsonBodyLimit } from "./middleware/json_body_limit";
@@ -1726,8 +1726,14 @@ export async function scheduled(
     sweepPublicDownloads(env).catch((error) => {
       console.warn("public download sweep failed", { error: error instanceof Error ? error.message : String(error) });
     }),
+    prewarmPublicDownloads(env).catch((error) => {
+      console.warn("public download prewarm failed", { error: error instanceof Error ? error.name : typeof error });
+    }),
   ]).then(() => undefined));
 }
+
+/** Must match the public downloads queue in wrangler.hands.jsonc. */
+const PUBLIC_DOWNLOADS_QUEUE_NAME = "hands-public-downloads";
 
 // The Workers runtime only looks at the default export for handlers: a bare
 // Hono app provides fetch but silently drops the cron trigger and queue
@@ -1736,5 +1742,8 @@ export async function scheduled(
 export default {
   fetch: app.fetch,
   scheduled,
-  queue: handleWebhookQueue,
+  queue: (batch: MessageBatch<unknown>, env: Env) =>
+    batch.queue === PUBLIC_DOWNLOADS_QUEUE_NAME
+      ? handlePublicDownloadsQueue(batch as MessageBatch<any>, env)
+      : handleWebhookQueue(batch as MessageBatch<any>, env),
 };
