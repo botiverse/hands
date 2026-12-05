@@ -122,7 +122,13 @@ rebuilds the release zip from the installed app (every file checked against
 the release's sha256), and hands it to Squirrel.Mac. Any failure, and a
 Squirrel rejection, falls back to electron-updater's own download. The hook
 uses private electron-updater methods; it is tested against 6.3.9 and 6.8.11
-and turns itself off (`unavailable` event) when they are missing.
+and turns itself off (`unavailable` event) when they are missing. It also stays
+off for an x64 copy running under Rosetta, so electron-updater's own download
+moves it to arm64. `onEvent` gets `started`, `downloaded`, `built` (with the
+built zip's size and sha512) and `fallback` (with `reason`, `phase`, and for a
+failed download a closed `interrupt` class and `httpStatus`). An app that
+watches Squirrel itself (`redownloadOnReject: false`) calls
+`patches.reject(version, message)`.
 `electron-updater` (>=6.3.9 <7) is an optional peer dependency, needed only
 for this entry point.
 
