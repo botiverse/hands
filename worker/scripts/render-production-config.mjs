@@ -124,8 +124,8 @@ const publicDownloadsOrigin = (process.env.HANDS_PUBLIC_DOWNLOADS_ORIGIN ?? "htt
 // rollout (or a rollback) to some apps and channels; empty turns public copies off.
 const publicDownloadsScope = (process.env.HANDS_PUBLIC_DOWNLOADS_SCOPE ?? "*").trim();
 // The same for the signed `/public/r2/{key}` route (app update checks, share pages), within
-// the scope above; rolled out separately because app updaters follow these URLs.
-const publicDownloadsSignedScope = (process.env.HANDS_PUBLIC_DOWNLOADS_SIGNED_SCOPE ?? "raft-android/alpha").trim();
+// the scope above. A list narrows it (app updaters follow these URLs); empty turns it off.
+const publicDownloadsSignedScope = (process.env.HANDS_PUBLIC_DOWNLOADS_SIGNED_SCOPE ?? "*").trim();
 for (const [name, value] of [
   ["HANDS_PUBLIC_DOWNLOADS_SCOPE", publicDownloadsScope],
   ["HANDS_PUBLIC_DOWNLOADS_SIGNED_SCOPE", publicDownloadsSignedScope],
