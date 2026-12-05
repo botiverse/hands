@@ -36,7 +36,7 @@ function makeDb() {
       last_error TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
-      completed_at INTEGER
+      completed_at INTEGER, claimed_until INTEGER
     );
   `);
   return {
@@ -180,5 +180,193 @@ describe("webhook queue — real-time first attempt", () => {
       globalThis.fetch = realFetch;
     }
     expect((fetchSpy as unknown as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+  });
+
+  it("enqueues rows created after `createdAt` too, so a caller that took its timestamp early still reaches them", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d-before", "w1", 999);
+    await insertDelivery(db, "d-at", "w1", 1000);
+    await insertDelivery(db, "d-after", "w1", 1041);
+    const sent: string[] = [];
+    await enqueueDueDeliveries(env(db, { sent }), 1000);
+    expect(sent).toEqual(["d-at", "d-after"]);
+  });
+});
+
+describe("webhook queue — per-webhook order", () => {
+  const recordingFetch = (posted: string[]) => vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    posted.push(JSON.parse(String(init?.body)).marker);
+    return new Response(null, { status: 204 });
+  }) as unknown as typeof fetch;
+
+  it("sends an older pending delivery of the same webhook before the one the message names", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertWebhook(db, "w2");
+    await insertDelivery(db, "d-old", "w1", 1000);
+    await insertDelivery(db, "d-new", "w1", 2000);
+    await insertDelivery(db, "d-other", "w2", 500);
+    const posted: string[] = [];
+    const outcome = await processDeliveryById(env(db), "d-new", { fetchImpl: recordingFetch(posted) });
+    expect(outcome).toBe("succeeded");
+    expect(posted).toEqual(["body-d-old", "body-d-new"]);
+    expect(await ledger(db, "d-other")).toMatchObject({ status: "pending", attempts: 0 });
+  });
+
+  it("waits while another worker is sending an older delivery of the webhook", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d-old", "w1", 1000);
+    await insertDelivery(db, "d-new", "w1", 2000);
+    await db.prepare(`UPDATE webhook_deliveries SET claimed_until = ?1 WHERE id = 'd-old'`)
+      .bind(Date.now() + 30_000).run();
+    const posted: string[] = [];
+    const outcome = await processDeliveryById(env(db), "d-new", { fetchImpl: recordingFetch(posted) });
+    expect(outcome).toBe("deferred");
+    expect(posted).toEqual([]);
+    expect(await ledger(db, "d-new")).toMatchObject({ status: "pending", attempts: 0 });
+  });
+
+  it("takes over a delivery whose claim expired, still oldest first", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d-old", "w1", 1000);
+    await insertDelivery(db, "d-new", "w1", 2000);
+    await db.prepare(`UPDATE webhook_deliveries SET claimed_until = ?1 WHERE id = 'd-old'`)
+      .bind(Date.now() - 1).run();
+    const posted: string[] = [];
+    await processDeliveryById(env(db), "d-new", { fetchImpl: recordingFetch(posted) });
+    expect(posted).toEqual(["body-d-old", "body-d-new"]);
+  });
+
+  const retrying = async (db: Db, id: string, attempts: number) => {
+    await db.prepare(`UPDATE webhook_deliveries SET attempts = ?2, next_attempt_at = ?3 WHERE id = ?1`)
+      .bind(id, attempts, Date.now() + 300_000).run();
+  };
+
+  it("holds newer deliveries behind one whose first attempt failed, until its retry", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d-retrying", "w1", 1000);
+    await retrying(db, "d-retrying", 1);
+    await insertDelivery(db, "d-new", "w1", 2000);
+    const posted: string[] = [];
+    const outcome = await processDeliveryById(env(db), "d-new", { fetchImpl: recordingFetch(posted) });
+    expect(outcome).toBe("deferred");
+    expect(posted).toEqual([]);
+  });
+
+  it("stops holding newer deliveries once the older one failed twice", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d-retrying", "w1", 1000);
+    await retrying(db, "d-retrying", 2);
+    await insertDelivery(db, "d-new", "w1", 2000);
+    const posted: string[] = [];
+    const outcome = await processDeliveryById(env(db), "d-new", { fetchImpl: recordingFetch(posted) });
+    expect(outcome).toBe("succeeded");
+    expect(posted).toEqual(["body-d-new"]);
+  });
+
+  it("a newer delivery waits when the older one's first attempt fails in the same drain", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d-old", "w1", 1000);
+    await insertDelivery(db, "d-new", "w1", 2000);
+    const posted: string[] = [];
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const marker = JSON.parse(String(init?.body)).marker;
+      posted.push(marker);
+      return new Response(null, { status: marker === "body-d-old" ? 503 : 204 });
+    }) as unknown as typeof fetch;
+    const outcome = await processDeliveryById(env(db), "d-new", { fetchImpl });
+    expect(outcome).toBe("deferred");
+    expect(posted).toEqual(["body-d-old"]);
+    expect(await ledger(db, "d-old")).toMatchObject({ status: "pending", attempts: 1 });
+  });
+
+  it("does not re-send a row another worker sent and failed after it was read", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d1", "w1", 1000);
+    // Between this worker's read and its claim, another worker claims d1,
+    // sends it, gets an error and schedules the retry (claim cleared).
+    let raced = false;
+    const racingDb = {
+      prepare(sql: string) {
+        if (!raced && sql.includes("SET claimed_until = ?2")) {
+          raced = true;
+          return {
+            bind: (...args: unknown[]) => ({
+              run: async () => {
+                await db.prepare(`UPDATE webhook_deliveries SET attempts = 1, next_attempt_at = ?1, claimed_until = NULL WHERE id = 'd1'`)
+                  .bind(Date.now() + 300_000).run();
+                return db.prepare(sql).bind(...args).run();
+              },
+            }),
+          };
+        }
+        return db.prepare(sql);
+      },
+    } as unknown as Db;
+    const posted: string[] = [];
+    await processDeliveryById(env(racingDb), "d1", { fetchImpl: recordingFetch(posted) });
+    expect(raced).toBe(true);
+    expect(posted).toEqual([]);
+    expect(await ledger(db, "d1")).toMatchObject({ status: "pending", attempts: 1 });
+  });
+
+  it("skips a test ping that is being sent instead of waiting for it", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d-ping", "w1", 1000);
+    await db.prepare(`UPDATE webhook_deliveries SET event_type = 'ping', claimed_until = ?1 WHERE id = 'd-ping'`)
+      .bind(Date.now() + 30_000).run();
+    await insertDelivery(db, "d-new", "w1", 2000);
+    const posted: string[] = [];
+    const outcome = await processDeliveryById(env(db), "d-new", { fetchImpl: recordingFetch(posted) });
+    expect(outcome).toBe("succeeded");
+    expect(posted).toEqual(["body-d-new"]);
+  });
+
+  it("retries a held-back queue message later instead of acking it", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d-old", "w1", 1000);
+    await insertDelivery(db, "d-new", "w1", 2000);
+    await db.prepare(`UPDATE webhook_deliveries SET claimed_until = ?1 WHERE id = 'd-old'`)
+      .bind(Date.now() + 30_000).run();
+    const batch = batchOf(["d-new"]);
+    await handleWebhookQueue(batch, env(db));
+    const [message] = batch.messages;
+    expect(message!.retry).toHaveBeenCalledWith({ delaySeconds: 30 });
+    expect(message!.ack).not.toHaveBeenCalled();
+  });
+
+  it("queue messages for one webhook arriving newest first still post oldest first, once each", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d-failed-event", "w1", 1000);
+    await insertDelivery(db, "d-succeeded-event", "w1", 1041);
+    const posted: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = recordingFetch(posted);
+    try {
+      await handleWebhookQueue(batchOf(["d-succeeded-event", "d-failed-event"]), env(db));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(posted).toEqual(["body-d-failed-event", "body-d-succeeded-event"]);
+  });
+
+  it("clears the claim when a send finishes", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "w1");
+    await insertDelivery(db, "d1", "w1", 1);
+    await processDeliveryById(env(db), "d1", { fetchImpl: okFetch });
+    const row = await db.prepare(`SELECT claimed_until FROM webhook_deliveries WHERE id='d1'`).bind()
+      .first<{ claimed_until: number | null }>();
+    expect(row?.claimed_until).toBeNull();
   });
 });

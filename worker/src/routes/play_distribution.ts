@@ -1,5 +1,5 @@
 import { HANDS_PLAY_TRACKS, PLAY_TRACK_CHOICES, normalizeHandsPlayTrack, supportsPartialRollout, type HandsPlayTrack } from "../lib/play_tracks";
-import { enqueueDueDeliveries } from "./webhooks";
+import { enqueueRecentDeliveries } from "./webhooks";
 import { playDeliveryStatement } from "../lib/play_notifications";
 import type { Context } from "hono";
 import { sha256 } from "@noble/hashes/sha256";
@@ -921,7 +921,7 @@ async function failedPromotionReceipt(
       },
     }, actor,
   });
-  c.executionCtx.waitUntil(enqueueDueDeliveries(c.env, Date.now()).catch(() => 0));
+  c.executionCtx.waitUntil(enqueueRecentDeliveries(c.env).catch(() => 0));
   return id;
 }
 
@@ -1325,7 +1325,7 @@ export async function handlePromotePlayDistribution(c: AdminContext) {
       },
       actor,
     });
-    c.executionCtx.waitUntil(enqueueDueDeliveries(c.env, Date.now()).catch(() => 0));
+    c.executionCtx.waitUntil(enqueueRecentDeliveries(c.env).catch(() => 0));
     await c.env.DB.prepare(
       `INSERT INTO play_distribution_state
        (app_id, release_id, package_name, track, version_code, rollout_percent,
@@ -1536,7 +1536,7 @@ export async function handleSendPlayDistributionForReview(c: AdminContext) {
       },
       actor,
     });
-    c.executionCtx.waitUntil(enqueueDueDeliveries(c.env, Date.now()).catch(() => 0));
+    c.executionCtx.waitUntil(enqueueRecentDeliveries(c.env).catch(() => 0));
     return c.json({
       receipt_id: receiptId,
       edit_id: value.edit_id,
@@ -1751,7 +1751,7 @@ export async function handleUpdatePlayReleaseNotes(c: AdminContext) {
       },
       actor,
     });
-    c.executionCtx.waitUntil(enqueueDueDeliveries(c.env, Date.now()).catch(() => 0));
+    c.executionCtx.waitUntil(enqueueRecentDeliveries(c.env).catch(() => 0));
     return c.json({
       receipt_id: receiptId,
       edit_id: value.edit_id,
@@ -1846,7 +1846,7 @@ async function failedUploadSymbolsReceipt(
     },
     actor,
   });
-  c.executionCtx.waitUntil(enqueueDueDeliveries(c.env, Date.now()).catch(() => 0));
+  c.executionCtx.waitUntil(enqueueRecentDeliveries(c.env).catch(() => 0));
   return id;
 }
 
@@ -2151,7 +2151,7 @@ export async function handleUploadPlaySymbols(c: AdminContext) {
       },
       actor,
     });
-    c.executionCtx.waitUntil(enqueueDueDeliveries(c.env, Date.now()).catch(() => 0));
+    c.executionCtx.waitUntil(enqueueRecentDeliveries(c.env).catch(() => 0));
     return c.json({
       mode: "commit",
       receipt_id: receiptId,

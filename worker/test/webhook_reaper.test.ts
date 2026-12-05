@@ -31,7 +31,7 @@ function makeDb() {
       last_error TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
-      completed_at INTEGER
+      completed_at INTEGER, claimed_until INTEGER
     );
   `);
 
@@ -430,5 +430,58 @@ describe("webhook delivery reaper progress guarantee", () => {
       status: "succeeded",
       attempts: 1,
     });
+  });
+
+  it("sends one webhook's deliveries one at a time, oldest first, while other webhooks run in parallel", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "raft-channel");
+    await insertWebhook(db, "other");
+    // Same shape as a Play submission that failed and then succeeded 41s
+    // later, both still pending when the cron run starts.
+    await insertDelivery(db, "delivery-failed", "raft-channel", 1_000);
+    await insertDelivery(db, "delivery-succeeded", "raft-channel", 42_000);
+    await insertDelivery(db, "delivery-other", "other", 2_000);
+    const started: string[] = [];
+    const finished: string[] = [];
+    const fetchImpl = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      const marker = JSON.parse(String(init?.body)).marker as string;
+      started.push(marker);
+      // The older delivery is the slow one: without ordering the newer one
+      // would finish first.
+      await new Promise((resolve) => setTimeout(resolve, marker === "body-delivery-failed" ? 20 : 1));
+      finished.push(marker);
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+
+    const summary = await reapWebhookDeliveries(
+      { DB: db as unknown as D1Database },
+      { now: 100_000, fetchImpl },
+    );
+
+    expect(summary).toMatchObject({ selected: 3, succeeded: 3, retried: 0, terminalized: 0 });
+    const channel = (list: string[]) => list.filter((m) => m !== "body-delivery-other");
+    expect(channel(started)).toEqual(["body-delivery-failed", "body-delivery-succeeded"]);
+    expect(channel(finished)).toEqual(["body-delivery-failed", "body-delivery-succeeded"]);
+    // The other webhook did not wait behind the slow one.
+    expect(finished.indexOf("body-delivery-other")).toBeLessThan(finished.indexOf("body-delivery-failed"));
+  });
+
+  it("skips a webhook whose oldest delivery another worker is sending", async () => {
+    const db = makeDb();
+    await insertWebhook(db, "busy");
+    await insertDelivery(db, "delivery-in-flight", "busy", 1_000);
+    await insertDelivery(db, "delivery-behind", "busy", 2_000);
+    await db.prepare(`UPDATE webhook_deliveries SET claimed_until = ?1 WHERE id = ?2`)
+      .bind(150_000, "delivery-in-flight").run();
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 204 })) as typeof fetch;
+
+    const summary = await reapWebhookDeliveries(
+      { DB: db as unknown as D1Database },
+      { now: 100_000, fetchImpl },
+    );
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(summary.selected).toBe(0);
+    expect(await deliveryLedger(db, "delivery-behind")).toMatchObject({ status: "pending", attempts: 0 });
   });
 });
