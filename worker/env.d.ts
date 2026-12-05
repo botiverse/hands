@@ -312,6 +312,12 @@ declare global {
     R2_S3_ACCESS_KEY_ID?: string;
     R2_S3_SECRET_ACCESS_KEY?: string;
     R2_PRESIGNED_DOWNLOAD_TTL_SECONDS?: string;
+    /** Public bucket of public release files (lib/public_downloads.ts); bound in production only. */
+    PUBLIC_DOWNLOADS?: R2Bucket;
+    /** https origin of PUBLIC_DOWNLOADS' custom domain, e.g. https://cdn.hands.build. Unset: off. */
+    PUBLIC_DOWNLOADS_ORIGIN?: string;
+    /** `*` or a comma list of `app-slug/channel-slug` whose releases get public copies. */
+    PUBLIC_DOWNLOADS_SCOPE?: string;
     SHARE_STATS_SALT?: string;
     // AES-GCM key material for encrypting per-app App Store Connect .p8 keys
     // (see lib/asc_credentials.ts). Set via `wrangler secret put ASC_CRED_ENC_KEY`.

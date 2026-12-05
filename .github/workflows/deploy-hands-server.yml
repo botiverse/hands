@@ -132,6 +132,16 @@ jobs:
           pnpm exec wrangler r2 bucket cors set "${HANDS_R2_BUCKET_NAME}" --file r2-cors.json --force
           pnpm exec wrangler r2 bucket cors list "${HANDS_R2_BUCKET_NAME}"
 
+          # Public copies of public release files (src/lib/public_downloads.ts), served
+          # on its custom domain cdn.hands.build. /dl redirects there, and browsers fetch()
+          # /dl too, so it gets the same GET/HEAD CORS rules. The custom domain is attached
+          # once in the Cloudflare dashboard/API (R2 > bucket > Custom Domains).
+          public_bucket="hands-public-downloads"
+          if ! pnpm exec wrangler r2 bucket info "${public_bucket}" >/dev/null 2>&1; then
+            pnpm exec wrangler r2 bucket create "${public_bucket}"
+          fi
+          pnpm exec wrangler r2 bucket cors set "${public_bucket}" --file r2-cors.json --force
+
           # Real-time webhook delivery queue (PR #550). Create it only when
           # missing so a re-run is a no-op.
           if ! pnpm exec wrangler queues list 2>/dev/null | grep -q 'hands-webhook-deliveries'; then

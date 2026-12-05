@@ -116,6 +116,29 @@ for (const expected of [businessDomain, dashboardDomain]) {
 d1.database_name = required("HANDS_D1_DATABASE_NAME");
 d1.database_id = uuid("HANDS_D1_DATABASE_ID");
 r2.bucket_name = required("HANDS_R2_BUCKET_NAME");
+// Public copies of public release files (src/lib/public_downloads.ts). A separate bucket
+// because a custom domain makes a whole bucket public; the Hands bucket must stay private.
+const publicDownloadsBucket = (process.env.HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME ?? "hands-public-downloads").trim();
+const publicDownloadsOrigin = (process.env.HANDS_PUBLIC_DOWNLOADS_ORIGIN ?? "https://cdn.hands.build").trim();
+// Which releases get public copies: `*` or `app-slug/channel-slug,...`. Rolled out per app
+// and channel first, so a client can be checked against the CDN before every download moves.
+const publicDownloadsScope = (
+  process.env.HANDS_PUBLIC_DOWNLOADS_SCOPE ?? "raft-computer-installer/alpha,raft-computer-cli/alpha"
+).trim();
+if (publicDownloadsScope && publicDownloadsScope !== "*"
+  && !publicDownloadsScope.split(",").every((entry) => /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9_-]*$/.test(entry.trim()))) {
+  throw new Error("HANDS_PUBLIC_DOWNLOADS_SCOPE must be * or a comma list of app-slug/channel-slug");
+}
+if (publicDownloadsBucket === r2.bucket_name) {
+  throw new Error("The public downloads bucket must not be the Hands bucket");
+}
+if (publicDownloadsOrigin && !/^https:\/\/[a-z0-9.-]+$/.test(publicDownloadsOrigin)) {
+  throw new Error("HANDS_PUBLIC_DOWNLOADS_ORIGIN must be an https origin without a path");
+}
+config.r2_buckets = (config.r2_buckets ?? []).filter((binding) => binding.binding !== "PUBLIC_DOWNLOADS");
+if (publicDownloadsBucket && publicDownloadsOrigin) {
+  config.r2_buckets.push({ binding: "PUBLIC_DOWNLOADS", bucket_name: publicDownloadsBucket });
+}
 config.vars = {
   ...config.vars,
   ENVIRONMENT: "production",
@@ -127,6 +150,9 @@ config.vars = {
   RAFT_CLIENT_ID: required("HANDS_RAFT_CLIENT_ID"),
   HANDS_ADMIN_ALLOWED_SERVER_IDS: required("HANDS_ADMIN_ALLOWED_SERVER_IDS"),
   R2_BUCKET_NAME: r2.bucket_name,
+  ...(publicDownloadsBucket && publicDownloadsOrigin
+    ? { PUBLIC_DOWNLOADS_ORIGIN: publicDownloadsOrigin, PUBLIC_DOWNLOADS_SCOPE: publicDownloadsScope }
+    : {}),
   FEEDBACK_REPORTER_SESSION_ENABLED: reporterSessionEnabled,
 };
 if (reporterSessionActiveKeyVersion) {
