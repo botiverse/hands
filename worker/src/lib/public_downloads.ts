@@ -1,3 +1,5 @@
+import { contentTypeForPresignedAsset } from "./r2_presign";
+
 /**
  * Public download copies of hosted release files, served from a public R2 bucket on a CDN
  * domain (production: `hands-public-downloads` on cdn.hands.build).
@@ -15,6 +17,8 @@
  *     the public copy exists, redirects to it instead of signing a URL.
  *   - The first request for a file that has no public copy yet keeps the signed redirect and
  *     copies the file in the background, so a later request finds it.
+ *   - `prewarmPublicDownloads` (cron) copies the files of recently activated releases ahead of
+ *     the first request, so a new release is on the CDN within one cron interval.
  *   - Copies are removed by `sweepPublicDownloads` (cron) once no release that `/dl` serves by id
  *     references their key: a release hidden, superseded as a QA build, or deleted. Until the
  *     next sweep, and for the CDN's cached copies until they expire (PUBLIC_COPY_CACHE_CONTROL),
@@ -244,6 +248,71 @@ export async function copyToPublicDownloads(
   } finally {
     await env.APK_BUCKET.delete(marker).catch(() => undefined);
   }
+}
+
+/** How far back `prewarmPublicDownloads` looks for activated releases. */
+export const PREWARM_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
+/** Bytes one prewarm run copies at most; the rest waits for the next run. */
+export const PREWARM_MAX_BYTES_PER_RUN = 2 * 1024 * 1024 * 1024;
+/** The files the CDN routes serve: `/dl` targets and checksums, update patches. */
+const PREWARM_KINDS = ["installable", "checksums", "delta-patch"];
+
+export type PublicPrewarmResult = { checked: number; copied: number; bytes: number };
+
+/**
+ * Copy the files of releases activated in the last PREWARM_WINDOW_MS that are in scope and have
+ * no public copy yet, so the first download of a new release already comes from the CDN. Uses
+ * the same copy (and marker) as a request does, one file at a time, up to
+ * PREWARM_MAX_BYTES_PER_RUN per run.
+ */
+export async function prewarmPublicDownloads(
+  env: PublicDownloadsEnv & Pick<Env, "DB">,
+  now: () => number = Date.now,
+): Promise<PublicPrewarmResult> {
+  const result: PublicPrewarmResult = { checked: 0, copied: 0, bytes: 0 };
+  if (!publicDownloadsEnabled(env)) return result;
+  const s = scope(env);
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT ba.r2_key AS key, ba.file_hash AS sha256, ba.size_bytes AS size, ba.filetype,
+            a.slug AS app_slug, ch.slug AS channel_slug
+       FROM releases r
+       JOIN builds b ON b.id = r.build_id
+       JOIN apps a ON a.id = r.app_id
+       JOIN channels ch ON ch.id = r.channel_id
+       JOIN build_assets ba ON ba.build_id = r.build_id
+      WHERE r.status = 'active'
+        AND ${PUBLIC_RELEASE_PREDICATE}
+        AND COALESCE(r.activated_at, r.created_at) >= ?1
+        AND ba.artifact_kind IN (SELECT value FROM json_each(?2))
+        AND ba.r2_key IS NOT NULL
+        AND ba.size_bytes <= ?3
+      ORDER BY COALESCE(r.activated_at, r.created_at) DESC`,
+  ).bind(now() - PREWARM_WINDOW_MS, JSON.stringify(PREWARM_KINDS), PUBLIC_COPY_MAX_BYTES)
+    .all<{ key: string; sha256: string | null; size: number; filetype: string; app_slug: string; channel_slug: string }>();
+  const seen = new Set<string>();
+  for (const row of rows.results ?? []) {
+    if (seen.has(row.key) || !inScope(s, { appSlug: row.app_slug, channelSlug: row.channel_slug })) continue;
+    seen.add(row.key);
+    if (!row.sha256 || !SHA256_HEX.test(row.sha256.toLowerCase())) continue;
+    if (result.bytes + row.size > PREWARM_MAX_BYTES_PER_RUN) break;
+    result.checked += 1;
+    const name = row.key.slice(row.key.lastIndexOf("/") + 1);
+    const asset: PublicAsset = {
+      key: row.key,
+      size: row.size,
+      sha256: row.sha256,
+      contentType: contentTypeForPresignedAsset(row.filetype),
+      contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+    };
+    if (await existingPublicCopyUrl(env, asset)) continue;
+    await copyToPublicDownloads(env, asset, now);
+    if (await existingPublicCopyUrl(env, asset)) {
+      result.copied += 1;
+      result.bytes += row.size;
+    }
+  }
+  if (result.copied > 0) console.log("public download copies prewarmed", { copied: result.copied, bytes: result.bytes });
+  return result;
 }
 
 export type PublicSweepResult = { checked: number; removed: number };

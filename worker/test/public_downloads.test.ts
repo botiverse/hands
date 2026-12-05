@@ -3,6 +3,7 @@ import {
   PUBLIC_COPY_CACHE_CONTROL,
   PUBLIC_COPY_MAX_BYTES,
   copyToPublicDownloads,
+  prewarmPublicDownloads,
   publicKeyFor,
   sweepPublicDownloads,
 } from "../src/lib/public_downloads";
@@ -440,5 +441,75 @@ describe("signed /public/r2 URLs with public copies", () => {
     }
     const all = await call({ hands, pub, signedScope: "*", served: [{ app_slug: "raft-android", channel_slug: "main" }] });
     expect(all.response.headers.get("location")).toBe(`${ORIGIN}/${APK_KEY}`);
+  });
+});
+
+describe("prewarmPublicDownloads", () => {
+  type Row = { key: string; sha256: string | null; size: number; filetype: string; app_slug: string; channel_slug: string };
+
+  function env(hands: FakeBucket, pub: FakeBucket, rows: Row[], scope = "*") {
+    const queries: unknown[][] = [];
+    return {
+      queries,
+      env: {
+        APK_BUCKET: hands as unknown as R2Bucket,
+        PUBLIC_DOWNLOADS: pub as unknown as R2Bucket,
+        PUBLIC_DOWNLOADS_ORIGIN: ORIGIN,
+        PUBLIC_DOWNLOADS_SCOPE: scope,
+        DB: {
+          prepare(sql: string) {
+            const statement = {
+              bind: (...args: unknown[]) => {
+                expect(sql).toContain("r.status = 'active'");
+                queries.push(args);
+                return statement;
+              },
+              all: async () => ({ results: rows }),
+            };
+            return statement;
+          },
+        } as unknown as D1Database,
+      },
+    };
+  }
+
+  const row = (key: string, extra: Partial<Row> = {}): Row => ({
+    key, sha256: SHA, size: BYTES.length, filetype: "binary", app_slug: "raft-computer-cli", channel_slug: "main", ...extra,
+  });
+
+  it("copies files of recent in-scope releases that have no copy, once", async () => {
+    const other = "apps/app-1/b-2/raft-android.apk";
+    const hands = bucketWith({ [KEY]: BYTES, [other]: BYTES });
+    const pub = new FakeBucket();
+    const { env: e, queries } = env(hands, pub, [row(KEY), row(KEY, { channel_slug: "alpha" }), row(other, { filetype: "apk" })]);
+
+    const first = await prewarmPublicDownloads(e, () => 10_000_000_000);
+    expect(first).toEqual({ checked: 2, copied: 2, bytes: 2 * BYTES.length });
+    expect(queries[0]?.[0]).toBe(10_000_000_000 - 3 * 24 * 60 * 60 * 1000);
+    expect(pub.objects.get(PUBLIC_KEY)?.httpMetadata).toEqual({
+      contentType: "application/octet-stream", contentDisposition: DISPOSITION, cacheControl: PUBLIC_COPY_CACHE_CONTROL,
+    });
+    expect(pub.objects.get(other)?.httpMetadata?.contentType).toBe("application/vnd.android.package-archive");
+
+    pub.puts = [];
+    const second = await prewarmPublicDownloads(e);
+    expect(second.copied).toBe(0);
+    expect(pub.puts).toEqual([]);
+  });
+
+  it("skips releases out of scope, files without a SHA-256, and stops at the byte budget", async () => {
+    const hands = bucketWith({ [KEY]: BYTES });
+    const pub = new FakeBucket();
+    const scoped = env(hands, pub, [row(KEY)], "raft-computer-cli/alpha");
+    expect(await prewarmPublicDownloads(scoped.env)).toEqual({ checked: 0, copied: 0, bytes: 0 });
+    const noHash = env(hands, pub, [row(KEY, { sha256: null })]);
+    expect(await prewarmPublicDownloads(noHash.env)).toEqual({ checked: 0, copied: 0, bytes: 0 });
+    const huge = env(hands, pub, [row(KEY, { size: 3 * 1024 * 1024 * 1024 })]);
+    expect(await prewarmPublicDownloads(huge.env)).toEqual({ checked: 0, copied: 0, bytes: 0 });
+    expect(pub.objects.size).toBe(0);
+
+    const off = env(hands, pub, [row(KEY)], "");
+    expect(await prewarmPublicDownloads(off.env)).toEqual({ checked: 0, copied: 0, bytes: 0 });
+    expect(off.queries).toHaveLength(0);
   });
 });

@@ -1,5 +1,5 @@
 import { handleGetPlayReviewStatus } from "./routes/play_review_status";
-import { sweepPublicDownloads } from "./lib/public_downloads";
+import { prewarmPublicDownloads, sweepPublicDownloads } from "./lib/public_downloads";
 import { handleDeleteHarmonyAgcCertificates, handleListHarmonyAgcCertificates, handleCreateHarmonySigningJob, handleGetHarmonySigningJob, handleRunHarmonySigningJob, handleAddHarmonyDevices, handleCreateHarmonyIdentity, handleCreateHarmonyProfile, handleEnsureHarmonyAgcApp, handleListHarmonyDevices, handleListHarmonyIdentities, handleListHarmonyProfiles } from "./routes/harmony_signing";
 import { handleCreateFeedbackRule, handleDeleteFeedbackRule, handleListFeedbackRules, handlePreviewFeedbackRule, handleUpdateFeedbackRule } from "./routes/feedback_rules";
 import { jsonBodyLimit } from "./middleware/json_body_limit";
@@ -1725,6 +1725,9 @@ export async function scheduled(
     sweepPendingCrashAlerts(env, scheduledTime).catch(() => undefined),
     sweepPublicDownloads(env).catch((error) => {
       console.warn("public download sweep failed", { error: error instanceof Error ? error.message : String(error) });
+    }),
+    prewarmPublicDownloads(env).catch((error) => {
+      console.warn("public download prewarm failed", { error: error instanceof Error ? error.name : typeof error });
     }),
   ]).then(() => undefined));
 }
