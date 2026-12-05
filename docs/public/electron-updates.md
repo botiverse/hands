@@ -113,15 +113,32 @@ A static `import { autoUpdater } from "electron-updater"` is fine when the main
 process is bundled or compiled to CommonJS. Under native ESM it fails at load.
 
 The SDK makes no network calls of its own and sends no telemetry. `onEvent`
-receives closed codes and numbers. The only free text is `detail`, which names
-the file that failed and is meant for the local log:
+receives closed codes, numbers and hashes. The only free text is `detail`,
+which is meant for the local log: the file that failed, the error's message,
+or Squirrel's message for `install_rejected`.
 
 | `type` | Fields | When |
 |---|---|---|
-| `unavailable` | `reason`: `unsupported_platform` or `updater_internals` | At start: not macOS, a runtime without zstd dictionaries, or an electron-updater without the methods the hook needs. Updates work as before. |
+| `unavailable` | `reason`: `unsupported_platform`, `updater_internals` or `rosetta` | At start: not macOS, a runtime without zstd dictionaries, an electron-updater without the methods the hook needs, or an x64 copy running under Rosetta (electron-updater's own download then moves it to arm64). Updates work as before. |
 | `started` | `from`, `to`, `arch`, `bytes` | The patch download begins. |
-| `built` | `from`, `to`, `arch`, `bytes`, `downloadMs`, `buildMs` | The zip was rebuilt and handed to Squirrel. |
-| `fallback` | `from`, `to`, `arch`, `reason`, `bytesDownloaded`, `detail?` | The patch was not used; electron-updater's own download follows. |
+| `downloaded` | `from`, `to`, `arch`, `bytes`, `downloadMs` | The patch is downloaded; building the zip starts. |
+| `built` | `from`, `to`, `arch`, `bytes`, `downloadMs`, `buildMs`, `zipBytes`, `zipSha512` | The zip was rebuilt and handed to Squirrel. `zipSha512` is base64, as in the feed; the zip is stored, so its hash differs on every build. |
+| `fallback` | `from`, `to`, `arch`, `reason`, `phase`, `bytesDownloaded`, `detail?`, `interrupt?`, `httpStatus?`, `zipBytes?`, `zipSha512?` | The patch was not used; electron-updater's own download follows. |
+
+`phase` says how far the patch got:
+
+| Phase | Meaning |
+|---|---|
+| `skipped` | Not tried, nothing downloaded (`base_universal`, `no_patch`). |
+| `download` | The attempt failed before the patch was downloaded. |
+| `build` | The patch was downloaded; building the zip, or handing it to electron-updater, failed. |
+| `install` | Squirrel.Mac refused the built update (`install_rejected`). |
+
+On `download_failed`, `interrupt` classes why the download did not finish
+(`stalled`, `timeout`, `network`, `connection_reset`, `tls`, `proxy`,
+`http_status`, `disk`, `permission`, `integrity` or `unknown`) and `httpStatus`
+is the HTTP status (400-599) when the error carried one. On `install_rejected`,
+`zipBytes` and `zipSha512` describe the refused zip.
 
 `reason` is one of:
 
@@ -135,6 +152,7 @@ the file that failed and is meant for the local log:
 | `unsupported_format` | A patch format this SDK does not read. |
 | `download_failed` | The patch download failed. |
 | `install_rejected` | Squirrel.Mac refused the patched update. |
+| `no_patch` | The feed has no release zip for this architecture to build. Nothing was downloaded. |
 | `other` | Anything else, for example the hand-off to Squirrel failing. |
 
 A version whose patch failed is not tried again while the app runs. A
@@ -146,13 +164,14 @@ Options:
 | Option | Default | |
 |---|---|---|
 | `onEvent` | none | Event callback (above). Exceptions it throws are ignored. |
-| `redownloadOnReject` | `true` | When Squirrel.Mac reports an error for a patched update, emit `install_rejected` and call `autoUpdater.downloadUpdate()`, which downloads the release in full. Set `false` if the app watches Squirrel itself; it then calls `patches.reject(version)` before downloading again. |
+| `redownloadOnReject` | `true` | When Squirrel.Mac reports an error for a patched update, emit `install_rejected` and call `autoUpdater.downloadUpdate()`, which downloads the release in full. Set `false` if the app watches Squirrel itself; it then calls `patches.reject(version, message)` before downloading again, with Squirrel's error message (passed on as the fallback's `detail`). |
 | `version` | `autoUpdater.currentVersion` | The running version, as in the feed's `from`. |
 | `arch` | `process.arch` | |
 | `appBundle` | the `.app` of `process.execPath` | The installed bundle the patch starts from. It is only read. |
 | `isUpdateFile` | name ends in `-${arch}.zip` | Which of the release's files is this architecture's zip. |
+| `runningUnderARM64Translation` | Electron's `app.runningUnderARM64Translation`, else `sysctl.proc_translated` | Whether this copy runs under Rosetta. If so, patches stay off (`unavailable` / `rosetta`). |
 
-The returned object has `enabled`, `patched(version)`, `reject(version)` and
+The returned object has `enabled`, `patched(version)`, `reject(version, message?)` and
 `dispose()` (which puts electron-updater's own download back).
 
 ### How the client hooks in

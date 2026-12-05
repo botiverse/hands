@@ -162,7 +162,10 @@ for (const pkg of ["electron-updater-6.3.9", "electron-updater"]) {
       assert.equal(got.bytes.toString("latin1", 0, 4), "PK\u0003\u0004");
       assert.equal(got.contentLength, got.bytes.length);
       assert.ok(env.patch.patched("1.1.0"));
-      assert.deepEqual(env.events.map((e) => e.type), ["started", "built"]);
+      assert.deepEqual(env.events.map((e) => e.type), ["started", "downloaded", "built"]);
+      const built = env.events[2] as Extract<PatchEvent, { type: "built" }>;
+      assert.equal(built.zipBytes, got.bytes.length, "the zip Squirrel received");
+      assert.equal(built.zipSha512, b64(got.bytes));
     });
 
     it("reuses the zip built for a version on the next check instead of patching again", async () => {
@@ -184,7 +187,7 @@ for (const pkg of ["electron-updater-6.3.9", "electron-updater"]) {
       await waitFor(() => squirrel.received.length >= 3);
       assert.ok(env.feedRequests.length >= 3, "each check fetched the feed");
       assert.deepEqual(env.downloads, ["p.patch"], "neither the patch nor the release zip is downloaded again");
-      assert.deepEqual(env.events.map((e) => e.type), ["started", "built"], "the zip is built once");
+      assert.deepEqual(env.events.map((e) => e.type), ["started", "downloaded", "built"], "the zip is built once");
       assert.equal(squirrel.received.length, 3);
       for (const got of squirrel.received) assert.deepEqual(got.bytes, squirrel.received[0]!.bytes);
       assert.ok(env.patch.patched("1.1.0"));
@@ -210,6 +213,11 @@ for (const pkg of ["electron-updater-6.3.9", "electron-updater"]) {
       assert.equal(squirrel.received.length, 2);
       assert.deepEqual(squirrel.received[1]!.bytes, env.releaseZip);
       assert.deepEqual(env.events.filter((e) => e.type === "fallback").map((e) => (e as { reason: string }).reason), ["install_rejected"]);
+      const rejected = env.events.find((e) => e.type === "fallback") as Extract<PatchEvent, { type: "fallback" }>;
+      assert.equal(rejected.phase, "install");
+      assert.equal(rejected.detail, "Code signature did not pass validation", "Squirrel's message, for the local log");
+      assert.equal(rejected.zipBytes, squirrel.received[0]!.bytes.length);
+      assert.equal(rejected.zipSha512, b64(squirrel.received[0]!.bytes));
       assert.ok(errors.length >= 1, "the app still sees Squirrel's error");
     });
   });
