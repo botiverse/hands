@@ -17,8 +17,9 @@ import { contentTypeForPresignedAsset } from "./r2_presign";
  *     the public copy exists, redirects to it instead of signing a URL.
  *   - The first request for a file that has no public copy yet keeps the signed redirect and
  *     copies the file in the background, so a later request finds it.
- *   - `prewarmPublicDownloads` (cron) copies the files of recently activated releases ahead of
- *     the first request, so a new release is on the CDN within one cron interval.
+ *   - When a release goes live, `enqueueReleasePrewarm` queues it and the queue consumer copies its
+ *     files ahead of the first request. The cron runs the same copy over recently activated
+ *     releases as a fallback for messages that ran out of retries.
  *   - Copies are removed by `sweepPublicDownloads` (cron) once no release that `/dl` serves by id
  *     references their key: a release hidden, superseded as a QA build, or deleted. Until the
  *     next sweep, and for the CDN's cached copies until they expire (PUBLIC_COPY_CACHE_CONTROL),
@@ -65,7 +66,11 @@ export type PublicDownloadsEnv = Pick<Env, "APK_BUCKET"> & {
    * from public copies, within PUBLIC_DOWNLOADS_SCOPE. Same format; empty or unset: none.
    */
   PUBLIC_DOWNLOADS_SIGNED_SCOPE?: string;
+  /** Queue that copies a release's files when it goes live (`enqueueReleasePrewarm`). */
+  PUBLIC_DOWNLOADS_QUEUE?: Queue<PublicDownloadsQueueMessage>;
 };
+
+export type PublicDownloadsQueueMessage = { kind: "prewarm-release"; release_id: string };
 
 /** `sha256` is the asset's declared SHA-256 (hex): the copy is checked against it. */
 export type PublicAsset = { key: string; size: number; sha256: string; contentType: string; contentDisposition: string };
@@ -250,28 +255,31 @@ export async function copyToPublicDownloads(
   }
 }
 
-/** How far back `prewarmPublicDownloads` looks for activated releases. */
+/** How far back the cron fallback of `prewarmPublicDownloads` looks for activated releases. */
 export const PREWARM_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
-/** Bytes one prewarm run copies at most; the rest waits for the next run. */
+/** Bytes one cron fallback run copies at most; the rest waits for the next run. */
 export const PREWARM_MAX_BYTES_PER_RUN = 2 * 1024 * 1024 * 1024;
 /** The files the CDN routes serve: `/dl` targets and checksums, update patches. */
 const PREWARM_KINDS = ["installable", "checksums", "delta-patch"];
 
-export type PublicPrewarmResult = { checked: number; copied: number; bytes: number };
+export type PublicPrewarmResult = { checked: number; copied: number; failed: number; bytes: number };
 
 /**
- * Copy the files of releases activated in the last PREWARM_WINDOW_MS that are in scope and have
- * no public copy yet, so the first download of a new release already comes from the CDN. Uses
- * the same copy (and marker) as a request does, one file at a time, up to
- * PREWARM_MAX_BYTES_PER_RUN per run.
+ * Copy files that releases `/dl` serves have no public copy of yet, so the first download
+ * already comes from the CDN: with `releaseId`, every file of that release; without, the files
+ * of releases activated in the last PREWARM_WINDOW_MS, up to PREWARM_MAX_BYTES_PER_RUN (cron).
+ * Out-of-scope releases are skipped. Uses the same copy (and marker) as a request does, one
+ * file at a time. `failed` counts files still without a copy afterwards.
  */
 export async function prewarmPublicDownloads(
   env: PublicDownloadsEnv & Pick<Env, "DB">,
-  now: () => number = Date.now,
+  options: { releaseId?: string; now?: () => number } = {},
 ): Promise<PublicPrewarmResult> {
-  const result: PublicPrewarmResult = { checked: 0, copied: 0, bytes: 0 };
+  const result: PublicPrewarmResult = { checked: 0, copied: 0, failed: 0, bytes: 0 };
   if (!publicDownloadsEnabled(env)) return result;
+  const now = options.now ?? Date.now;
   const s = scope(env);
+  const byRelease = options.releaseId !== undefined;
   const rows = await env.DB.prepare(
     `SELECT DISTINCT ba.r2_key AS key, ba.file_hash AS sha256, ba.size_bytes AS size, ba.filetype,
             a.slug AS app_slug, ch.slug AS channel_slug
@@ -280,21 +288,20 @@ export async function prewarmPublicDownloads(
        JOIN apps a ON a.id = r.app_id
        JOIN channels ch ON ch.id = r.channel_id
        JOIN build_assets ba ON ba.build_id = r.build_id
-      WHERE r.status = 'active'
+      WHERE ${byRelease ? "r.id = ?1" : "r.status = 'active' AND COALESCE(r.activated_at, r.created_at) >= ?1"}
         AND ${PUBLIC_RELEASE_PREDICATE}
-        AND COALESCE(r.activated_at, r.created_at) >= ?1
         AND ba.artifact_kind IN (SELECT value FROM json_each(?2))
         AND ba.r2_key IS NOT NULL
         AND ba.size_bytes <= ?3
       ORDER BY COALESCE(r.activated_at, r.created_at) DESC`,
-  ).bind(now() - PREWARM_WINDOW_MS, JSON.stringify(PREWARM_KINDS), PUBLIC_COPY_MAX_BYTES)
+  ).bind(byRelease ? options.releaseId : now() - PREWARM_WINDOW_MS, JSON.stringify(PREWARM_KINDS), PUBLIC_COPY_MAX_BYTES)
     .all<{ key: string; sha256: string | null; size: number; filetype: string; app_slug: string; channel_slug: string }>();
   const seen = new Set<string>();
   for (const row of rows.results ?? []) {
     if (seen.has(row.key) || !inScope(s, { appSlug: row.app_slug, channelSlug: row.channel_slug })) continue;
     seen.add(row.key);
     if (!row.sha256 || !SHA256_HEX.test(row.sha256.toLowerCase())) continue;
-    if (result.bytes + row.size > PREWARM_MAX_BYTES_PER_RUN) break;
+    if (!byRelease && result.bytes + row.size > PREWARM_MAX_BYTES_PER_RUN) break;
     result.checked += 1;
     const name = row.key.slice(row.key.lastIndexOf("/") + 1);
     const asset: PublicAsset = {
@@ -309,10 +316,49 @@ export async function prewarmPublicDownloads(
     if (await existingPublicCopyUrl(env, asset)) {
       result.copied += 1;
       result.bytes += row.size;
+    } else {
+      result.failed += 1;
     }
   }
-  if (result.copied > 0) console.log("public download copies prewarmed", { copied: result.copied, bytes: result.bytes });
+  if (result.copied > 0 || result.failed > 0) {
+    console.log("public download copies prewarmed", { copied: result.copied, failed: result.failed, bytes: result.bytes });
+  }
   return result;
+}
+
+/** Queue a release that just went live for copying. Never throws: the cron is the fallback. */
+export async function enqueueReleasePrewarm(env: PublicDownloadsEnv, releaseId: string): Promise<void> {
+  if (!publicDownloadsEnabled(env) || !env.PUBLIC_DOWNLOADS_QUEUE) return;
+  try {
+    await env.PUBLIC_DOWNLOADS_QUEUE.send({ kind: "prewarm-release", release_id: releaseId });
+  } catch (error) {
+    console.warn("public download prewarm enqueue failed", { error: errorName(error) });
+  }
+}
+
+/** Retry delay for a release whose files did not all copy (another request may hold the marker). */
+const PREWARM_RETRY_DELAY_SECONDS = 150;
+
+/** Consumer of PUBLIC_DOWNLOADS_QUEUE: copy each queued release's files, retry what failed. */
+export async function handlePublicDownloadsQueue(
+  batch: MessageBatch<PublicDownloadsQueueMessage>,
+  env: PublicDownloadsEnv & Pick<Env, "DB">,
+): Promise<void> {
+  for (const message of batch.messages) {
+    const releaseId = message.body?.kind === "prewarm-release" ? message.body.release_id : undefined;
+    if (typeof releaseId !== "string" || releaseId.length === 0) {
+      message.ack();
+      continue;
+    }
+    try {
+      const result = await prewarmPublicDownloads(env, { releaseId });
+      if (result.failed > 0) message.retry({ delaySeconds: PREWARM_RETRY_DELAY_SECONDS });
+      else message.ack();
+    } catch (error) {
+      console.warn("public download prewarm failed", { error: errorName(error) });
+      message.retry({ delaySeconds: PREWARM_RETRY_DELAY_SECONDS });
+    }
+  }
 }
 
 export type PublicSweepResult = { checked: number; removed: number };

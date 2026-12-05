@@ -319,6 +319,8 @@ declare global {
     /** `*` or a comma list of `app-slug/channel-slug` whose releases get public copies. */
     PUBLIC_DOWNLOADS_SCOPE?: string;
     PUBLIC_DOWNLOADS_SIGNED_SCOPE?: string;
+    /** Queue copying a release's files to PUBLIC_DOWNLOADS when it goes live. */
+    PUBLIC_DOWNLOADS_QUEUE?: Queue<import("./src/lib/public_downloads").PublicDownloadsQueueMessage>;
     SHARE_STATS_SALT?: string;
     // AES-GCM key material for encrypting per-app App Store Connect .p8 keys
     // (see lib/asc_credentials.ts). Set via `wrangler secret put ASC_CRED_ENC_KEY`.

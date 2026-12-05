@@ -207,6 +207,40 @@ describe("release human-approval gate (task #239)", () => {
     expect(pending.n).toBe(0);
   });
 
+  it("queues a published release for copying to the CDN; a held publish queues nothing", async () => {
+    async function publish(releaseId: string, token: string) {
+      const { sqlite, env } = environment();
+      seedBase(sqlite, { gated: true });
+      seedDraftRelease(sqlite, releaseId);
+      await seedHumanSession(sqlite, HUMAN);
+      await seedAgentToken(sqlite, AGENT);
+      const sent: unknown[] = [];
+      const background: Promise<unknown>[] = [];
+      const exec = { waitUntil: (p: Promise<unknown>) => background.push(p) } as unknown as ExecutionContext;
+      const res = await app().request(
+        `/api/apps/app1/releases/${releaseId}/publish`,
+        { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" },
+        {
+          ...env,
+          PUBLIC_DOWNLOADS: {} as R2Bucket,
+          PUBLIC_DOWNLOADS_ORIGIN: "https://cdn.hands.build",
+          PUBLIC_DOWNLOADS_SCOPE: "*",
+          PUBLIC_DOWNLOADS_QUEUE: { send: async (body: unknown) => { sent.push(body); } },
+        },
+        exec,
+      );
+      await Promise.allSettled(background);
+      return { status: res.status, sent };
+    }
+
+    const held = await publish("relQA", AGENT);
+    expect(held.status).toBe(202);
+    expect(held.sent).toEqual([]);
+    const published = await publish("relQ", HUMAN);
+    expect(published.status).toBe(200);
+    expect(published.sent).toEqual([{ kind: "prewarm-release", release_id: "relQ" }]);
+  });
+
   it("agent publish on an ungated app publishes directly", async () => {
     const { sqlite, env } = environment();
     seedBase(sqlite, { gated: false });

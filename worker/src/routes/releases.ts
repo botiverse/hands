@@ -7,6 +7,7 @@ import { generateDeltaPatchesForBuild } from "./delta";
 import { requestOrigin } from "../lib/origin";
 import { parseReleaseNotes, stringifyReleaseNotes, type ReleaseNotes } from "../lib/release_notes";
 import { presignR2DownloadUrl } from "../lib/r2_presign";
+import { enqueueReleasePrewarm } from "../lib/public_downloads";
 import { generateSignedR2Url } from "./public_v2";
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
@@ -1740,6 +1741,7 @@ export async function handleCreateRelease(c: AdminContext) {
     }
     const id = await createRelease(c.env.DB, appId, body, currentActor(c));
     const status = releaseStatus(body.status);
+    if (status === "active") c.executionCtx?.waitUntil(enqueueReleasePrewarm(c.env, id));
     // release:new fires only when the release is actually live; drafts get
     // their own QA-trigger event.
     const orgId = status === "active" ? await appOwningOrgId(c.env.DB, appId) : null;
@@ -2703,6 +2705,8 @@ async function executeReleasePublish(
     return releaseRevisionConflictResponse(c, expectedRevision, currentRevision);
   }
 
+  // Copy the release's files to the CDN before its first download (lib/public_downloads.ts).
+  c.executionCtx?.waitUntil(enqueueReleasePrewarm(c.env, releaseId));
   const orgId = await appOwningOrgId(c.env.DB, appId);
   if (orgId) {
     c.executionCtx?.waitUntil(

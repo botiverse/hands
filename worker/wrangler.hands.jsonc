@@ -80,7 +80,10 @@
   // account (wrangler queues create hands-webhook-deliveries).
   "queues": {
     "producers": [
-      { "binding": "WEBHOOK_QUEUE", "queue": "hands-webhook-deliveries" }
+      { "binding": "WEBHOOK_QUEUE", "queue": "hands-webhook-deliveries" },
+      // Releases to copy to the public downloads bucket when they go live
+      // (src/lib/public_downloads.ts). Name must match PUBLIC_DOWNLOADS_QUEUE_NAME in index.ts.
+      { "binding": "PUBLIC_DOWNLOADS_QUEUE", "queue": "hands-public-downloads" }
     ],
     "consumers": [
       {
@@ -91,6 +94,13 @@
         // cron), and a busy one amortises per-message overhead.
         "max_batch_timeout": 5,
         "max_retries": 3
+      },
+      {
+        "queue": "hands-public-downloads",
+        // One release per invocation: copying a release can take minutes.
+        "max_batch_size": 1,
+        "max_batch_timeout": 5,
+        "max_retries": 5
       }
     ]
   },

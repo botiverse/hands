@@ -147,6 +147,10 @@ jobs:
           if ! pnpm exec wrangler queues list 2>/dev/null | grep -q 'hands-webhook-deliveries'; then
             pnpm exec wrangler queues create "hands-webhook-deliveries"
           fi
+          # Releases to copy to the public downloads bucket when they go live.
+          if ! pnpm exec wrangler queues list 2>/dev/null | grep -q 'hands-public-downloads'; then
+            pnpm exec wrangler queues create "hands-public-downloads"
+          fi
 
       # Pre-apply census for the 0068 build_assets_legacy DROP. The migration guards
       # itself with an in-file CHECK that aborts before the DROP if any legacy row's
