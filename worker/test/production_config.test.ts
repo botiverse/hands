@@ -221,7 +221,7 @@ test("production config binds the public downloads bucket apart from the Hands b
       { binding: "PUBLIC_DOWNLOADS", bucket_name: "hands-public-downloads" },
     ]);
     assert.equal(config.vars.PUBLIC_DOWNLOADS_ORIGIN, "https://cdn.hands.build");
-    assert.equal(config.vars.PUBLIC_DOWNLOADS_SCOPE, "raft-computer-installer/alpha,raft-computer-cli/alpha");
+    assert.equal(config.vars.PUBLIC_DOWNLOADS_SCOPE, "*");
   } finally {
     fixture.cleanup();
   }

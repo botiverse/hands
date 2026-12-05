@@ -120,11 +120,9 @@ r2.bucket_name = required("HANDS_R2_BUCKET_NAME");
 // because a custom domain makes a whole bucket public; the Hands bucket must stay private.
 const publicDownloadsBucket = (process.env.HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME ?? "hands-public-downloads").trim();
 const publicDownloadsOrigin = (process.env.HANDS_PUBLIC_DOWNLOADS_ORIGIN ?? "https://cdn.hands.build").trim();
-// Which releases get public copies: `*` or `app-slug/channel-slug,...`. Rolled out per app
-// and channel first, so a client can be checked against the CDN before every download moves.
-const publicDownloadsScope = (
-  process.env.HANDS_PUBLIC_DOWNLOADS_SCOPE ?? "raft-computer-installer/alpha,raft-computer-cli/alpha"
-).trim();
+// Which releases get public copies: `*` or `app-slug/channel-slug,...`. A list narrows a
+// rollout (or a rollback) to some apps and channels; empty turns public copies off.
+const publicDownloadsScope = (process.env.HANDS_PUBLIC_DOWNLOADS_SCOPE ?? "*").trim();
 if (publicDownloadsScope && publicDownloadsScope !== "*"
   && !publicDownloadsScope.split(",").every((entry) => /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9_-]*$/.test(entry.trim()))) {
   throw new Error("HANDS_PUBLIC_DOWNLOADS_SCOPE must be * or a comma list of app-slug/channel-slug");

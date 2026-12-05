@@ -15,7 +15,7 @@ Hosted files of public releases are copied to a public R2 bucket and served from
 
 `render-production-config.mjs` binds the bucket. `HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME`, `HANDS_PUBLIC_DOWNLOADS_ORIGIN` and `HANDS_PUBLIC_DOWNLOADS_SCOPE` override the defaults.
 
-- `PUBLIC_DOWNLOADS_SCOPE` controls which releases get public copies. It is either `*` (all releases) or a comma-separated list of `app-slug/channel-slug` pairs. The default list in the render script is the current rollout step.
+- `PUBLIC_DOWNLOADS_SCOPE` controls which releases get public copies. It is either `*` (all releases) or a comma-separated list of `app-slug/channel-slug` pairs. The default is `*`. A list narrows a rollout or a rollback to some apps and channels.
 - An empty origin or an empty scope turns the feature off: `/dl` goes back to signed redirects and the sweep stops.
 - Narrowing the scope makes the next sweep delete copies that now fall outside it.
 
