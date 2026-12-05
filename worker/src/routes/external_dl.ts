@@ -30,8 +30,14 @@
 import type { Context } from "hono";
 import { usesHostedAssets } from "../lib/release_resolver";
 import { resolvePublicChannelSlug } from "../lib/public_channel";
-import { presignR2DownloadUrl } from "../lib/r2_presign";
+import { contentTypeForPresignedAsset, presignR2DownloadUrl } from "../lib/r2_presign";
 import { readR2WithRetry } from "../lib/r2_read_retry";
+import {
+  PUBLIC_RELEASE_PREDICATE,
+  copyToPublicDownloads,
+  existingPublicCopyUrl,
+  publicDownloadsEnabled,
+} from "../lib/public_downloads";
 
 type DlTargetRow = {
   target: string;
@@ -126,6 +132,23 @@ async function serveHostedAsset(
   const filename = asset.r2_key.split("/").pop() || `${target}.${asset.filetype}`;
   const contentDisposition = `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`;
 
+  // A public copy on the CDN domain (lib/public_downloads.ts) answers instead of a signed URL.
+  // The release checks above have already passed; without the copy, this request keeps the
+  // signed redirect and starts the copy for later requests.
+  const publicAsset = {
+    key: asset.r2_key,
+    size: asset.size_bytes,
+    contentType: contentTypeForPresignedAsset(asset.filetype),
+    contentDisposition,
+  };
+  if (publicDownloadsEnabled(c.env)) {
+    const publicUrl = await existingPublicCopyUrl(c.env, publicAsset);
+    if (publicUrl) {
+      return new Response(null, { status: 302, headers: { location: publicUrl, ...noStore } });
+    }
+    if (c.req.method === "GET") runInBackground(c, copyToPublicDownloads(c.env, publicAsset));
+  }
+
   const configuredTtl = Number(c.env.R2_PRESIGNED_DOWNLOAD_TTL_SECONDS ?? c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
   const directUrl = await presignR2DownloadUrl(c.env, {
     key: asset.r2_key,
@@ -187,13 +210,7 @@ export async function handleExternalReleaseDl(c: Context<{ Bindings: Env }>) {
      JOIN apps a ON a.id = r.app_id
      JOIN builds b ON b.id = r.build_id
      WHERE a.slug = ?1 AND r.id = ?2
-       AND (
-         r.status = 'active'
-         OR (
-           r.status = 'superseded' AND r.hidden = 0
-           AND b.product_type != 'ios-simulator-qa' AND b.release_type != 'qa'
-         )
-       )`,
+       AND ${PUBLIC_RELEASE_PREDICATE}`,
   )
     .bind(slug, releaseId)
     .first<{ id: string; build_id: string }>();
@@ -238,6 +255,15 @@ export async function handleExternalReleaseDl(c: Context<{ Bindings: Env }>) {
     return new Response(null, { status: 302, headers: { location: url, ...noStore } });
   }
   return new Response(null, { status: 302, headers: { location: row.source_url, ...noStore } });
+}
+
+/** Keep `work` running after the response; outside a Worker request (tests) just let it run. */
+function runInBackground(c: Context<{ Bindings: Env }>, work: Promise<unknown>): void {
+  try {
+    c.executionCtx.waitUntil(work);
+  } catch {
+    void work;
+  }
 }
 
 /**

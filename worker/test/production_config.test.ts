@@ -33,6 +33,8 @@ function render(extraEnv: Record<string, string> = {}) {
   }
   delete inheritedEnv.HANDS_PLAY_RELEASE_SERVICE_NAME;
   delete inheritedEnv.HANDS_PLAY_CRED_ENC_ACTIVE_KEY_VERSION;
+  delete inheritedEnv.HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME;
+  delete inheritedEnv.HANDS_PUBLIC_DOWNLOADS_ORIGIN;
   const result = spawnSync(process.execPath, [renderScript, "--output", output], {
     cwd: workerDir,
     encoding: "utf8",
@@ -206,4 +208,42 @@ test("the deploy job stays bound to its environment", () => {
   const workflow = readFileSync(resolve(repositoryDir, ".github/workflows/deploy-hands-server.yml"), "utf8");
   assert.match(workflow, /^  deploy:$/m);
   assert.match(workflow, /^    environment: reporter-session-production$/m);
+});
+
+test("production config binds the public downloads bucket apart from the Hands bucket", () => {
+  const fixture = render();
+  try {
+    assert.equal(fixture.result.status, 0, fixture.result.stderr);
+    const config = JSON.parse(readFileSync(fixture.output, "utf8"));
+    assert.deepEqual(config.r2_buckets, [
+      { binding: "APK_BUCKET", bucket_name: "hands-test-artifacts" },
+      { binding: "PUBLIC_DOWNLOADS", bucket_name: "hands-public-downloads" },
+    ]);
+    assert.equal(config.vars.PUBLIC_DOWNLOADS_ORIGIN, "https://cdn.hands.build");
+  } finally {
+    fixture.cleanup();
+  }
+
+  const off = render({ HANDS_PUBLIC_DOWNLOADS_ORIGIN: "" });
+  try {
+    assert.equal(off.result.status, 0, off.result.stderr);
+    const config = JSON.parse(readFileSync(off.output, "utf8"));
+    assert.deepEqual(config.r2_buckets.map((b: { binding: string }) => b.binding), ["APK_BUCKET"]);
+    assert.equal("PUBLIC_DOWNLOADS_ORIGIN" in config.vars, false);
+  } finally {
+    off.cleanup();
+  }
+
+  for (const [env, message] of [
+    [{ HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME: "hands-test-artifacts" }, /must not be the Hands bucket/],
+    [{ HANDS_PUBLIC_DOWNLOADS_ORIGIN: "https://cdn.hands.build/x" }, /https origin without a path/],
+  ] as const) {
+    const bad = render(env);
+    try {
+      assert.notEqual(bad.result.status, 0);
+      assert.match(bad.result.stderr, message);
+    } finally {
+      bad.cleanup();
+    }
+  }
 });

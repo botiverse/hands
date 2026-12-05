@@ -88,7 +88,7 @@ function r2Endpoint(env: Env): string {
   return `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`;
 }
 
-function contentTypeForPresignedAsset(filetype: string): string {
+export function contentTypeForPresignedAsset(filetype: string): string {
   switch (filetype) {
     case "apk":
       return "application/vnd.android.package-archive";
