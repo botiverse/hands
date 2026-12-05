@@ -2,7 +2,7 @@ import { recordAgcPackageTransition, type AgcMarketPackage } from "./agc_package
 import { getAgcCompileStatus, AGC_PACKAGE_OK, AGC_PACKAGE_FAILED, getAgcTestVersionStatus, assessAgcTestVersionStatus, agcTestVersionSnapshot, loadAgcBuildExpectation } from "./agc_api";
 import { recordAgcTransition, type AgcSubmission } from "./agc_events";
 import { resolveAgcAppAuth } from "../routes/agc_testing";
-import { enqueueDueDeliveries } from "../routes/webhooks";
+import { enqueueRecentDeliveries } from "../routes/webhooks";
 /** Bounded, read-only provider calls. Never upload, bind, submit or invite.
  * Timestamp CAS rotates submissions and claims once per five-minute slot. */
 export async function pollAgcInvitations(env: Env, now = Date.now()) {
@@ -50,5 +50,5 @@ export async function pollAgcInvitations(env: Env, now = Date.now()) {
       if (next) await recordAgcPackageTransition(env.DB,pkg,next,{observed:true},now);
     } catch { console.warn("hands_agc_package_poll_failure", JSON.stringify({code:"provider_state_unavailable"})); }
   }
-  await enqueueDueDeliveries(env, Date.now()).catch(() => 0);
+  await enqueueRecentDeliveries(env).catch(() => 0);
 }

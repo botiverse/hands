@@ -18,8 +18,12 @@
  *   build:succeeded     - build parsing succeeded
  *   build:failed        - build parsing failed
  *
- * Delivery: Worker Cron Trigger (every 5 min) reaps pending deliveries from
- * webhook_deliveries + POSTs to webhook.url with X-Quiver-Signature header.
+ * Delivery: a Cloudflare Queue message triggers the first attempt right after
+ * the event is recorded; the Worker Cron Trigger (every 5 min) retries and
+ * picks up anything the queue missed. Deliveries to one webhook are sent one
+ * at a time in the order they were created (drainWebhookInOrder), so a
+ * subscriber never sees an older event arrive after a newer one, except that
+ * a delivery waiting to be retried does not hold back newer ones.
  */
 
 import type { Context } from "hono";
@@ -706,14 +710,12 @@ export async function enqueueDeliveries(
 }
 
 /**
- * After a producer batch commits, sweep the pending deliveries it created
- * (created_at = the batch's `now`) and hand them to the queue for an
- * immediate first attempt. Every webhook_deliveries producer stamps
- * created_at with the request's `now`, so this covers emitWebhookEvent's
- * per-sub insert AND the dedicated reporter INSERT...SELECT paths uniformly
- * — and self-heals: any still-due pending row from an earlier enqueue failure
- * is re-queued too (the consumer's status='pending' guard makes a duplicate
- * queue message a no-op).
+ * After a producer batch commits, sweep the due pending deliveries created at
+ * or after `createdAt` (pass the `now` the producer stamped on its rows) and
+ * hand them to the queue for an immediate first attempt. This covers
+ * emitWebhookEvent's per-sub insert AND the dedicated INSERT...SELECT paths
+ * uniformly. A row queued twice is sent once: the consumer claims a row before
+ * sending it and skips rows that are no longer pending.
  */
 export async function enqueueDueDeliveries(
   env: EnqueueDeliveriesEnv,
@@ -723,7 +725,7 @@ export async function enqueueDueDeliveries(
   const { results } = await env.DB.prepare(
     `SELECT id FROM webhook_deliveries
      WHERE status = 'pending'
-       AND created_at = ?1
+       AND created_at >= ?1
        AND (next_attempt_at IS NULL OR next_attempt_at <= ?2)
      ORDER BY created_at ASC, id ASC
      LIMIT 100`,
@@ -731,6 +733,18 @@ export async function enqueueDueDeliveries(
     .bind(createdAt, Date.now())
     .all<{ id: string }>();
   return enqueueDeliveries(env, results.map((r) => r.id));
+}
+
+/** How far back `enqueueRecentDeliveries` looks for rows its caller just wrote. */
+const RECENT_DELIVERY_WINDOW_MS = 5 * 60_000;
+
+/**
+ * `enqueueDueDeliveries` for producers that cannot pass the exact `now` they
+ * stamped (it was taken inside a helper): queues every due pending delivery
+ * created in the last few minutes. Older rows are left to the cron reaper.
+ */
+export function enqueueRecentDeliveries(env: EnqueueDeliveriesEnv): Promise<number> {
+  return enqueueDueDeliveries(env, Date.now() - RECENT_DELIVERY_WINDOW_MS);
 }
 
 /**
@@ -754,38 +768,95 @@ export function triggerDeliveryNow(
   }
 }
 
+/** How long a worker owns a delivery it is sending. Longer than one attempt
+ * (DELIVERY_ATTEMPT_TIMEOUT_MS) plus its D1 writes; if the worker dies, the
+ * delivery becomes sendable again after this. */
+const DELIVERY_CLAIM_MS = 60_000;
+/** Most deliveries one queue message sends while draining its webhook. */
+const QUEUE_DRAIN_LIMIT = 25;
+
+const DUE_DELIVERY_COLUMNS = `d.id, d.webhook_id,
+            COALESCE(d.external_event_id, d.event_id, d.feedback_submission_event_id) AS event_id,
+            d.attempts, d.max_attempts, d.payload_json, d.signing_secret,
+            w.id AS resolved_webhook_id, w.url AS webhook_url,
+            w.secret AS webhook_secret, w.enabled AS webhook_enabled,
+            w.archived_at AS webhook_archived_at`;
+
 /**
- * Resolve + process ONE delivery by id (queue consumer fast path). Loads the
- * delivery with the same LEFT JOIN as the reaper, then runs the identical
- * processDelivery state transitions. Returns a short outcome tag for the
- * consumer's summary; unknown/terminal ids are no-ops (already delivered).
+ * Send the due pending deliveries of one webhook one at a time, oldest first
+ * (created_at, then id), so the subscriber receives events in the order they
+ * happened. Every worker that touches a webhook (queue consumer, cron reaper)
+ * goes through here:
+ *  - The oldest due delivery is claimed (claimed_until) before it is sent. If
+ *    another worker holds it, this one stops: that worker re-reads the oldest
+ *    delivery after each send and so goes on to the newer ones itself.
+ *  - A delivery that failed and waits for its retry (next_attempt_at in the
+ *    future) does not hold back newer deliveries.
+ *  - A thrown error leaves the claim in place until it expires, which also
+ *    keeps newer deliveries of the webhook from overtaking it.
+ * `take` is asked before each send and stops the drain when it returns false.
+ */
+async function drainWebhookInOrder(
+  env: Pick<Env, "DB">,
+  webhookId: string,
+  clock: () => number,
+  take: () => boolean,
+  options: { fetchImpl?: typeof fetch; deliveryTimeoutMs?: number },
+  summary: ReapDeliveriesSummary,
+  recordError: (code: string) => void,
+): Promise<void> {
+  while (true) {
+    // Read the clock per delivery: a run can outlast one claim.
+    const now = clock();
+    const d = await env.DB.prepare(
+      `SELECT ${DUE_DELIVERY_COLUMNS}, d.claimed_until
+       FROM webhook_deliveries d
+       LEFT JOIN webhooks w ON w.id = d.webhook_id
+       WHERE d.webhook_id = ?1 AND d.status = 'pending'
+         AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?2)
+       ORDER BY d.created_at ASC, d.id ASC
+       LIMIT 1`,
+    )
+      .bind(webhookId, now)
+      .first<DueDelivery & { claimed_until: number | null }>();
+    if (!d) break;
+    if (d.claimed_until !== null && d.claimed_until > now) break;
+    if (!take()) break;
+    const claim = await env.DB.prepare(
+      `UPDATE webhook_deliveries SET claimed_until = ?2
+       WHERE id = ?1 AND status = 'pending'
+         AND (claimed_until IS NULL OR claimed_until <= ?3)`,
+    ).bind(d.id, now + DELIVERY_CLAIM_MS, now).run();
+    if (claim.meta.changes !== 1) break;
+    summary.selected++;
+    await processDeliveryRow(env, d, now, options, summary, recordError);
+  }
+}
+
+/**
+ * Queue consumer fast path for one delivery id: drains the delivery's webhook
+ * in order (drainWebhookInOrder), so older pending deliveries of the same
+ * webhook go out first and this one may be sent by a worker already draining
+ * the webhook. Returns a short outcome tag for the consumer's summary;
+ * unknown/terminal ids are no-ops (already delivered).
  */
 export async function processDeliveryById(
   env: EnqueueDeliveriesEnv,
   deliveryId: string,
   options: { fetchImpl?: typeof fetch; deliveryTimeoutMs?: number } = {},
 ): Promise<string> {
-  const now = Date.now();
-  const d = await env.DB.prepare(
-    `SELECT d.id, d.webhook_id, d.status,
-            COALESCE(d.external_event_id, d.event_id, d.feedback_submission_event_id) AS event_id,
-            d.attempts, d.max_attempts, d.payload_json, d.signing_secret,
-            w.id AS resolved_webhook_id, w.url AS webhook_url,
-            w.secret AS webhook_secret, w.enabled AS webhook_enabled,
-            w.archived_at AS webhook_archived_at
-     FROM webhook_deliveries d
-     LEFT JOIN webhooks w ON w.id = d.webhook_id
-     WHERE d.id = ?1`,
+  const target = await env.DB.prepare(
+    `SELECT webhook_id, status FROM webhook_deliveries WHERE id = ?1`,
   )
     .bind(deliveryId)
-    .first<DueDelivery & { status: string }>();
-  if (!d) return "missing";
+    .first<{ webhook_id: string; status: string }>();
+  if (!target) return "missing";
   // Already delivered/terminalized (e.g. a duplicate queue message or the cron
   // beat the consumer): the D1 row is authoritative — do not attempt again.
-  if (d.status !== "pending") return "already_terminal";
+  if (target.status !== "pending") return "already_terminal";
   const summary: ReapDeliveriesSummary = {
     scheduledTime: null,
-    selected: 1,
+    selected: 0,
     succeeded: 0,
     retried: 0,
     terminalized: 0,
@@ -795,10 +866,19 @@ export async function processDeliveryById(
   const recordError = (code: string) => {
     summary.errorCodes[code] = (summary.errorCodes[code] ?? 0) + 1;
   };
-  await processDeliveryRow(env, d, now, options, summary, recordError);
-  if (summary.succeeded) return "succeeded";
-  if (summary.terminalized) return "terminalized";
-  return "retried";
+  let remaining = QUEUE_DRAIN_LIMIT;
+  await drainWebhookInOrder(env, target.webhook_id, Date.now, () => remaining-- > 0, options, summary, recordError);
+  const after = await env.DB.prepare(
+    `SELECT status, attempts FROM webhook_deliveries WHERE id = ?1`,
+  )
+    .bind(deliveryId)
+    .first<{ status: string; attempts: number }>();
+  if (!after) return "missing";
+  if (after.status === "succeeded") return "succeeded";
+  if (after.status !== "pending") return "terminalized";
+  // Still pending: it failed and waits for a retry, or another worker owns
+  // the webhook's drain right now and will send it.
+  return after.attempts > 0 ? "retried" : "deferred";
 }
 
 /** Shared single-delivery attempt used by both the cron reaper and the queue
@@ -825,7 +905,7 @@ async function processDeliveryRow(
     await env.DB.prepare(
       `UPDATE webhook_deliveries
        SET status = 'failed', next_attempt_at = NULL, last_error = ?1,
-           completed_at = ?2, updated_at = ?2
+           completed_at = ?2, updated_at = ?2, claimed_until = NULL
        WHERE id = ?3 AND status = 'pending'`,
     ).bind(unavailableCode, now, d.id).run();
     summary.terminalized++;
@@ -849,7 +929,7 @@ async function processDeliveryRow(
        SET status = 'succeeded', attempts = ?1, last_attempt_at = ?2,
            next_attempt_at = NULL, last_response_status = ?3,
            last_response_body = ?4, last_error = NULL,
-           completed_at = ?2, updated_at = ?2
+           completed_at = ?2, updated_at = ?2, claimed_until = NULL
        WHERE id = ?5 AND status = 'pending'`,
     ).bind(nextAttempts, now, result.status, result.body ?? null, d.id).run();
     summary.succeeded++;
@@ -864,7 +944,7 @@ async function processDeliveryRow(
        SET status = 'failed', attempts = ?1, last_attempt_at = ?2,
            next_attempt_at = NULL, last_response_status = ?3,
            last_response_body = ?4, last_error = ?5,
-           completed_at = ?2, updated_at = ?2
+           completed_at = ?2, updated_at = ?2, claimed_until = NULL
        WHERE id = ?6 AND status = 'pending'`,
     ).bind(
       nextAttempts,
@@ -886,7 +966,7 @@ async function processDeliveryRow(
     `UPDATE webhook_deliveries
      SET attempts = ?1, last_attempt_at = ?2, next_attempt_at = ?3,
          last_response_status = ?4, last_response_body = ?5,
-         last_error = ?6, updated_at = ?2
+         last_error = ?6, updated_at = ?2, claimed_until = NULL
      WHERE id = ?7 AND status = 'pending'`,
   ).bind(
     nextAttempts,
@@ -937,29 +1017,25 @@ export async function reapWebhookDeliveries(
     DELIVERY_REAPER_BATCH_SIZE,
   ));
 
-  // Resolve the webhook in the same bounded query. LEFT JOIN intentionally
-  // keeps orphaned deliveries visible so they can be terminalized instead of
-  // occupying the oldest slots forever.
-  const { results: due } = await env.DB.prepare(
-    `SELECT d.id, d.webhook_id,
-            COALESCE(d.external_event_id, d.event_id, d.feedback_submission_event_id) AS event_id,
-            d.attempts, d.max_attempts, d.payload_json, d.signing_secret,
-            w.id AS resolved_webhook_id, w.url AS webhook_url,
-            w.secret AS webhook_secret, w.enabled AS webhook_enabled,
-            w.archived_at AS webhook_archived_at
+  // One row per webhook with due deliveries, the webhook whose oldest due
+  // delivery is oldest first. Orphaned deliveries (webhook deleted) group
+  // under their stale webhook_id and are terminalized by processDeliveryRow
+  // instead of occupying the oldest slots forever.
+  const { results: webhooks } = await env.DB.prepare(
+    `SELECT d.webhook_id, MIN(d.created_at) AS oldest
      FROM webhook_deliveries d
-     LEFT JOIN webhooks w ON w.id = d.webhook_id
      WHERE d.status = 'pending'
        AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?1)
-     ORDER BY d.created_at ASC, d.id ASC
+     GROUP BY d.webhook_id
+     ORDER BY oldest ASC, d.webhook_id ASC
      LIMIT ${DELIVERY_REAPER_BATCH_SIZE}`,
   )
     .bind(now)
-    .all<DueDelivery>();
+    .all<{ webhook_id: string }>();
 
   const summary: ReapDeliveriesSummary = {
     scheduledTime: options.scheduledTime ?? null,
-    selected: due.length,
+    selected: 0,
     succeeded: 0,
     retried: 0,
     terminalized: 0,
@@ -970,31 +1046,31 @@ export async function reapWebhookDeliveries(
     summary.errorCodes[code] = (summary.errorCodes[code] ?? 0) + 1;
   };
 
-  const processDelivery = async (d: DueDelivery) => {
-    await processDeliveryRow(
-      env,
-      d,
-      now,
-      { fetchImpl, deliveryTimeoutMs },
-      summary,
-      recordError,
-    );
-  };
-
+  // Webhooks drain in parallel; each webhook's deliveries go out in order.
+  // The run as a whole sends at most DELIVERY_REAPER_BATCH_SIZE deliveries.
+  let budget = DELIVERY_REAPER_BATCH_SIZE;
   let nextIndex = 0;
   const workers = Array.from(
-    { length: Math.min(concurrency, due.length) },
+    { length: Math.min(concurrency, webhooks.length) },
     async () => {
-      while (true) {
-        const index = nextIndex++;
-        const delivery = due[index];
-        if (!delivery) return;
+      while (budget > 0) {
+        const webhook = webhooks[nextIndex++];
+        if (!webhook) return;
         try {
-          await processDelivery(delivery);
+          await drainWebhookInOrder(
+            env,
+            webhook.webhook_id,
+            // options.now shifts the clock for tests; it still advances.
+            () => now + (Date.now() - startedAt),
+            () => budget-- > 0,
+            { fetchImpl, deliveryTimeoutMs },
+            summary,
+            recordError,
+          );
         } catch {
-          // A single D1/fetch/runtime failure must not prevent later rows in
-          // the bounded batch from making progress. The untouched pending row
-          // remains eligible for a future cron invocation.
+          // A single D1/fetch/runtime failure must not prevent other webhooks
+          // from making progress. The claimed row stays pending and is
+          // retried once its claim expires.
           summary.retried++;
           recordError("delivery_processing_error");
         }

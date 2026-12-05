@@ -1,6 +1,6 @@
 import { HANDS_PLAY_TRACKS } from "./play_tracks";
 import { settingsOrigin } from "./play_access_origin";
-import { enqueueDueDeliveries } from "../routes/webhooks";
+import { enqueueRecentDeliveries } from "../routes/webhooks";
 import { getGooglePlayBinding, hasGooglePlayConfiguration } from "./google_play_bindings";
 import { playDeliveryStatement, playStateLabel } from "./play_notifications";
 import { recordPlayAccessFailure, recordPlayAccessSuccess } from "./play_access_alerts";
@@ -138,7 +138,7 @@ export async function pollGooglePlayReleases(env: Env, now = Date.now()) {
       await recordPlayAccessFailure(env.DB, row.app_id, "publishing", "poll_unavailable", now, settingsOrigin(env)).catch(() => undefined);
     }
   }
-  await enqueueDueDeliveries(env, Date.now()).catch(() => 0);
+  await enqueueRecentDeliveries(env).catch(() => 0);
 }
 
 type ReleaseStateService = Pick<NonNullable<Env["PLAY_RELEASE_SERVICE"]>, "listReleaseStates">;

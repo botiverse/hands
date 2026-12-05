@@ -826,7 +826,7 @@ function makeMockDb() {
       last_error TEXT,
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
-      completed_at INTEGER
+      completed_at INTEGER, claimed_until INTEGER
     );
     CREATE UNIQUE INDEX idx_webhook_deliveries_event
       ON webhook_deliveries(webhook_id, event_id) WHERE event_id IS NOT NULL;
