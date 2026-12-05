@@ -1029,6 +1029,8 @@ export async function reapWebhookDeliveries(
 ): Promise<ReapDeliveriesSummary> {
   const startedAt = Date.now();
   const now = options.now ?? startedAt;
+  const pinned = options.now;
+  const clock = pinned === undefined ? Date.now : () => pinned;
   const fetchImpl = options.fetchImpl ?? fetch;
   const deliveryTimeoutMs = options.deliveryTimeoutMs ?? DELIVERY_ATTEMPT_TIMEOUT_MS;
   const concurrency = Math.max(1, Math.min(
@@ -1079,8 +1081,9 @@ export async function reapWebhookDeliveries(
           await drainWebhookInOrder(
             env,
             webhook.webhook_id,
-            // options.now shifts the clock for tests; it still advances.
-            () => now + (Date.now() - startedAt),
+            // Tests pin the clock with options.now; a real run reads it per
+            // delivery because a run can outlast one claim.
+            clock,
             () => budget-- > 0,
             { fetchImpl, deliveryTimeoutMs },
             summary,
