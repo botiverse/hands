@@ -173,11 +173,18 @@ export async function handleRevokeTrustedPublisher(c: AdminContext) {
  * the app's trusted publishers. Each GitHub token can be exchanged once.
  */
 export async function handleGithubOidcExchange(c: Context<{ Bindings: Env }>) {
-  const body = (await c.req.json().catch(() => null)) as { app?: unknown; token?: unknown } | null;
+  const body = (await c.req.json().catch(() => null)) as { app?: unknown; token?: unknown; role?: unknown } | null;
   const appRef = typeof body?.app === "string" ? body.app.trim() : "";
   const token = typeof body?.token === "string" ? body.token.trim() : "";
   if (!appRef || !token) return c.json({ error: "app and token are required", code: "invalid_request" }, 400);
   if (token.length > 16_384) return c.json({ error: "token too large", code: "invalid_request" }, 400);
+  // Optional: only publishers with this role may match, so a job that needs
+  // only to read is not handed a publisher token (or the reverse) because of
+  // which matching publisher happens to sort first.
+  const role = body?.role;
+  if (role !== undefined && !isDeployTokenRole(role)) {
+    return c.json({ error: "role must be publisher or viewer", code: "invalid_request" }, 400);
+  }
 
   // The configured public origin, so a workers.dev or preview hostname is not
   // also an accepted audience.
@@ -201,14 +208,17 @@ export async function handleGithubOidcExchange(c: Context<{ Bindings: Env }>) {
        ORDER BY created_at`,
     ).bind(app.id).all<PublisherRow>()
     : { results: [] as PublisherRow[] };
-  // When several publishers match one run, a channel-limited one wins: adding
-  // a limited publisher must not be undone by an older, broader one that
-  // happens to match the same workflow.
-  const matching = results.filter((row) => trustedPublisherMismatch(toPublisher(row), claims) === null);
+  // A requested role narrows the candidates first. Among those, when several
+  // publishers match one run, a channel-limited one wins: adding a limited
+  // publisher must not be undone by an older, broader one that happens to
+  // match the same workflow.
+  const matching = results.filter((row) =>
+    (role === undefined || row.app_role === role) && trustedPublisherMismatch(toPublisher(row), claims) === null);
   const match = matching.find((row) => row.channel_ids_json !== null) ?? matching[0] ?? null;
   if (!app || !match) {
-    // One answer whether the app is unknown, has no publishers, or none match,
-    // so the endpoint cannot be used to probe apps. It echoes only the caller's
+    // One answer whether the app is unknown, has no publishers, or none match
+    // (including none of the requested role), so the endpoint cannot be used
+    // to probe apps or their publishers. It echoes only the caller's
     // own claims, which is what a workflow author needs to compare.
     return c.json({
       error: "no trusted publisher on this app matches this workflow run",

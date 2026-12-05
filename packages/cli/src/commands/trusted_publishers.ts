@@ -52,12 +52,32 @@ export async function requestGithubOidcToken(audience: string, env = process.env
   return body.value;
 }
 
-/** Exchange a GitHub OIDC token for a Hands deploy token on one app. */
-export async function exchangeGithubOidcToken(app: string, githubToken: string, apiBase = getApiBase()): Promise<ExchangeResponse> {
+const OIDC_ROLES = ["publisher", "viewer"] as const;
+export type OidcRole = typeof OIDC_ROLES[number];
+
+/** Validate a `--role` value for `github-oidc-login`. */
+export function parseOidcRole(value: string | undefined): OidcRole | undefined {
+  if (value === undefined) return undefined;
+  if (!(OIDC_ROLES as readonly string[]).includes(value)) {
+    throw new Error(`--role must be publisher or viewer, got ${value}`);
+  }
+  return value as OidcRole;
+}
+
+/**
+ * Exchange a GitHub OIDC token for a Hands deploy token on one app. With a
+ * role, only trusted publishers of that role are considered.
+ */
+export async function exchangeGithubOidcToken(
+  app: string,
+  githubToken: string,
+  apiBase = getApiBase(),
+  role?: OidcRole,
+): Promise<ExchangeResponse> {
   const response = await fetch(new URL("/public/v2/oidc/github/token", apiBase), {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify({ app, token: githubToken }),
+    body: JSON.stringify({ app, token: githubToken, ...(role ? { role } : {}) }),
   });
   const text = await response.text();
   let body: Record<string, unknown> = {};
@@ -188,12 +208,18 @@ export function registerTrustedPublisherCommands(program: Command): void {
       "By default the token is masked and exported as HANDS_BEARER_TOKEN for the job's later steps (not the current one).",
     )
     .requiredOption("--app <appIdOrSlug>", "App to publish to.")
+    .option(
+      "--role <role>",
+      "publisher | viewer: only use a trusted publisher with this role, e.g. viewer for a job that only reads " +
+      "(default: any matching publisher; a channel-limited one first, else the oldest).",
+    )
     .option("--print", "Print the token to stdout instead of exporting it.", false)
     .option("--json", "Output JSON (includes the token).", false)
-    .action(async (opts: { app: string; print?: boolean; json?: boolean }) => {
+    .action(async (opts: { app: string; role?: string; print?: boolean; json?: boolean }) => {
+      const role = parseOidcRole(opts.role);
       const audience = new URL(getApiBase()).origin;
       const githubToken = await requestGithubOidcToken(audience);
-      const res = await exchangeGithubOidcToken(opts.app, githubToken);
+      const res = await exchangeGithubOidcToken(opts.app, githubToken, undefined, role);
       if (jsonRequested(program, opts.json)) {
         console.log(JSON.stringify(res, null, 2));
         return;

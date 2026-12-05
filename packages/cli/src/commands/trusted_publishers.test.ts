@@ -68,6 +68,49 @@ describe("github-oidc-login", () => {
   });
 });
 
+describe("github-oidc-login --role", () => {
+  function stubExchange() {
+    vi.stubEnv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://runtime.example/token");
+    vi.stubEnv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "runtime-secret");
+    setApiBase("https://hands.example.test/");
+    const bodies: unknown[] = [];
+    const fetchMock = vi.fn(async (url: URL | string, init?: RequestInit) => {
+      if (String(url).startsWith("https://runtime.example/")) return new Response(JSON.stringify({ value: "github.jwt.value" }));
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({
+        token: "qvdt_abc_secret", token_prefix: "qvdt_abc", expires_at: 1_800_000_000_000,
+        app_id: "app", app_slug: "raft-deck", app_role: "viewer",
+      }), { status: 201 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    return { bodies, fetchMock };
+  }
+  // A fresh program per run: commander keeps option values between parses.
+  function run(args: string[]) {
+    const program = new Command();
+    program.exitOverride();
+    registerTrustedPublisherCommands(program);
+    return program.parseAsync(["node", "hands", "github-oidc-login", "--app", "raft-deck", ...args]);
+  }
+
+  it("sends the requested role, and none when the flag is omitted", async () => {
+    const { bodies } = stubExchange();
+    await run(["--role", "viewer", "--print"]);
+    expect(bodies[0]).toEqual({ app: "raft-deck", token: "github.jwt.value", role: "viewer" });
+    await run(["--print"]);
+    expect(bodies[1]).toEqual({ app: "raft-deck", token: "github.jwt.value" });
+  });
+
+  it("refuses an unknown role before asking GitHub for a token", async () => {
+    const { fetchMock } = stubExchange();
+    await expect(run(["--role", "admin"]))
+      .rejects.toThrow("--role must be publisher or viewer, got admin");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe("trusted-publishers add --channel", () => {
   it("sends the channels and reports the limit", async () => {
     setApiBase("https://hands.example.test/");

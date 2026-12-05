@@ -352,6 +352,49 @@ describe("trusted publishers", () => {
     expect((await deny({})).status).toBe(403);
   });
 
+  it("narrows the match to the requested role", async () => {
+    const { env, sqlite } = environment();
+    sqlite.prepare("INSERT INTO channels (id, app_id, slug, name, created_at) VALUES ('ch-canary', ?, 'canary', 'Canary', 1)").run(APP);
+    // An older, channel-limited publisher and a newer viewer that both match the same run.
+    const publisher = (await addPublisher(env, { channels: ["canary"] })).body.trusted_publisher;
+    const viewer = (await addPublisher(env, { app_role: "viewer" })).body.trusted_publisher;
+    sqlite.prepare("UPDATE app_github_trusted_publishers SET created_at = 5 WHERE id = ?").run(publisher.id);
+    sqlite.prepare("UPDATE app_github_trusted_publishers SET created_at = 10 WHERE id = ?").run(viewer.id);
+    const run = async (body: Record<string, unknown> = {}) =>
+      exchange(env, { app: "raft-deck", token: await signJwt(claims()), ...body });
+
+    // No role: unchanged, the channel-limited (here also older) publisher wins.
+    expect((await run()).body).toMatchObject({ trusted_publisher_id: publisher.id, app_role: "publisher" });
+
+    const asViewer = await run({ role: "viewer" });
+    expect(asViewer).toMatchObject({ status: 201, body: { trusted_publisher_id: viewer.id, app_role: "viewer", channels: null } });
+    expect(await loadDeployToken(env, asViewer.body.token)).toMatchObject({ app_role: "viewer" });
+
+    const asPublisher = await run({ role: "publisher" });
+    expect(asPublisher).toMatchObject({ status: 201, body: { trusted_publisher_id: publisher.id, app_role: "publisher" } });
+
+    // Without the channel-limited publisher, no role falls back to the oldest match.
+    sqlite.prepare("UPDATE app_github_trusted_publishers SET channel_ids_json = NULL WHERE id = ?").run(publisher.id);
+    sqlite.prepare("UPDATE app_github_trusted_publishers SET created_at = 1 WHERE id = ?").run(viewer.id);
+    expect((await run()).body.trusted_publisher_id).toBe(viewer.id);
+    expect((await run({ role: "publisher" })).body.trusted_publisher_id).toBe(publisher.id);
+
+    // A role no matching publisher has gets the same answer as no match at all,
+    // without hinting that a publisher of the other role exists.
+    await callAdmin(handleRevokeTrustedPublisher, env, { appId: APP, publisherId: viewer.id });
+    const noViewer = await run({ role: "viewer" });
+    const noMatch = await exchange(env, { app: "no-such-app", token: await signJwt(claims()) });
+    expect([noViewer.status, noViewer.body.code]).toEqual([403, "github_oidc_no_trusted_publisher"]);
+    expect(noViewer.body).toEqual(noMatch.body);
+
+    // An invalid role is refused before anything is matched or minted.
+    for (const bad of ["admin", "", null, 1, ["viewer"]]) {
+      const result = await run({ role: bad });
+      expect([JSON.stringify(bad), result.status, result.body.code]).toEqual([JSON.stringify(bad), 400, "invalid_request"]);
+    }
+    expect(sqlite.prepare("SELECT COUNT(*) AS n FROM github_oidc_exchanges").get()).toEqual({ n: 5 });
+  });
+
   it("requires the configured GitHub environment when one is set", async () => {
     const { env } = environment();
     await addPublisher(env, { environment: "release" });
