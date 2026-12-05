@@ -276,9 +276,9 @@ async function sendTestDelivery(c: AdminContext, scope: WebhookScope) {
     `INSERT INTO webhook_deliveries
      (id, webhook_id, event_type, payload_json, status,
       attempts, max_attempts, last_attempt_at, next_attempt_at,
-      created_at, updated_at)
-     VALUES (?1, ?2, 'ping', ?3, 'pending', 0, 1, NULL, NULL, ?4, ?4)`,
-  ).bind(id, webhook.id, payload, now).run();
+      created_at, updated_at, claimed_until)
+     VALUES (?1, ?2, 'ping', ?3, 'pending', 0, 1, NULL, NULL, ?4, ?4, ?5)`,
+  ).bind(id, webhook.id, payload, now, now + DELIVERY_CLAIM_MS).run();
   await attemptTestDelivery(c.env, id);
   const delivery = await c.env.DB.prepare(
     `SELECT id, webhook_id, event_type, status, attempts, max_attempts,
@@ -303,7 +303,7 @@ async function attemptTestDelivery(env: Pick<Env, "DB">, deliveryId: string) {
     `UPDATE webhook_deliveries
      SET status = ?1, attempts = 1, last_attempt_at = ?2, next_attempt_at = NULL,
          last_response_status = ?3, last_response_body = ?4, last_error = ?5,
-         completed_at = ?2, updated_at = ?2
+         completed_at = ?2, updated_at = ?2, claimed_until = NULL
      WHERE id = ?6 AND status = 'pending'`,
   ).bind(
     result.ok ? "succeeded" : "failed",
@@ -772,8 +772,17 @@ export function triggerDeliveryNow(
  * (DELIVERY_ATTEMPT_TIMEOUT_MS) plus its D1 writes; if the worker dies, the
  * delivery becomes sendable again after this. */
 const DELIVERY_CLAIM_MS = 60_000;
-/** Most deliveries one queue message sends while draining its webhook. */
-const QUEUE_DRAIN_LIMIT = 25;
+/** Most deliveries one queue message sends while draining its webhook. The
+ * consumer handles a batch's messages one after another, so this also bounds
+ * how long one webhook's backlog delays the next message. */
+const QUEUE_DRAIN_LIMIT = 10;
+/** A failed delivery with at most this many attempts holds back newer
+ * deliveries of its webhook until its retry (the first retry comes after
+ * 5 minutes). After that newer deliveries go ahead, so one undeliverable event
+ * cannot stall a webhook for the whole retry schedule. */
+const ORDER_HOLD_MAX_ATTEMPTS = 1;
+/** When a queue message finds its delivery held back, check again after this. */
+const QUEUE_DEFERRED_RETRY_SECONDS = 30;
 
 const DUE_DELIVERY_COLUMNS = `d.id, d.webhook_id,
             COALESCE(d.external_event_id, d.event_id, d.feedback_submission_event_id) AS event_id,
@@ -790,8 +799,12 @@ const DUE_DELIVERY_COLUMNS = `d.id, d.webhook_id,
  *  - The oldest due delivery is claimed (claimed_until) before it is sent. If
  *    another worker holds it, this one stops: that worker re-reads the oldest
  *    delivery after each send and so goes on to the newer ones itself.
- *  - A delivery that failed and waits for its retry (next_attempt_at in the
- *    future) does not hold back newer deliveries.
+ *  - A delivery whose first attempt failed holds back newer deliveries until
+ *    its retry (ORDER_HOLD_MAX_ATTEMPTS): a passing receiver error must not
+ *    let a newer event overtake it. A delivery that failed more often no
+ *    longer holds them back.
+ *  - A test ping (sendTestDelivery) is claimed while it is being sent and is
+ *    skipped rather than waited for.
  *  - A thrown error leaves the claim in place until it expires, which also
  *    keeps newer deliveries of the webhook from overtaking it.
  * `take` is asked before each send and stops the drain when it returns false.
@@ -809,24 +822,30 @@ async function drainWebhookInOrder(
     // Read the clock per delivery: a run can outlast one claim.
     const now = clock();
     const d = await env.DB.prepare(
-      `SELECT ${DUE_DELIVERY_COLUMNS}, d.claimed_until
+      `SELECT ${DUE_DELIVERY_COLUMNS}, d.claimed_until, d.next_attempt_at
        FROM webhook_deliveries d
        LEFT JOIN webhooks w ON w.id = d.webhook_id
        WHERE d.webhook_id = ?1 AND d.status = 'pending'
-         AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?2)
+         AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?2 OR d.attempts <= ?3)
+         AND NOT (d.event_type = 'ping' AND COALESCE(d.claimed_until, 0) > ?2)
        ORDER BY d.created_at ASC, d.id ASC
        LIMIT 1`,
     )
-      .bind(webhookId, now)
-      .first<DueDelivery & { claimed_until: number | null }>();
+      .bind(webhookId, now, ORDER_HOLD_MAX_ATTEMPTS)
+      .first<DueDelivery & { claimed_until: number | null; next_attempt_at: number | null }>();
     if (!d) break;
+    // Waiting for its retry: newer deliveries wait with it.
+    if (d.next_attempt_at !== null && d.next_attempt_at > now) break;
     if (d.claimed_until !== null && d.claimed_until > now) break;
     if (!take()) break;
+    // Re-check what was read: another worker may have sent and failed this
+    // row since, leaving it unclaimed but waiting for its retry.
     const claim = await env.DB.prepare(
       `UPDATE webhook_deliveries SET claimed_until = ?2
-       WHERE id = ?1 AND status = 'pending'
+       WHERE id = ?1 AND status = 'pending' AND attempts = ?4
+         AND (next_attempt_at IS NULL OR next_attempt_at <= ?3)
          AND (claimed_until IS NULL OR claimed_until <= ?3)`,
-    ).bind(d.id, now + DELIVERY_CLAIM_MS, now).run();
+    ).bind(d.id, now + DELIVERY_CLAIM_MS, now, d.attempts).run();
     if (claim.meta.changes !== 1) break;
     summary.selected++;
     await processDeliveryRow(env, d, now, options, summary, recordError);
@@ -1220,7 +1239,9 @@ export interface WebhookQueueMessage {
  * Cloudflare Queue consumer. Each message carries { delivery_id }; the consumer
  * resolves it and runs the same first-attempt path as the cron reaper. The D1
  * row is authoritative, so:
- *  - messages are always acked (never retried at the queue layer): an HTTP
+ *  - messages are acked (not retried at the queue layer) once an attempt was
+ *    made or the delivery is gone; a delivery held back behind an older one
+ *    ("deferred") is retried after QUEUE_DEFERRED_RETRY_SECONDS. An HTTP
  *    failure is already recorded as a pending row with a backoff
  *    next_attempt_at, and a thrown error leaves the row pending for the cron
  *    safety net. Queue-level redelivery would only double-attempt.
@@ -1247,7 +1268,11 @@ export async function handleWebhookQueue(
       }
     }
     outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
-    message.ack();
+    // Not attempted because an older delivery of its webhook was being sent
+    // or waits for its retry: look again shortly instead of leaving it to the
+    // cron. Nothing was sent, so a redelivery cannot double-attempt.
+    if (outcome === "deferred") message.retry({ delaySeconds: QUEUE_DEFERRED_RETRY_SECONDS });
+    else message.ack();
   }
   console.info(
     "hands_webhook_queue_batch",
