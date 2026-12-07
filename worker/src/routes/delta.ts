@@ -86,6 +86,11 @@ export interface DeltaParams {
   buildId: string;
   actor: string;
   keep?: number | undefined;
+  /**
+   * Generate only from these released version codes (a targeted backfill),
+   * instead of the sources selectPatchSources picks.
+   */
+  fromVersionCodes?: number[] | undefined;
   // Public origin the container uses to fetch source APKs.
   origin: string;
 }
@@ -150,7 +155,11 @@ async function releasedApkGroups(
      WHERE b.app_id = ?1 AND ba.artifact_kind = 'installable' AND ba.filetype = 'apk'
        AND (?2 IS NULL OR ${APK_ARCH_SQL} IS ?2 OR ${APK_ARCH_SQL} IS NULL)
        AND b.version_code < ?3
-       AND r.status IN ('active', 'superseded')
+       -- A cancelled release that was once active still left devices on its
+       -- build (a P1 pulled hours after shipping), and those devices need
+       -- the hotfix most. A cancelled draft never reached any device.
+       AND (r.status IN ('active', 'superseded')
+            OR (r.status = 'cancelled' AND r.activated_at IS NOT NULL))
      ORDER BY b.version_code DESC, exact_arch DESC,
               -- Past the cap, keep the APKs most devices run: a universal target
               -- takes every ABI, and upload order must not drop arm64-v8a.
@@ -294,7 +303,11 @@ export async function runDeltaGeneration(
     }
     const newApk = target.results[0]!;
 
-    const priorRows = await selectPatchSources(env.DB, appId, newApk, keep);
+    const priorRows = params.fromVersionCodes?.length
+      ? (await releasedApksForArch(env.DB, appId, newApk.arch, newApk.version_code, "[]"))
+          .filter((row) => params.fromVersionCodes!.includes(row.version_code))
+          .map(({ same_channel: _ignored, ...asset }) => asset)
+      : await selectPatchSources(env.DB, appId, newApk, keep);
     meta = {
       to_version_code: newApk.version_code,
       arch: newApk.arch,
@@ -477,7 +490,7 @@ export async function generateDeltaPatchesForBuild(
 }
 
 /**
- * POST /api/apps/:appId/builds/:buildId/generate-delta-patches — admin backfill/
+ * POST /api/apps/:appId/builds/:buildId/generate-delta-patches[?versions=N][&from=vc,vc] — admin backfill/
  * retry. Async: creates the operation, runs generation in the background, and
  * returns the operation id immediately (poll GET .../operations to watch it).
  */
@@ -486,18 +499,25 @@ export async function handleGenerateDeltaPatches(c: AdminContext) {
   const buildId = c.req.param("buildId") ?? "";
   const keepRaw = Number(c.req.query("versions"));
   const keep = Number.isFinite(keepRaw) && keepRaw > 0 ? keepRaw : undefined;
+  // ?from=13700001,13700002 backfills patches from just those version codes.
+  const fromRaw = c.req.query("from")?.trim();
+  const fromVersionCodes = fromRaw ? fromRaw.split(",").map((v) => Number(v.trim())) : undefined;
+  if (fromVersionCodes && (fromVersionCodes.length > 10 || fromVersionCodes.some((v) => !Number.isInteger(v) || v <= 0))) {
+    return c.json({ error: "from must be up to 10 comma-separated version codes" }, 400);
+  }
   const params: DeltaParams = {
     appId,
     buildId,
     actor: currentActor(c),
     keep,
+    fromVersionCodes,
     origin: requestOrigin(c),
   };
 
   await insertAuditLog(c.env.DB, c, {
     app_id: appId,
     action: "delta.generate",
-    payload: { build_id: buildId, keep },
+    payload: { build_id: buildId, keep, ...(fromVersionCodes ? { from: fromVersionCodes } : {}) },
   });
   // Run synchronously within the request: a waitUntil background task is
   // cancelled ~seconds after the response ("waitUntil() tasks did not complete
