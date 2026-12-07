@@ -17,7 +17,7 @@
 
 import type { Context } from "hono";
 import { requestOrigin } from "../lib/origin";
-import { presignR2DownloadUrl } from "../lib/r2_presign";
+import { privateDownloadUrl } from "../lib/downloads";
 import { PUBLIC_CHANNEL_ALIASES } from "../lib/public_channel";
 import { DESKTOP_INSTALLER, equivalentsOf, rolloutIncludes } from "../lib/release_resolver";
 import {
@@ -275,7 +275,7 @@ export async function handlePublicDesktopFile(c: PublicContext) {
   const ttl = Number(c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
   // Straight to R2 when presigning is configured (one hop per file matters when an
   // update fetches thousands of them); otherwise through the HMAC-signed Worker route.
-  const direct = await presignR2DownloadUrl(c.env, {
+  const direct = await privateDownloadUrl(c.env, {
     key,
     filetype: "bin",
     contentDisposition: `attachment; filename="${sha256}"`,

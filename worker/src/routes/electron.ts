@@ -2,7 +2,7 @@ import type { Context } from "hono";
 import { resolvePublicChannelSlug } from "../lib/public_channel";
 import { DESKTOP_INSTALLER, equivalentsOf } from "../lib/release_resolver";
 import { readR2WithRetry } from "../lib/r2_read_retry";
-import { redirectToR2 } from "../lib/r2_presign";
+import { redirectToDownload, waitUntilOf } from "../lib/downloads";
 import { currentElectronMetadataOverride } from "../lib/electron_metadata_overrides";
 import { countElectronRequest, electronFileRole } from "../lib/electron_download_stats";
 import { inServableOrder, multipartBody, multipartLength, parseMultiByteRange } from "../lib/multi_range";
@@ -16,6 +16,7 @@ export type ElectronAssetRow = {
   filetype: string;
   r2_key: string;
   size_bytes: number;
+  file_hash: string | null;
   metadata_json: string;
 };
 
@@ -171,11 +172,19 @@ export async function handleElectronGenericAsset(c: Context<{ Bindings: Env }>) 
   }
 
   if (!isElectronMetadataAsset(asset)) {
-    const direct = await redirectToR2(c.env, {
-      key: asset.r2_key,
-      filetype: asset.filetype,
-      contentDisposition: contentDispositionForElectronAsset(file, asset, c.req.query("name")),
-    }, c.req.method === "HEAD" ? "HEAD" : "GET");
+    // The CDN copy of the release file (lib/downloads.ts), or a signed R2 URL. Both answer
+    // Range, which differential updates rely on.
+    const direct = await redirectToDownload(
+      { env: c.env, method: c.req.method === "HEAD" ? "HEAD" : "GET", waitUntil: waitUntilOf(c) },
+      {
+        key: asset.r2_key,
+        filetype: asset.filetype,
+        contentDisposition: contentDispositionForElectronAsset(file, asset, c.req.query("name")),
+        size: asset.size_bytes,
+        sha256: asset.file_hash,
+      },
+      { audience: "release", surface: "electron", releases: [{ appSlug: slug, channelSlug: channel }] },
+    );
     if (direct) return direct;
   }
 
@@ -297,7 +306,7 @@ function isBlockmapFile(file: string): boolean {
 async function electronBuildAssets(db: D1Database, buildId: string): Promise<ElectronAssetRow[]> {
   const { results } = await db.prepare(
     `SELECT id, artifact_kind, platform, arch, variant, filetype, r2_key,
-            size_bytes, metadata_json
+            size_bytes, file_hash, metadata_json
      FROM build_assets
      WHERE build_id = ?1
      ORDER BY artifact_kind DESC, platform ASC, arch ASC, filetype ASC, created_at ASC`,

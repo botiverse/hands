@@ -123,17 +123,17 @@ const publicDownloadsOrigin = (process.env.HANDS_PUBLIC_DOWNLOADS_ORIGIN ?? "htt
 // Which releases get public copies: `*` or `app-slug/channel-slug,...`. A list narrows a
 // rollout (or a rollback) to some apps and channels; empty turns public copies off.
 const publicDownloadsScope = (process.env.HANDS_PUBLIC_DOWNLOADS_SCOPE ?? "*").trim();
-// The same for the signed `/public/r2/{key}` route (app update checks, share pages), within
-// the scope above. A list narrows it (app updaters follow these URLs); empty turns it off.
-const publicDownloadsSignedScope = (process.env.HANDS_PUBLIC_DOWNLOADS_SIGNED_SCOPE ?? "*").trim();
-for (const [name, value] of [
-  ["HANDS_PUBLIC_DOWNLOADS_SCOPE", publicDownloadsScope],
-  ["HANDS_PUBLIC_DOWNLOADS_SIGNED_SCOPE", publicDownloadsSignedScope],
-]) {
-  if (value && value !== "*"
-    && !value.split(",").every((entry) => /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9_-]*$/.test(entry.trim()))) {
-    throw new Error(`${name} must be * or a comma list of app-slug/channel-slug`);
-  }
+if (publicDownloadsScope && publicDownloadsScope !== "*"
+  && !publicDownloadsScope.split(",").every((entry) => /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9_-]*$/.test(entry.trim()))) {
+  throw new Error("HANDS_PUBLIC_DOWNLOADS_SCOPE must be * or a comma list of app-slug/channel-slug");
+}
+// Download routes kept on signed URLs (src/lib/downloads.ts DownloadSurface): a rollback for
+// one route, e.g. `electron`, without touching the others. Empty: every route uses the CDN.
+const DOWNLOAD_SURFACES = ["dl", "signed-url", "electron", "velopack"];
+const publicDownloadsOff = (process.env.HANDS_PUBLIC_DOWNLOADS_OFF ?? "").trim();
+if (publicDownloadsOff
+  && !publicDownloadsOff.split(",").every((entry) => DOWNLOAD_SURFACES.includes(entry.trim()))) {
+  throw new Error(`HANDS_PUBLIC_DOWNLOADS_OFF must be a comma list of ${DOWNLOAD_SURFACES.join(", ")}`);
 }
 if (publicDownloadsBucket === r2.bucket_name) {
   throw new Error("The public downloads bucket must not be the Hands bucket");
@@ -160,7 +160,7 @@ config.vars = {
     ? {
       PUBLIC_DOWNLOADS_ORIGIN: publicDownloadsOrigin,
       PUBLIC_DOWNLOADS_SCOPE: publicDownloadsScope,
-      PUBLIC_DOWNLOADS_SIGNED_SCOPE: publicDownloadsSignedScope,
+      ...(publicDownloadsOff ? { PUBLIC_DOWNLOADS_OFF: publicDownloadsOff } : {}),
     }
     : {}),
   FEEDBACK_REPORTER_SESSION_ENABLED: reporterSessionEnabled,

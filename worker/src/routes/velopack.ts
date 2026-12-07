@@ -1,7 +1,7 @@
 import type { Context } from "hono";
 import { resolvePublicChannelSlug } from "../lib/public_channel";
 import { readR2WithRetry } from "../lib/r2_read_retry";
-import { redirectToR2 } from "../lib/r2_presign";
+import { redirectToDownload, waitUntilOf } from "../lib/downloads";
 
 // Velopack update feeds.
 //
@@ -193,12 +193,18 @@ export async function handleVelopackAsset(c: Context<{ Bindings: Env }>) {
   }
 
   const contentDisposition = disposition(file);
-  const direct = await redirectToR2(c.env, {
-    key: asset.r2_key,
-    filetype: asset.filetype,
-    contentDisposition,
-    contentType: "application/octet-stream",
-  }, c.req.method === "HEAD" ? "HEAD" : "GET");
+  const direct = await redirectToDownload(
+    { env: c.env, method: c.req.method === "HEAD" ? "HEAD" : "GET", waitUntil: waitUntilOf(c) },
+    {
+      key: asset.r2_key,
+      filetype: asset.filetype,
+      contentDisposition,
+      contentType: "application/octet-stream",
+      size: asset.size_bytes,
+      sha256: asset.file_hash,
+    },
+    { audience: "release", surface: "velopack", releases: [{ appSlug: slug, channelSlug: channel }] },
+  );
   if (direct) return direct;
 
   const object = await readR2WithRetry("get", () => c.env.APK_BUCKET.get(asset.r2_key));

@@ -110,7 +110,12 @@ describe("/dl with public copies", () => {
           }
           return null;
         };
-        const statement = { bind: () => statement, first };
+        // servedReleasesForKey (lib/downloads.ts): the releases the file is served for.
+        const all = async () => {
+          if (!sql.includes("WHERE ba.r2_key = ?1")) throw new Error(`unexpected query: ${sql}`);
+          return { results: channel === null ? [] : [{ app_slug: "raft-computer-cli", channel_slug: channel }] };
+        };
+        const statement = { bind: () => statement, first, all };
         return statement;
       },
     };
@@ -353,7 +358,8 @@ describe("signed /public/r2 URLs with public copies", () => {
   type SignedEnv = {
     hands: FakeBucket;
     pub: FakeBucket;
-    signedScope?: string;
+    scope?: string;
+    off?: string;
     served?: Array<{ app_slug: string; channel_slug: string }>;
     hash?: string | null;
   };
@@ -386,8 +392,8 @@ describe("signed /public/r2 URLs with public copies", () => {
       APK_BUCKET: env.hands,
       PUBLIC_DOWNLOADS: env.pub,
       PUBLIC_DOWNLOADS_ORIGIN: ORIGIN,
-      PUBLIC_DOWNLOADS_SCOPE: "*",
-      PUBLIC_DOWNLOADS_SIGNED_SCOPE: env.signedScope ?? "raft-android/alpha",
+      PUBLIC_DOWNLOADS_SCOPE: env.scope ?? "raft-android/alpha",
+      ...(env.off ? { PUBLIC_DOWNLOADS_OFF: env.off } : {}),
       SIGNED_URL_SECRET: "test-secret",
       R2_ACCOUNT_ID: "acct",
       R2_BUCKET_NAME: "hands-artifacts",
@@ -431,8 +437,9 @@ describe("signed /public/r2 URLs with public copies", () => {
     const cases: SignedEnv[] = [
       { hands, pub, served: [] },
       { hands, pub, served: [{ app_slug: "raft-android", channel_slug: "main" }] },
-      { hands, pub, signedScope: "" },
-      { hands, pub, signedScope: "raft-deck-android/alpha" },
+      { hands, pub, off: "signed-url" },
+      { hands, pub, off: "dl, signed-url" },
+      { hands, pub, scope: "raft-deck-android/alpha" },
       { hands, pub, hash: null },
     ];
     for (const env of cases) {
@@ -441,7 +448,7 @@ describe("signed /public/r2 URLs with public copies", () => {
       expect(response.headers.get("location")).toMatch(signed);
       expect(background).toHaveLength(0);
     }
-    const all = await call({ hands, pub, signedScope: "*", served: [{ app_slug: "raft-android", channel_slug: "main" }] });
+    const all = await call({ hands, pub, scope: "*", off: "electron,velopack", served: [{ app_slug: "raft-android", channel_slug: "main" }] });
     expect(all.response.headers.get("location")).toBe(`${ORIGIN}/${APK_KEY}`);
   });
 });

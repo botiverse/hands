@@ -30,14 +30,9 @@
 import type { Context } from "hono";
 import { usesHostedAssets } from "../lib/release_resolver";
 import { resolvePublicChannelSlug } from "../lib/public_channel";
-import { contentTypeForPresignedAsset, presignR2DownloadUrl } from "../lib/r2_presign";
+import { downloadLocation, waitUntilOf } from "../lib/downloads";
 import { readR2WithRetry } from "../lib/r2_read_retry";
-import {
-  PUBLIC_RELEASE_PREDICATE,
-  copyToPublicDownloads,
-  existingPublicCopyUrl,
-  publicDownloadsAllowed,
-} from "../lib/public_downloads";
+import { PUBLIC_RELEASE_PREDICATE, type PublicRelease } from "../lib/public_downloads";
 
 type DlTargetRow = {
   target: string;
@@ -95,7 +90,7 @@ async function serveHostedAsset(
   target: string,
   kind: { variant: string | null; filetype: string | null },
   gzip = false,
-  publicCopies = false,
+  release: PublicRelease | null = null,
 ): Promise<Response | null> {
   // A `.gz` request names the gzip REPRESENTATION of this target, whose declared sha256/size
   // are of the COMPRESSED stream. It is a distinct object from the raw binary, so it is looked
@@ -133,39 +128,32 @@ async function serveHostedAsset(
   const filename = asset.r2_key.split("/").pop() || `${target}.${asset.filetype}`;
   const contentDisposition = `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`;
 
-  // A public copy on the CDN domain (lib/public_downloads.ts) answers instead of a signed URL,
-  // for releases in PUBLIC_DOWNLOADS_SCOPE. The release checks have already passed; without the
-  // copy, this request keeps the signed redirect and starts the copy for later requests.
-  const publicAsset = {
-    key: asset.r2_key,
-    size: asset.size_bytes,
-    sha256: asset.file_hash,
-    contentType: contentTypeForPresignedAsset(asset.filetype),
-    contentDisposition,
-  };
-  if (publicCopies) {
-    const publicUrl = await existingPublicCopyUrl(c.env, publicAsset);
-    if (publicUrl) {
-      return new Response(null, { status: 302, headers: { location: publicUrl, ...noStore } });
-    }
-    if (c.req.method === "GET") runInBackground(c, copyToPublicDownloads(c.env, publicAsset));
+  // lib/downloads.ts picks the CDN copy for releases in PUBLIC_DOWNLOADS_SCOPE (starting the
+  // copy when it is missing) or a signed R2 URL. The release checks have already passed.
+  const method = c.req.method === "HEAD" ? "HEAD" : "GET";
+  const location = await downloadLocation(
+    { env: c.env, method, waitUntil: waitUntilOf(c) },
+    {
+      key: asset.r2_key,
+      filetype: asset.filetype,
+      contentDisposition,
+      size: asset.size_bytes,
+      sha256: asset.file_hash,
+    },
+    release ? { audience: "release", surface: "dl", releases: [release] } : { audience: "private" },
+  );
+  if (location?.via === "cdn") {
+    return new Response(null, { status: 302, headers: { location: location.url, ...noStore } });
   }
-
-  const configuredTtl = Number(c.env.R2_PRESIGNED_DOWNLOAD_TTL_SECONDS ?? c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
-  const directUrl = await presignR2DownloadUrl(c.env, {
-    key: asset.r2_key,
-    filetype: asset.filetype,
-    contentDisposition,
-  }, Number.isFinite(configuredTtl) ? configuredTtl : 3600, c.req.method === "HEAD" ? "HEAD" : "GET");
-  if (directUrl) {
+  if (location) {
     if (!await readR2WithRetry("head", () => c.env.APK_BUCKET.head(asset.r2_key))) return null;
     // The release/key is immutable, but the URL's signature expires. Never
     // cache this redirect as immutable or clients will retain an expired URL.
-    const headers: Record<string, string> = { location: directUrl, ...noStore };
+    const headers: Record<string, string> = { location: location.url, ...noStore };
     // The download edge Worker (src/dl_edge.ts) sits in front of this route and serves the
     // bytes from its local Cloudflare cache. It asks for the object behind the redirect
     // instead of following the signed URL. The key is not a credential: the bucket is private.
-    if (c.req.header("x-hands-dl-edge") === "1" && c.req.method === "GET") {
+    if (c.req.header("x-hands-dl-edge") === "1" && method === "GET") {
       headers["x-hands-r2-key"] = asset.r2_key;
       headers["x-hands-r2-size"] = String(asset.size_bytes);
       headers["x-hands-content-disposition"] = contentDisposition;
@@ -233,9 +221,8 @@ export async function handleExternalReleaseDl(c: Context<{ Bindings: Env }>) {
   //              `<source_url>.gz`, else 404) is unchanged.
   const isHosted = await buildIsHosted(c.env, release.build_id);
   if (isHosted) {
-    const publicCopies = release.channel_slug !== null
-      && publicDownloadsAllowed(c.env, { appSlug: slug, channelSlug: release.channel_slug });
-    const hosted = await serveHostedAsset(c, release.build_id, parsed.target, kind, parsed.gzip, publicCopies);
+    const served = release.channel_slug !== null ? { appSlug: slug, channelSlug: release.channel_slug } : null;
+    const hosted = await serveHostedAsset(c, release.build_id, parsed.target, kind, parsed.gzip, served);
     if (hosted) return hosted;
     if (parsed.gzip) {
       return c.json({ error: "no gzip transport declared for this target" }, 404);
@@ -263,14 +250,6 @@ export async function handleExternalReleaseDl(c: Context<{ Bindings: Env }>) {
 }
 
 /** Keep `work` running after the response; outside a Worker request (tests) just let it run. */
-function runInBackground(c: Context<{ Bindings: Env }>, work: Promise<unknown>): void {
-  try {
-    c.executionCtx.waitUntil(work);
-  } catch {
-    void work;
-  }
-}
-
 /**
  * Whether this build's artifacts live in the Hands bucket rather than as declarations on
  * external_build_targets. Used to pick the hosting mode - and therefore the miss rule - before

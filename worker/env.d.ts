@@ -318,7 +318,8 @@ declare global {
     PUBLIC_DOWNLOADS_ORIGIN?: string;
     /** `*` or a comma list of `app-slug/channel-slug` whose releases get public copies. */
     PUBLIC_DOWNLOADS_SCOPE?: string;
-    PUBLIC_DOWNLOADS_SIGNED_SCOPE?: string;
+    /** Download routes kept on signed URLs (lib/downloads.ts DownloadSurface names, comma list). */
+    PUBLIC_DOWNLOADS_OFF?: string;
     /** Queue copying a release's files to PUBLIC_DOWNLOADS when it goes live. */
     PUBLIC_DOWNLOADS_QUEUE?: Queue<import("./src/lib/public_downloads").PublicDownloadsQueueMessage>;
     SHARE_STATS_SALT?: string;
