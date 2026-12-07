@@ -62,10 +62,10 @@ export type PublicDownloadsEnv = Pick<Env, "APK_BUCKET"> & {
    */
   PUBLIC_DOWNLOADS_SCOPE?: string;
   /**
-   * Which releases the signed `/public/r2/{key}` route (app update checks, share pages) serves
-   * from public copies, within PUBLIC_DOWNLOADS_SCOPE. Same format; empty or unset: none.
+   * Download routes (lib/downloads.ts DownloadSurface names, comma list) kept on signed URLs:
+   * a rollback for one route without touching the others. Empty or unset: none.
    */
-  PUBLIC_DOWNLOADS_SIGNED_SCOPE?: string;
+  PUBLIC_DOWNLOADS_OFF?: string;
   /** Queue that copies a release's files when it goes live (`enqueueReleasePrewarm`). */
   PUBLIC_DOWNLOADS_QUEUE?: Queue<PublicDownloadsQueueMessage>;
 };
@@ -120,15 +120,27 @@ export function publicDownloadsAllowed(env: PublicDownloadsEnv, release: PublicR
   return publicDownloadsEnabled(env) && inScope(scope(env), release);
 }
 
-/** Whether the signed `/public/r2/{key}` route may serve this release's files from public copies. */
-export function publicDownloadsAllowedForSignedUrl(env: PublicDownloadsEnv, release: PublicRelease): boolean {
-  return publicDownloadsAllowed(env, release) && inScope(parseScope(env.PUBLIC_DOWNLOADS_SIGNED_SCOPE), release);
-}
+/**
+ * Kinds of release files that get public copies: what an install or an update downloads.
+ * Symbols, mappings, diagnostics and update metadata (which may be replaced after publishing)
+ * never do, whatever route asks.
+ */
+export const PUBLIC_COPY_KINDS = [
+  "installable",
+  "checksums",
+  "delta-patch",
+  "electron-blockmap",
+  "update-patch",
+  "velopack-package",
+  "runner",
+  "desktop-manifest",
+  "desktop-archive",
+] as const;
 
 /**
- * The releases `/dl` serves by id that reference the Hands bucket object `key`, by app and
- * channel. The sweep keeps a copy exactly while one of them is in scope, so a caller that
- * redirects to a copy must find one of these in scope first.
+ * The releases `/dl` serves by id that reference the Hands bucket object `key` as a
+ * PUBLIC_COPY_KINDS file, by app and channel. The sweep keeps a copy exactly while one of them
+ * is in scope, so a caller that redirects to a copy must find one of these in scope first.
  */
 export async function servedReleasesForKey(db: D1Database, key: string): Promise<PublicRelease[]> {
   const rows = await db.prepare(
@@ -139,8 +151,9 @@ export async function servedReleasesForKey(db: D1Database, key: string): Promise
        JOIN apps a ON a.id = r.app_id
        JOIN channels ch ON ch.id = r.channel_id
       WHERE ba.r2_key = ?1
+        AND ba.artifact_kind IN (SELECT value FROM json_each(?2))
         AND ${PUBLIC_RELEASE_PREDICATE}`,
-  ).bind(key).all<{ app_slug: string; channel_slug: string }>();
+  ).bind(key, JSON.stringify(PUBLIC_COPY_KINDS)).all<{ app_slug: string; channel_slug: string }>();
   return (rows.results ?? []).map((row) => ({ appSlug: row.app_slug, channelSlug: row.channel_slug }));
 }
 
@@ -150,6 +163,23 @@ export async function servedReleasesForKey(db: D1Database, key: string): Promise
  * keeps its real name through Content-Disposition.
  */
 const CACHED_EXTENSION = /\.(?:gz|zip|exe|dmg|apk|bin|jar|tar|bz2|zst|7z|rar|iso)$/i;
+
+/**
+ * The public copy of a Hands bucket object, with the headers it is stored under. They come
+ * from the object alone (its file name and type), never from the request that triggers the
+ * copy: one copy serves every route and every client, so nothing request-specific (an
+ * `?name=` token, a route's own file naming) may end up in it.
+ */
+export function canonicalPublicAsset(key: string, size: number, sha256: string, filetype: string): PublicAsset {
+  const name = key.slice(key.lastIndexOf("/") + 1);
+  return {
+    key,
+    size,
+    sha256,
+    contentType: contentTypeForPresignedAsset(filetype),
+    contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+  };
+}
 
 /** Key of the public copy of the Hands bucket object `key`. */
 export function publicKeyFor(key: string): string {
@@ -259,9 +289,6 @@ export async function copyToPublicDownloads(
 export const PREWARM_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 /** Bytes one cron fallback run copies at most; the rest waits for the next run. */
 export const PREWARM_MAX_BYTES_PER_RUN = 2 * 1024 * 1024 * 1024;
-/** The files the CDN routes serve: `/dl` targets and checksums, update patches. */
-const PREWARM_KINDS = ["installable", "checksums", "delta-patch"];
-
 export type PublicPrewarmResult = { checked: number; copied: number; failed: number; bytes: number };
 
 /**
@@ -294,7 +321,7 @@ export async function prewarmPublicDownloads(
         AND ba.r2_key IS NOT NULL
         AND ba.size_bytes <= ?3
       ORDER BY COALESCE(r.activated_at, r.created_at) DESC`,
-  ).bind(byRelease ? options.releaseId : now() - PREWARM_WINDOW_MS, JSON.stringify(PREWARM_KINDS), PUBLIC_COPY_MAX_BYTES)
+  ).bind(byRelease ? options.releaseId : now() - PREWARM_WINDOW_MS, JSON.stringify(PUBLIC_COPY_KINDS), PUBLIC_COPY_MAX_BYTES)
     .all<{ key: string; sha256: string | null; size: number; filetype: string; app_slug: string; channel_slug: string }>();
   const seen = new Set<string>();
   for (const row of rows.results ?? []) {
@@ -303,14 +330,7 @@ export async function prewarmPublicDownloads(
     if (!row.sha256 || !SHA256_HEX.test(row.sha256.toLowerCase())) continue;
     if (!byRelease && result.bytes + row.size > PREWARM_MAX_BYTES_PER_RUN) break;
     result.checked += 1;
-    const name = row.key.slice(row.key.lastIndexOf("/") + 1);
-    const asset: PublicAsset = {
-      key: row.key,
-      size: row.size,
-      sha256: row.sha256,
-      contentType: contentTypeForPresignedAsset(row.filetype),
-      contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
-    };
+    const asset = canonicalPublicAsset(row.key, row.size, row.sha256, row.filetype);
     if (await existingPublicCopyUrl(env, asset)) continue;
     await copyToPublicDownloads(env, asset, now);
     if (await existingPublicCopyUrl(env, asset)) {
@@ -391,8 +411,9 @@ export async function sweepPublicDownloads(
            JOIN apps a ON a.id = r.app_id
            JOIN channels ch ON ch.id = r.channel_id
           WHERE ba.r2_key IN (SELECT value FROM json_each(?1))
+            AND ba.artifact_kind IN (SELECT value FROM json_each(?2))
             AND ${PUBLIC_RELEASE_PREDICATE}`,
-      ).bind(JSON.stringify(sources)).all<{ key: string; app_slug: string; channel_slug: string }>();
+      ).bind(JSON.stringify(sources), JSON.stringify(PUBLIC_COPY_KINDS)).all<{ key: string; app_slug: string; channel_slug: string }>();
       // Fail closed: without an answer, keep everything rather than delete the bucket.
       if (!Array.isArray(served.results)) throw new Error("public download sweep: no D1 results");
       const keep = new Set(

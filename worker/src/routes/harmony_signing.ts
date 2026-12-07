@@ -23,7 +23,8 @@ import {
   listHarmonyDevices, type HarmonyCertKind,
 } from "../lib/agc_provisioning";
 import { callSigningContainer, decryptSigningSecret, encryptSigningSecret, SigningError, type HarmonySigningSecret } from "../lib/signing";
-import { presignR2DownloadUrl, presignR2UploadUrl } from "../lib/r2_presign";
+import { presignR2UploadUrl } from "../lib/r2_presign";
+import { privateDownloadUrl } from "../lib/downloads";
 import { resolveAgcAppAuth } from "./agc_testing";
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
@@ -336,7 +337,7 @@ async function loadJob(db: D1Database, appId: string, jobId: string) {
 
 async function jobView(env: Env, job: JobRow) {
   const download = job.status === "succeeded" && job.output_r2_key
-    ? await presignR2DownloadUrl(env, { key: job.output_r2_key, filetype: "bin",
+    ? await privateDownloadUrl(env, { key: job.output_r2_key, filetype: "bin",
       contentDisposition: `attachment; filename="${job.filename.replace(/["\\\r\n]/g, "_")}"` }, 3600)
     : null;
   return {
@@ -402,7 +403,7 @@ export async function handleRunHarmonySigningJob(c: AdminContext) {
     const material = await harmonySigningMaterial(c.env, appId, job.kind);
     if (!material) throw new SigningError(409, "harmony_profile_missing", `this app has no ${job.kind} profile with a valid identity`);
     const outputKey = `signing/${appId}/harmony/${jobId}/output`;
-    const inputUrl = await presignR2DownloadUrl(c.env, { key: job.input_r2_key, filetype: "bin", contentDisposition: "attachment" }, 3600);
+    const inputUrl = await privateDownloadUrl(c.env, { key: job.input_r2_key, filetype: "bin", contentDisposition: "attachment" }, 3600);
     const outputUrl = await presignR2UploadUrl(c.env, outputKey, "application/octet-stream", 3600);
     if (!inputUrl || !outputUrl) throw new SigningError(503, "signing_storage_unavailable", "direct storage is not configured");
     const result = await callSigningContainer<{ output_size: number; output_sha256: string }>(c.env, "/signing/sign", {

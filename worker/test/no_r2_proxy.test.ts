@@ -1,9 +1,9 @@
 /**
  * Hands does not stream stored files through the Worker: downloads are 302s to signed
- * R2 URLs (lib/r2_presign.ts redirectToR2). This was settled more than once and kept
+ * R2 URLs or CDN copies (lib/downloads.ts). This was settled more than once and kept
  * coming back one route at a time, so it is enforced here: any route that returns an
  * R2 object's body must be listed below with its reason, and unless the file is small
- * by nature it must try redirectToR2 first (streaming then only happens where R2
+ * by nature it must try a redirect from lib/downloads.ts first (streaming then only happens where R2
  * signing is not configured, i.e. local development).
  *
  * One exception, marked "cache:": a public, immutable asset may be written into the
@@ -75,11 +75,11 @@ describe("stored files are not proxied through the Worker", () => {
 
   it("allows streaming only where listed", () => {
     const unlisted = [...new Set(sites.map((s) => s.key))].filter((key) => !(key in ALLOWED));
-    expect(unlisted, "redirect with redirectToR2 (lib/r2_presign.ts), or list it here with a reason").toEqual([]);
+    expect(unlisted, "redirect through lib/downloads.ts, or list it here with a reason").toEqual([]);
   });
 
   it("tries a signed R2 redirect first wherever a file can be large", () => {
-    const missing = sites.filter((s) => !/^(small|cache):/.test(ALLOWED[s.key] ?? "") && !/redirectToR2\(|presignR2DownloadUrl\(/.test(s.fnBody))
+    const missing = sites.filter((s) => !/^(small|cache):/.test(ALLOWED[s.key] ?? "") && !/redirectToDownload\(|downloadLocation\(|redirectToPrivateDownload\(|privateDownloadUrl\(/.test(s.fnBody))
       .map((s) => s.key);
     expect(missing).toEqual([]);
   });

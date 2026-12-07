@@ -1,7 +1,8 @@
 import type { Context } from "hono";
 import { currentActor, type AdminEnv } from "../middleware/auth";
 import { currentAccount, insertAuditLog } from "../lib/permissions";
-import { presignR2DownloadUrl, presignR2UploadUrl } from "../lib/r2_presign";
+import { presignR2UploadUrl } from "../lib/r2_presign";
+import { privateDownloadUrl } from "../lib/downloads";
 import { createAscJwt } from "../lib/asc_api";
 import { getAscCredentials } from "../lib/asc_credentials";
 import { appStoreProfile, createDistributionCertificate, revokeDistributionCertificate, type ResolvedProfile } from "../lib/ios_profiles";
@@ -601,7 +602,7 @@ async function loadJob(db: D1Database, appId: string, jobId: string) {
 
 async function jobResponse(env: Env, job: JobRow) {
   const download = job.status === "succeeded" && job.output_r2_key
-    ? await presignR2DownloadUrl(env, {
+    ? await privateDownloadUrl(env, {
       key: job.output_r2_key,
       filetype: "bin",
       contentDisposition: `attachment; filename="${job.filename.replace(/["\\\r\n]/g, "_")}"`,
@@ -727,7 +728,7 @@ export async function handleRunSigningJob(c: AdminContext) {
     if (!granted) throw new SigningError(403, "signing_identity_not_granted", "the signing identity is no longer granted to this app");
     const secret = await decryptSigningSecret(identity, c.env.ASC_CRED_ENC_KEY);
     const outputKey = `signing/${appId}/${jobId}/output`;
-    const inputUrl = await presignR2DownloadUrl(c.env, { key: job.input_r2_key, filetype: "bin", contentDisposition: "attachment" }, 3600);
+    const inputUrl = await privateDownloadUrl(c.env, { key: job.input_r2_key, filetype: "bin", contentDisposition: "attachment" }, 3600);
     const outputUrl = await presignR2UploadUrl(c.env, outputKey, "application/octet-stream", 3600);
     if (!inputUrl || !outputUrl) throw new SigningError(503, "signing_storage_unavailable", "direct storage is not configured");
     const entitlements = typeof body.entitlements_b64 === "string" && body.entitlements_b64.length < 64 * 1024 ? body.entitlements_b64 : undefined;
@@ -912,7 +913,7 @@ export async function handleGetSigningJob(c: AdminContext) {
         if (Number(claim.meta?.changes ?? 0) === 1) {
           phase = "stapling";
           const key = current.output_r2_key!;
-          const inputUrl = await presignR2DownloadUrl(c.env, { key, filetype: "bin", contentDisposition: "attachment" }, 3600);
+          const inputUrl = await privateDownloadUrl(c.env, { key, filetype: "bin", contentDisposition: "attachment" }, 3600);
           const stapledKey = `${key}-stapled`;
           const outputUrl = await presignR2UploadUrl(c.env, stapledKey, "application/octet-stream", 3600);
           if (!inputUrl || !outputUrl) throw new SigningError(503, "signing_storage_unavailable", "direct storage is not configured");

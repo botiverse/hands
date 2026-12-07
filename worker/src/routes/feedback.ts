@@ -7,7 +7,7 @@
  * download them through an authenticated streaming endpoint (no presign
  * needed).
  */
-import { presignR2DownloadUrl, redirectToR2 } from "../lib/r2_presign";
+import { privateDownloadUrl, redirectToPrivateDownload } from "../lib/downloads";
 import type { Context } from "hono";
 import { defaultRulesForApp, firstMatch, recordRuleHit, ruleFromRow, ruleMatches, rulesForIngest, ruleStamp, type FeedbackRule } from "../lib/feedback_rules";
 import { currentActor, type AdminEnv } from "../middleware/auth";
@@ -2157,7 +2157,7 @@ export async function retraceCrashTicket(
     }
     const blocksReadAt = Date.now();
     if (!request) {
-      const mappingUrl = await presignR2DownloadUrl(
+      const mappingUrl = await privateDownloadUrl(
         env,
         { key: mapping.r2_key, filetype: "mapping.txt", contentDisposition: "attachment" },
         3600,
@@ -5060,7 +5060,7 @@ export async function handleDownloadFeedbackAttachment(c: AdminContext) {
   // Serve images inline (for the ticket UI's thumbnails/lightbox) when asked;
   // everything else, and the default, downloads as an attachment.
   const inline = c.req.query("inline") === "1" && contentType.startsWith("image/");
-  const direct = await redirectToR2(c.env, { key: row.r2_key, filetype: "bin", contentType,
+  const direct = await redirectToPrivateDownload(c.env, { key: row.r2_key, filetype: "bin", contentType,
     contentDisposition: `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(row.filename)}` });
   if (direct) return direct;
   const object = await c.env.APK_BUCKET.get(row.r2_key);

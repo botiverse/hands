@@ -36,6 +36,7 @@ function render(extraEnv: Record<string, string> = {}) {
   delete inheritedEnv.HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME;
   delete inheritedEnv.HANDS_PUBLIC_DOWNLOADS_ORIGIN;
   delete inheritedEnv.HANDS_PUBLIC_DOWNLOADS_SCOPE;
+  delete inheritedEnv.HANDS_PUBLIC_DOWNLOADS_OFF;
   const result = spawnSync(process.execPath, [renderScript, "--output", output], {
     cwd: workerDir,
     encoding: "utf8",
@@ -222,9 +223,19 @@ test("production config binds the public downloads bucket apart from the Hands b
     ]);
     assert.equal(config.vars.PUBLIC_DOWNLOADS_ORIGIN, "https://cdn.hands.build");
     assert.equal(config.vars.PUBLIC_DOWNLOADS_SCOPE, "*");
-    assert.equal(config.vars.PUBLIC_DOWNLOADS_SIGNED_SCOPE, "*");
+    // Every download route uses the CDN unless HANDS_PUBLIC_DOWNLOADS_OFF names it.
+    assert.equal("PUBLIC_DOWNLOADS_OFF" in config.vars, false);
   } finally {
     fixture.cleanup();
+  }
+
+  const electronOff = render({ HANDS_PUBLIC_DOWNLOADS_OFF: "electron, velopack" });
+  try {
+    assert.equal(electronOff.result.status, 0, electronOff.result.stderr);
+    const config = JSON.parse(readFileSync(electronOff.output, "utf8"));
+    assert.equal(config.vars.PUBLIC_DOWNLOADS_OFF, "electron, velopack");
+  } finally {
+    electronOff.cleanup();
   }
 
   const off = render({ HANDS_PUBLIC_DOWNLOADS_ORIGIN: "" });
@@ -242,7 +253,7 @@ test("production config binds the public downloads bucket apart from the Hands b
     [{ HANDS_PUBLIC_DOWNLOADS_BUCKET_NAME: "hands-test-artifacts" }, /must not be the Hands bucket/],
     [{ HANDS_PUBLIC_DOWNLOADS_ORIGIN: "https://cdn.hands.build/x" }, /https origin without a path/],
     [{ HANDS_PUBLIC_DOWNLOADS_SCOPE: "raft-computer-cli" }, /comma list of app-slug\/channel-slug/],
-    [{ HANDS_PUBLIC_DOWNLOADS_SIGNED_SCOPE: "raft-android" }, /SIGNED_SCOPE must be \* or a comma list/],
+    [{ HANDS_PUBLIC_DOWNLOADS_OFF: "electron,share" }, /HANDS_PUBLIC_DOWNLOADS_OFF must be a comma list of dl, signed-url, electron, velopack/],
   ] as const) {
     const bad = render(env);
     try {

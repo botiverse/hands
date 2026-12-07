@@ -14,7 +14,7 @@
 
 import type { Context } from "hono";
 import { currentActor } from "../middleware/auth";
-import { presignR2DownloadUrl } from "../lib/r2_presign";
+import { privateDownloadUrl } from "../lib/downloads";
 import {
   diffInventories,
   inventoryR2Key,
@@ -253,7 +253,7 @@ export async function buildMappingUrl(env: Env, buildId: string): Promise<string
   ).bind(buildId).first<{ r2_key: string }>();
   if (!mapping) return null;
   // The container streams it once, right away; an hour covers a slow start.
-  return presignR2DownloadUrl(env, { key: mapping.r2_key, filetype: "mapping.txt", contentDisposition: "attachment" }, 3600);
+  return privateDownloadUrl(env, { key: mapping.r2_key, filetype: "mapping.txt", contentDisposition: "attachment" }, 3600);
 }
 
 /**

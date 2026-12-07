@@ -20,14 +20,7 @@
 
 import type { Context } from "hono";
 import { requestOrigin } from "../lib/origin";
-import { presignR2DownloadUrl, redirectToR2 } from "../lib/r2_presign";
-import {
-  copyToPublicDownloads,
-  existingPublicCopyUrl,
-  publicDownloadsAllowedForSignedUrl,
-  publicDownloadsEnabled,
-  servedReleasesForKey,
-} from "../lib/public_downloads";
+import { downloadLocation, redirectToDownload, waitUntilOf } from "../lib/downloads";
 import { parseReleaseNotes, resolveReleaseNote, type ReleaseNotes } from "../lib/release_notes";
 import { isFeatureEnabled } from "../lib/feature_flags";
 import {
@@ -1641,8 +1634,11 @@ export async function handleInternalR2Download(c: Context<{ Bindings: Env }>) {
   if (!sig || !constantTimeEqual(sig, expectedSig)) {
     return c.json({ error: "invalid download signature" }, 403);
   }
-  const direct = await redirectToR2(c.env, { key, filetype: "bin", contentType: "application/octet-stream",
-    contentDisposition: "attachment" }, "GET", Math.max(60, expires - Math.floor(Date.now() / 1000)));
+  const direct = await redirectToDownload(
+    { env: c.env, ttlSeconds: Math.max(60, expires - Math.floor(Date.now() / 1000)) },
+    { key, filetype: "bin", contentType: "application/octet-stream", contentDisposition: "attachment", size: 0, sha256: null },
+    { audience: "private" },
+  );
   if (direct) return direct;
   const object = await c.env.APK_BUCKET.get(key);
   if (!object) return c.json({ error: "object not found" }, 404);
@@ -1723,9 +1719,10 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
       .bind(key)
       .first<{ filename: string; content_type: string | null; size_bytes: number | null }>();
     if (!attachment) return c.json({ error: "asset not found", code: "object_not_found" }, 404);
-    const direct = await redirectToR2(c.env, { key, filetype: "bin",
+    const direct = await redirectToDownload({ env: c.env }, { key, filetype: "bin",
       contentType: attachment.content_type ?? "application/octet-stream",
-      contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(attachment.filename)}` });
+      contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`,
+      size: attachment.size_bytes ?? 0, sha256: null }, { audience: "private" });
     if (direct) return direct;
     const object = await c.env.APK_BUCKET.get(key);
     if (!object) return c.json({ error: "object not found", code: "object_not_found" }, 404);
@@ -1743,20 +1740,23 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
   }
 
   const contentDisposition = contentDispositionForAsset(asset);
-  const publicUrl = await publicCopyForSignedKey(c, key, asset, contentDisposition);
-  if (publicUrl) return c.redirect(publicUrl, 302);
-  const directUrl = await presignR2DownloadUrl(c.env, {
-    key,
-    filetype: asset.filetype,
-    contentDisposition,
-  }, Math.min(
-    Number(c.env.R2_PRESIGNED_DOWNLOAD_TTL_SECONDS ?? c.env.SIGNED_URL_TTL_SECONDS ?? "3600"),
-    Math.max(1, expires - Math.floor(Date.now() / 1000)),
-  ));
-  if (directUrl) {
+  // A file of a release `/dl` serves goes to its CDN copy (lib/downloads.ts); drafts, hidden
+  // releases and QA builds keep the signed R2 redirect.
+  const location = await downloadLocation(
+    {
+      env: c.env,
+      method: c.req.method === "HEAD" ? "HEAD" : "GET",
+      waitUntil: waitUntilOf(c),
+      ttlSeconds: signedUrlTtlWithin(c.env, expires),
+    },
+    { key, filetype: asset.filetype, contentDisposition, size: asset.size_bytes, sha256: asset.file_hash },
+    { audience: "release", surface: "signed-url" },
+  );
+  if (location?.via === "cdn") return c.redirect(location.url, 302);
+  if (location) {
     const objectHead = await c.env.APK_BUCKET.head(key);
     if (!objectHead) return c.json({ error: "object not found", code: "object_not_found" }, 404);
-    return c.redirect(directUrl, 302);
+    return c.redirect(location.url, 302);
   }
 
   const object = await c.env.APK_BUCKET.get(key);
@@ -1772,45 +1772,12 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
   return new Response(object.body, { headers });
 }
 
-/**
- * The CDN copy of a signed key's file (lib/public_downloads.ts), when a release `/dl` serves
- * references the key and is in PUBLIC_DOWNLOADS_SIGNED_SCOPE. Drafts and hidden releases never
- * qualify, so a signed URL for one keeps the private redirect. Without the copy yet, a GET
- * starts it in the background and this request keeps the signed redirect.
- */
-async function publicCopyForSignedKey(
-  c: Context<{ Bindings: Env }>,
-  key: string,
-  asset: { filetype: string; size_bytes: number; file_hash: string | null },
-  contentDisposition: string,
-): Promise<string | null> {
-  if (!publicDownloadsEnabled(c.env) || !asset.file_hash) return null;
-  let releases;
-  try {
-    releases = await servedReleasesForKey(c.env.DB, key);
-  } catch (error) {
-    console.warn("public download release lookup failed", { error: error instanceof Error ? error.name : typeof error });
-    return null;
-  }
-  if (!releases.some((release) => publicDownloadsAllowedForSignedUrl(c.env, release))) return null;
-  const publicAsset = {
-    key,
-    size: asset.size_bytes,
-    sha256: asset.file_hash,
-    contentType: contentTypeForAsset(asset.filetype),
-    contentDisposition,
-  };
-  const url = await existingPublicCopyUrl(c.env, publicAsset);
-  if (url) return url;
-  if (c.req.method === "GET") {
-    const work = copyToPublicDownloads(c.env, publicAsset);
-    try {
-      c.executionCtx.waitUntil(work);
-    } catch {
-      void work;
-    }
-  }
-  return null;
+/** A signed R2 URL's lifetime: the configured one, but never past the Hands URL's own expiry. */
+function signedUrlTtlWithin(env: Env, expires: number): number {
+  return Math.min(
+    Number(env.R2_PRESIGNED_DOWNLOAD_TTL_SECONDS ?? env.SIGNED_URL_TTL_SECONDS ?? "3600"),
+    Math.max(1, expires - Math.floor(Date.now() / 1000)),
+  );
 }
 
 const DESKTOP_FILE_KEY_RE = /^apps\/([^/]+)\/files\/sha256\/([0-9a-f]{64})$/;
@@ -1827,11 +1794,13 @@ async function serveSignedDesktopFile(
   ).bind(match[1], match[2]).first<{ size_bytes: number }>();
   if (!row) return null;
   const contentDisposition = `attachment; filename="${match[2]}"`;
-  const directUrl = await presignR2DownloadUrl(c.env, { key, filetype: "bin", contentDisposition }, Math.min(
-    Number(c.env.R2_PRESIGNED_DOWNLOAD_TTL_SECONDS ?? c.env.SIGNED_URL_TTL_SECONDS ?? "3600"),
-    Math.max(1, expires - Math.floor(Date.now() / 1000)),
-  ));
-  if (directUrl) return c.redirect(directUrl, 302);
+  // Content-addressed and shared across releases, so outside the release-file CDN copies.
+  const location = await downloadLocation(
+    { env: c.env, ttlSeconds: signedUrlTtlWithin(c.env, expires) },
+    { key, filetype: "bin", contentDisposition, size: row.size_bytes, sha256: match[2] ?? null },
+    { audience: "private" },
+  );
+  if (location) return c.redirect(location.url, 302);
   const object = await c.env.APK_BUCKET.get(key);
   if (!object) return c.json({ error: "object not found", code: "object_not_found" }, 404);
   const headers = new Headers();

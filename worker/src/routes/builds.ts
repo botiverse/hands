@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import { currentActor, type AdminEnv } from "../middleware/auth";
-import { presignR2DownloadUrl } from "../lib/r2_presign";
+import { privateDownloadUrl } from "../lib/downloads";
 import { generateSignedR2Url } from "./public_v2";
 import { requestOrigin } from "../lib/origin";
 import { appOwningOrgId, emitWebhookEvent } from "./webhooks";
@@ -1315,7 +1315,7 @@ export async function handleDownloadBuildAsset(c: Context<{ Bindings: Env }>) {
   if (!asset) return c.json({ error: "asset not found" }, 404);
 
   const contentDisposition = contentDispositionForBuildAsset(asset);
-  const directUrl = await presignR2DownloadUrl(c.env, {
+  const directUrl = await privateDownloadUrl(c.env, {
     key: asset.r2_key,
     filetype: asset.filetype,
     contentDisposition,

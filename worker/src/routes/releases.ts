@@ -6,7 +6,7 @@ import { appOwningOrgId, emitWebhookEvent } from "./webhooks";
 import { generateDeltaPatchesForBuild } from "./delta";
 import { requestOrigin } from "../lib/origin";
 import { parseReleaseNotes, stringifyReleaseNotes, type ReleaseNotes } from "../lib/release_notes";
-import { presignR2DownloadUrl } from "../lib/r2_presign";
+import { privateDownloadUrl } from "../lib/downloads";
 import { enqueueReleasePrewarm } from "../lib/public_downloads";
 import { generateSignedR2Url } from "./public_v2";
 
@@ -1630,7 +1630,7 @@ async function emitReleaseDraftCreated(
     let downloadUrl: string | null = null;
     if (asset) {
       const filename = `${row.app_slug}-${row.version_name}-${row.version_code}.${asset.filetype}`;
-      downloadUrl = await presignR2DownloadUrl(
+      downloadUrl = await privateDownloadUrl(
         c.env,
         {
           key: asset.r2_key,
