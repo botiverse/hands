@@ -69,3 +69,61 @@ describe("installer download file name", () => {
     expect(unsigned.status).toBe(200);
   });
 });
+
+describe("Electron downloads with CDN copies", () => {
+  const KEY = "electron/build/Raft-Desktop-1.36.0-universal.dmg";
+  const SHA = "d".repeat(64);
+  const ORIGIN = "https://cdn.hands.build";
+
+  function makeCdnApp(kind = "installable") {
+    const app = new Hono<{ Bindings: any }>();
+    app.get("/electron/:slug/:channel/:file", handleElectronGenericAsset as any);
+    const env = {
+      DB: { prepare: (sql: string) => ({ bind: () => ({
+        first: async () => (sql.includes("FROM apps") ? { id: "app-1" } : sql.includes("JOIN releases") ? { build_id: "build-1", release_id: "rel-1" } : null),
+        all: async () => (sql.includes("WHERE ba.r2_key = ?1")
+          // servedReleasesForKey: the active raft-desktop/main release, when the kind is public.
+          ? { results: kind === "installable" ? [{ app_slug: "raft-desktop", channel_slug: "main" }] : [] }
+          : { results: [{ id: "a1", artifact_kind: kind, platform: "darwin", arch: "universal", variant: null, filetype: "dmg", r2_key: KEY, size_bytes: BYTES.length, file_hash: SHA, metadata_json: "{}" }] }),
+        run: async () => ({}),
+      }) }) },
+      APK_BUCKET: { get: async () => null, head: async () => ({ httpEtag: '"etag-1"' }) },
+      PUBLIC_DOWNLOADS: { head: async (key: string) => (key === KEY ? { key, size: BYTES.length, customMetadata: { sha256: SHA } } : null) },
+      PUBLIC_DOWNLOADS_ORIGIN: ORIGIN,
+      PUBLIC_DOWNLOADS_SCOPE: "*",
+      R2_ACCOUNT_ID: "acct", R2_BUCKET_NAME: "hands-artifacts", R2_S3_ACCESS_KEY_ID: "AKIDEXAMPLE", R2_S3_SECRET_ACCESS_KEY: "secret-example",
+    };
+    return (path: string, init: RequestInit = {}, extra: Record<string, string> = {}) =>
+      app.request(path, init, { ...env, ...extra } as any);
+  }
+
+  it("redirects installers to the CDN copy, for GET and HEAD", async () => {
+    const get = makeCdnApp();
+    for (const method of ["GET", "HEAD"]) {
+      const res = await get("/electron/raft-desktop/main/Raft-Desktop-1.36.0-universal.dmg", { method });
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe(`${ORIGIN}/${KEY}`);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
+  it("keeps a download named with a ?name= token on a signed URL carrying that name", async () => {
+    const res = await makeCdnApp()("/electron/raft-desktop/main/Raft-Desktop-1.36.0-universal.dmg?name=k3x9a2pq");
+    const location = new URL(res.headers.get("location")!);
+    expect(location.host).toBe("acct.r2.cloudflarestorage.com");
+    expect(location.searchParams.get("response-content-disposition")).toContain("Raft-Desktop-1.36.0-universal-k3x9a2pq.dmg");
+    // An invalid token is ignored, as for the file name: the CDN copy answers.
+    const invalid = await makeCdnApp()("/electron/raft-desktop/main/Raft-Desktop-1.36.0-universal.dmg?name=K3X9A2PQ");
+    expect(invalid.headers.get("location")).toBe(`${ORIGIN}/${KEY}`);
+  });
+
+  it("stays on signed URLs when the electron route is switched off", async () => {
+    const res = await makeCdnApp()("/electron/raft-desktop/main/Raft-Desktop-1.36.0-universal.dmg", {}, { PUBLIC_DOWNLOADS_OFF: "electron" });
+    expect(new URL(res.headers.get("location")!).host).toBe("acct.r2.cloudflarestorage.com");
+  });
+
+  it("never sends update metadata to the CDN", async () => {
+    const res = await makeCdnApp("electron-metadata")("/electron/raft-desktop/main/latest-mac.yml");
+    expect(res.headers.get("location")).toBeNull();
+  });
+});

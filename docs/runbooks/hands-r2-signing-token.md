@@ -39,9 +39,14 @@ check for environment-level overrides before rotating them.
 
 ## Diagnose a download
 
-Use a known public Hands download URL, not the R2 URL. The check below follows
-the redirect in process memory, requests one byte, and prints statuses and the
-first eight characters of the signer ID. It requires Node.js 20 or later. If
+Use a known public Hands download URL, not the R2 URL. Most public release
+files now redirect to `cdn.hands.build` instead (see
+[public downloads](hands-public-downloads.md)), which the check rejects as an
+unexpected redirect. Use a URL that still gets a signed redirect: an Electron
+installer with a `?name=<8 lowercase letters or digits>` suffix is one.
+
+The check below follows the redirect in process memory, requests one byte, and
+prints statuses and the first eight characters of the signer ID. It requires Node.js 20 or later. If
 the expected ID is known, enter its first eight characters for comparison;
 otherwise leave the prefix blank. Do not enter or share the full key or the
 signed URL.
@@ -56,7 +61,8 @@ if node <<'NODE'
   const publicUrl = new URL(process.env.HANDS_RUNBOOK_URL || "");
   const prefix = process.env.HANDS_RUNBOOK_PREFIX || "";
   if (publicUrl.protocol !== "https:" || publicUrl.hostname !== "hands.build" ||
-      publicUrl.username || publicUrl.password || publicUrl.search || publicUrl.hash ||
+      publicUrl.username || publicUrl.password || publicUrl.hash ||
+      (publicUrl.search && !/^\?name=[a-z0-9]{8}$/.test(publicUrl.search)) ||
       (prefix && !/^[0-9a-f]{8}$/i.test(prefix))) throw new Error("invalid input");
 
   const first = await fetch(publicUrl, { redirect: "manual" });

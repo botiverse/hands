@@ -23,6 +23,7 @@
 import { presignR2DownloadUrl, redirectToR2, type R2PresignAsset } from "./r2_presign";
 import {
   PUBLIC_COPY_MAX_BYTES,
+  canonicalPublicAsset,
   copyToPublicDownloads,
   existingPublicCopyUrl,
   publicDownloadsAllowed,
@@ -30,7 +31,6 @@ import {
   servedReleasesForKey,
   type PublicRelease,
 } from "./public_downloads";
-import { contentTypeForPresignedAsset } from "./r2_presign";
 
 /**
  * Which route is asking. Each can be switched off on its own with PUBLIC_DOWNLOADS_OFF
@@ -150,13 +150,8 @@ async function publicCopyUrl(
     return null;
   }
   if (!releases.some((release) => publicDownloadsAllowed(env, release))) return null;
-  const asset = {
-    key: file.key,
-    size: file.size,
-    sha256: file.sha256,
-    contentType: file.contentType ?? contentTypeForPresignedAsset(file.filetype),
-    contentDisposition: file.contentDisposition,
-  };
+  // The copy's headers come from the file alone (canonicalPublicAsset), not from this route.
+  const asset = canonicalPublicAsset(file.key, file.size, file.sha256, file.filetype);
   const url = await existingPublicCopyUrl(env, asset);
   if (url) return url;
   if ((request.method ?? "GET") === "GET") {

@@ -458,10 +458,13 @@ lowercase letters or digits (`^[a-z0-9]{8}$`), the saved file name gets
 where it was downloaded from. The bytes, length and etag are unchanged. Any
 other value is ignored, and `latest*.yml` keeps its name.
 
-Installers, archives and `.blockmap` files are answered with a `302` to a
-short-lived signed R2 URL that carries the same file name, so large downloads
-go straight to storage. R2 serves `Range` requests itself, so electron-updater's
-differential download works unchanged. `latest*.yml` is served by Hands directly.
+Installers, archives and `.blockmap` files are answered with a `302`, so large
+downloads never pass through Hands. Files of a public release go to their copy
+on `https://cdn.hands.build`, which is served from the Cloudflare cache; other
+files, and a download with a valid `?name=` token, go to a short-lived signed R2
+URL that carries the same file name. Both serve `Range` requests, so
+electron-updater's differential download works unchanged. `latest*.yml` is
+served by Hands directly.
 
 Hands counts the `GET` requests this route answers, per file and UTC day, and
 shows them to app viewers:

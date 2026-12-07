@@ -249,7 +249,6 @@ export async function handleExternalReleaseDl(c: Context<{ Bindings: Env }>) {
   return new Response(null, { status: 302, headers: { location: row.source_url, ...noStore } });
 }
 
-/** Keep `work` running after the response; outside a Worker request (tests) just let it run. */
 /**
  * Whether this build's artifacts live in the Hands bucket rather than as declarations on
  * external_build_targets. Used to pick the hosting mode - and therefore the miss rule - before

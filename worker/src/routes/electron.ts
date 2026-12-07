@@ -183,7 +183,11 @@ export async function handleElectronGenericAsset(c: Context<{ Bindings: Env }>) 
         size: asset.size_bytes,
         sha256: asset.file_hash,
       },
-      { audience: "release", surface: "electron", releases: [{ appSlug: slug, channelSlug: channel }] },
+      // A download named for its requester (`?name=` token) stays on a signed URL: the CDN copy
+      // is one file with one name for everyone.
+      hasDownloadNameToken(c.req.query("name"))
+        ? { audience: "private" }
+        : { audience: "release", surface: "electron", releases: [{ appSlug: slug, channelSlug: channel }] },
     );
     if (direct) return direct;
   }
@@ -443,6 +447,10 @@ function contentDispositionForElectronAsset(
 
 /** `?name=` value accepted as a filename suffix: exactly eight lowercase letters or digits. */
 const DOWNLOAD_NAME_TOKEN = /^[a-z0-9]{8}$/;
+
+function hasDownloadNameToken(token: string | undefined): boolean {
+  return token !== undefined && DOWNLOAD_NAME_TOKEN.test(token);
+}
 /** Extensions of two parts, kept together so the token goes before both. */
 const DOUBLE_EXTENSIONS = [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst"];
 
@@ -454,7 +462,7 @@ const DOUBLE_EXTENSIONS = [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst"];
  * are the same; only the suggested file name differs. Anything else is ignored.
  */
 export function downloadFileName(file: string, token: string | undefined): string {
-  if (!token || !DOWNLOAD_NAME_TOKEN.test(token)) return file;
+  if (!token || !hasDownloadNameToken(token)) return file;
   const lower = file.toLowerCase();
   const double = DOUBLE_EXTENSIONS.find((ext) => lower.endsWith(ext) && lower.length > ext.length);
   const dot = double ? file.length - double.length : file.lastIndexOf(".");

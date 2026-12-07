@@ -132,6 +132,9 @@ export const PUBLIC_COPY_KINDS = [
   "electron-blockmap",
   "update-patch",
   "velopack-package",
+  "runner",
+  "desktop-manifest",
+  "desktop-archive",
 ] as const;
 
 /**
@@ -160,6 +163,23 @@ export async function servedReleasesForKey(db: D1Database, key: string): Promise
  * keeps its real name through Content-Disposition.
  */
 const CACHED_EXTENSION = /\.(?:gz|zip|exe|dmg|apk|bin|jar|tar|bz2|zst|7z|rar|iso)$/i;
+
+/**
+ * The public copy of a Hands bucket object, with the headers it is stored under. They come
+ * from the object alone (its file name and type), never from the request that triggers the
+ * copy: one copy serves every route and every client, so nothing request-specific (an
+ * `?name=` token, a route's own file naming) may end up in it.
+ */
+export function canonicalPublicAsset(key: string, size: number, sha256: string, filetype: string): PublicAsset {
+  const name = key.slice(key.lastIndexOf("/") + 1);
+  return {
+    key,
+    size,
+    sha256,
+    contentType: contentTypeForPresignedAsset(filetype),
+    contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+  };
+}
 
 /** Key of the public copy of the Hands bucket object `key`. */
 export function publicKeyFor(key: string): string {
@@ -269,8 +289,6 @@ export async function copyToPublicDownloads(
 export const PREWARM_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
 /** Bytes one cron fallback run copies at most; the rest waits for the next run. */
 export const PREWARM_MAX_BYTES_PER_RUN = 2 * 1024 * 1024 * 1024;
-/** The files the CDN routes serve: `/dl` targets and checksums, update patches. */
-
 export type PublicPrewarmResult = { checked: number; copied: number; failed: number; bytes: number };
 
 /**
@@ -312,14 +330,7 @@ export async function prewarmPublicDownloads(
     if (!row.sha256 || !SHA256_HEX.test(row.sha256.toLowerCase())) continue;
     if (!byRelease && result.bytes + row.size > PREWARM_MAX_BYTES_PER_RUN) break;
     result.checked += 1;
-    const name = row.key.slice(row.key.lastIndexOf("/") + 1);
-    const asset: PublicAsset = {
-      key: row.key,
-      size: row.size,
-      sha256: row.sha256,
-      contentType: contentTypeForPresignedAsset(row.filetype),
-      contentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
-    };
+    const asset = canonicalPublicAsset(row.key, row.size, row.sha256, row.filetype);
     if (await existingPublicCopyUrl(env, asset)) continue;
     await copyToPublicDownloads(env, asset, now);
     if (await existingPublicCopyUrl(env, asset)) {

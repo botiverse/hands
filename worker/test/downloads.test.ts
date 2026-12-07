@@ -11,7 +11,7 @@ const signed = /^https:\/\/acct\.r2\.cloudflarestorage\.com\//;
 
 /** In-memory R2 bucket with what the resolver and the copy call. */
 class FakeBucket {
-  objects = new Map<string, { body: string; customMetadata?: Record<string, string> }>();
+  objects = new Map<string, { body: string; customMetadata?: Record<string, string>; httpMetadata?: unknown }>();
   async head(key: string) {
     const o = this.objects.get(key);
     return o ? { key, size: o.body.length, customMetadata: o.customMetadata ?? {} } : null;
@@ -20,9 +20,13 @@ class FakeBucket {
     const o = this.objects.get(key);
     return o ? { key, size: o.body.length, body: new Response(o.body).body! } : null;
   }
-  async put(key: string, body: ReadableStream | string, options?: { customMetadata?: Record<string, string> }) {
+  async put(key: string, body: ReadableStream | string, options?: { customMetadata?: Record<string, string>; httpMetadata?: unknown }) {
     const text = typeof body === "string" ? body : await new Response(body).text();
-    this.objects.set(key, { body: text, ...(options?.customMetadata ? { customMetadata: options.customMetadata } : {}) });
+    this.objects.set(key, {
+      body: text,
+      ...(options?.customMetadata ? { customMetadata: options.customMetadata } : {}),
+      ...(options?.httpMetadata ? { httpMetadata: options.httpMetadata } : {}),
+    });
   }
   async delete(keys: string | string[]) {
     for (const key of Array.isArray(keys) ? keys : [keys]) this.objects.delete(key);
@@ -113,6 +117,11 @@ describe("downloadLocation", () => {
     expect(first.background).toHaveLength(1);
     await Promise.all(first.background);
     expect(first.pub.objects.get(KEY)?.customMetadata).toEqual({ sha256: SHA });
+    // Stored under the file's own name and type, not the route's (here a quoted ASCII name).
+    expect(first.pub.objects.get(KEY)?.httpMetadata).toMatchObject({
+      contentType: "application/octet-stream",
+      contentDisposition: "attachment; filename*=UTF-8''Raft-Setup-1.4.0.exe",
+    });
 
     const second = await resolve(electron([{ appSlug: "raft-desktop", channelSlug: "main" }]), { copied: true });
     expect(second.location).toEqual({ url: CDN_URL, via: "cdn" });
