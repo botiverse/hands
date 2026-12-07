@@ -216,6 +216,22 @@ describe("delta patch sources", () => {
     expect(new Set(universal.map((s) => s.file_hash)).size).toBe(3);
   });
 
+  it("patches from a cancelled release that once went out, never from a cancelled draft", async () => {
+    // 1.37.0 shipped, was cancelled for a P1 a few hours later and 1.36.0 came
+    // back; the 1.37.1 hotfix must still patch the devices that took 1.37.0.
+    const { db, release, devices } = setup();
+    release(13600002, "main", "active");
+    release(13700002, "main", "cancelled");
+    db.prepare("UPDATE releases SET activated_at = 5 WHERE id = 'r13700002-main'").run();
+    release(13700009, "main", "cancelled"); // a draft cancelled before it was published
+    devices(13600002, "main", 50);
+    devices(13700002, "main", 20);
+    const sources = await selectPatchSources(d1(db) as never, "app", target(13701002), 2, NOW, ["main"]);
+    expect(sources.map((s) => s.version_code)).toEqual([13600002, 13700002]);
+    const nearest = await selectPatchSources(d1(db) as never, "app", target(13701002), 5, NOW, ["preview"]);
+    expect(nearest.map((s) => s.version_code)).not.toContain(13700009);
+  });
+
   it("delta-sources returns every source APK of the last N version codes with arch and sha256", async () => {
     const { db, release, apk } = setup();
     for (const code of [500, 501]) release(code, "main", "superseded");
