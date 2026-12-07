@@ -535,6 +535,28 @@ const TMP_DIR = "/tmp/quiver-apk";
 export class ApkParserContainer extends Container<Env> {
   defaultPort = 8080;
   sleepAfter = "2m";
+  // The library renews the idle timer only when a request starts, so a request
+  // that runs longer than sleepAfter (a delta patch of a 34 MB APK takes more
+  // than two minutes) had the container stopped under it mid-request
+  // ("Container suddenly disconnected"). Requests in flight keep it awake.
+  private inFlight = 0;
+
+  override async containerFetch(
+    requestOrUrl: Request | string | URL, portOrInit?: number | RequestInit, portParam?: number,
+  ): Promise<Response> {
+    this.inFlight += 1;
+    try {
+      return await super.containerFetch(requestOrUrl, portOrInit, portParam);
+    } finally {
+      this.inFlight -= 1;
+      this.renewActivityTimeout();
+    }
+  }
+
+  override async onActivityExpired() {
+    if (this.inFlight > 0) return;
+    await super.onActivityExpired();
+  }
 
   override async onStart() {
     // Sanity check + PATH/env diagnostics so we can see exactly what's wrong.
