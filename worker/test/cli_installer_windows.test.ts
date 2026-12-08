@@ -22,12 +22,37 @@ function Invoke-WebRequest {
   throw "unexpected request $Uri"
 }`;
 
+let scriptCounter = 0;
+// Commands go through a .ps1 file and -File: -Command re-parses quotes differently in
+// Windows PowerShell 5.1, and it keeps running (and exits 0) after a thrown error.
 function powershell(shell: string, command: string, env: Record<string, string> = {}) {
-  const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], {
-    encoding: "utf8", env: { ...process.env, ...env },
-  });
-  if (result.status !== 0) throw new Error(`${shell} failed: ${result.stderr}`);
-  return result.stdout.trim();
+  const file = join(tmpdir(), `hands-ps-win-${process.pid}-${scriptCounter++}.ps1`);
+  writeFileSync(file, `$ErrorActionPreference = 'Stop'
+try {
+${command}
+} catch {
+  [Console]::Error.WriteLine("FAILED: $($_.Exception.Message)\`n$($_.ScriptStackTrace)")
+  exit 1
+}
+exit 0
+`);
+  try {
+    const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], {
+      encoding: "utf8", env: { ...childEnv(), ...env },
+    });
+    if (result.status !== 0) throw new Error(`${shell} exited ${result.status}: ${result.stderr}\n${result.stdout}`);
+    return result.stdout.trim();
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+
+// Children must not inherit vitest's IPC channel: a node.exe that sees NODE_CHANNEL_FD
+// attaches to the worker's pipe and takes the worker down with it.
+function childEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("NODE_CHANNEL_")) delete env[key];
+  return env;
 }
 
 const readUserPath = `$k = Get-Item -LiteralPath 'HKCU:\\Environment'
@@ -87,7 +112,7 @@ Write-Output "session=$env:Path"`, {
     mkdirSync(destination);
     const target = join(destination, "my-cli.exe");
     copyFileSync(process.execPath, target);
-    const child = spawn(target, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" });
+    const child = spawn(target, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", env: childEnv() });
     await new Promise((resolve) => setTimeout(resolve, 1000));
     try {
       install({ HANDS_NO_MODIFY_PATH: "1" });

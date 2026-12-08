@@ -191,10 +191,11 @@ jobs:
         run: node packages/node/test/windows-device-id.mjs
       - name: Check recovery command arguments in Windows shells
         run: pnpm --filter @botiverse/hands-cli exec vitest run src/lib/recovery_guidance.test.ts
-      - name: Run the hosted PowerShell installer in Windows PowerShell and pwsh
-        run: |
-          pnpm --filter @botiverse/hands-worker exec vitest run test/cli_installer_windows.test.ts
-          pnpm --filter @botiverse/hands-worker exec vitest run test/cli_installer.test.ts -t "PowerShell"
+      # One command per step: a multi-line pwsh step reports only the last exit code.
+      - name: Run the hosted PowerShell installer on Windows (registry PATH, running exe)
+        run: pnpm --filter @botiverse/hands-worker exec vitest run test/cli_installer_windows.test.ts
+      - name: Run the hosted PowerShell installer checks in pwsh
+        run: pnpm --filter @botiverse/hands-worker exec vitest run test/cli_installer.test.ts -t "PowerShell"
 
   test:
     runs-on: ubuntu-latest
