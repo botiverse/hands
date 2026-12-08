@@ -1106,7 +1106,7 @@ hands feedback send "raft-android 的 releases publish 连续两次返回 502"
 hands feedback send "构建列表不显示失败的构建" --kind bug --attach screenshot.png
 ```
 
-工单会进入 Hands 自己的 `hands` 应用，由团队查看。默认附带 CLI 版本、操作系统、架构、Node 版本、API 地址、当前登录身份（如已登录），以及过去 24 小时内最后一次失败的 `hands` 命令：命令名、HTTP 状态、错误码、request id 和脱敏后的错误信息，不含命令参数。`--no-context` 只发送消息和 CLI 版本。命令遇到服务端错误、网络错误或意外响应时，CLI 会提示这个命令。
+工单会进入 Hands 自己的 `hands` 应用，由团队查看。默认附带 CLI 版本、操作系统、架构、Node 版本、API 地址、当前登录身份（如已登录），以及上一条 `hands` 命令（若在过去 24 小时内失败）的命令名、错误类型、HTTP 状态、错误码和 request id（不含参数、选项值或错误文本）。`--no-context` 只发送消息和 CLI 版本。命令遇到服务端错误、网络错误或意外响应时，CLI 会提示这个命令。提交按网络地址限流，被拒绝时会提示多久后重试。
 
 ## 应用 Webhook
 

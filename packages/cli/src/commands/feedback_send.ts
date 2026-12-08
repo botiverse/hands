@@ -31,7 +31,7 @@ interface MeResponse {
  */
 async function reporterIdentity(): Promise<Record<string, string> | null> {
   try {
-    const me = await apiRequest<MeResponse>("/api/me", { signal: AbortSignal.timeout(IDENTITY_TIMEOUT_MS) });
+    const me = await apiRequest<MeResponse>("/api/me", { signal: AbortSignal.timeout(IDENTITY_TIMEOUT_MS), retryOnUnauthorized: false });
     if (me.account) {
       return Object.fromEntries(Object.entries({
         principal_type: me.account.principal_type,
@@ -107,7 +107,9 @@ export function registerFeedbackSendCommand(program: Command, feedback: Command)
       try { data = JSON.parse(text) as typeof data; } catch { /* non-JSON error page */ }
       if (!res.ok || !data.id) {
         const requestId = res.headers.get("x-request-id") ?? res.headers.get("cf-ray");
-        throw new Error(`Could not send feedback: ${data.error ?? `HTTP ${res.status}`}${requestId ? ` (request-id ${requestId})` : ""}`);
+        const retryAfter = res.status === 429 ? res.headers.get("retry-after") : null;
+        throw new Error(`Could not send feedback: ${data.error ?? `HTTP ${res.status}`}` +
+          `${retryAfter ? `; retry after ${retryAfter} s` : ""}${requestId ? ` (request-id ${requestId})` : ""}`);
       }
       if (jsonRequested(program, opts.json)) {
         console.log(JSON.stringify({ id: data.id, app, kind: opts.kind, context: opts.context, attachments: files.length }, null, 2));

@@ -1739,11 +1739,12 @@ hands feedback send "the build list hides failed builds" --kind bug --attach scr
 
 The ticket goes to Hands' own `hands` app, where the team sees it. By default it
 includes the CLI version, OS, architecture, Node version, API origin, who is
-logged in (when the CLI is), and your last failed `hands` command from the past
-24 hours: its name, HTTP status, error code, request id and a redacted message,
-never its arguments. `--no-context` sends only the message and CLI version.
-When a command fails with a server error, a transport error or an unexpected
-response, the CLI prints this command as a hint.
+logged in (when the CLI is), and, if your last `hands` command failed within the
+past 24 hours, its name, error type, HTTP status, error code and request id (no
+arguments, option values or error text). `--no-context` sends only the message
+and CLI version. When a command fails with a server error, a transport error or
+an unexpected response, the CLI prints this command as a hint. Submissions are
+rate limited per network address; a rejected send prints when to retry.
 
 ## App Webhooks
 

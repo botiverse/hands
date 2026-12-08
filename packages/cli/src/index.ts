@@ -44,9 +44,9 @@ import { registerApiCommand } from "./commands/api.js";
 import { registerElectronCommands } from "./commands/electron.js";
 import { getConfig } from "./lib/config.js";
 import { redactForLog } from "./lib/redact_for_log.js";
-import { recordLastError } from "./lib/last_error.js";
+import { clearLastError, recordLastError } from "./lib/last_error.js";
 import { readEnv } from "./lib/env.js";
-import { setApiBase, AgentEnvironmentError } from "./lib/api.js";
+import { setApiBase, AgentEnvironmentError, isConnectFailure, isTransportFailure } from "./lib/api.js";
 import { recordCliEvent } from "./lib/logging.js";
 import { createRequire } from "node:module";
 import { startUpdateCheck } from "./lib/update_check.js";
@@ -150,6 +150,7 @@ program.hook("preAction", (_rootCommand, actionCommand) => {
 });
 
 program.hook("postAction", (_rootCommand, actionCommand) => {
+  if (runningCommand !== "feedback send") clearLastError();
   recordCliEvent("info", "command_success", "CLI command completed", {
     command: actionCommand.name(),
   });
@@ -256,7 +257,11 @@ program.parseAsync(process.argv).then(() => updateCheck.finish(), async (err) =>
     const detail = [cause.message, typeof code === "string" && !cause.message.includes(code) ? code : ""].filter(Boolean).join(" ");
     if (detail) console.error(`Cause: ${detail}`);
   }
-  printReportHint();
+  // A transport failure or a crash in the CLI, not a validation error it raised on purpose.
+  if (isTransportFailure(err) || isConnectFailure(err) || !(err instanceof Error) ||
+    err instanceof TypeError || err instanceof RangeError || err instanceof ReferenceError) {
+    printReportHint();
+  }
   process.exit(1);
 });
 
@@ -274,7 +279,7 @@ function rememberFailure(err: unknown): void {
   const body = apiError?.body && typeof apiError.body === "object" ? (apiError.body as Record<string, unknown>) : {};
   recordLastError({
     command,
-    message: err instanceof Error ? err.message : String(err),
+    error_name: err instanceof Error ? err.name : typeof err,
     ...(typeof apiError?.status === "number" ? { status: apiError.status } : {}),
     ...(typeof body.code === "string" ? { code: body.code } : {}),
     ...(apiError?.requestId ? { request_id: apiError.requestId } : {}),
@@ -282,7 +287,7 @@ function rememberFailure(err: unknown): void {
 }
 
 // For failures that look like Hands' fault (a 5xx, an intermediary's page, a crash or
-// transport error), not for a missing role or a bad argument.
+// a transport error), not for a missing role, a bad argument or a missing file.
 function printReportHint(): void {
   if (commandPath() === "feedback send") return;
   console.error('If this looks like a problem in Hands, report it: hands feedback send "<what you were doing>" (includes this error)');

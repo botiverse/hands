@@ -43,7 +43,7 @@ describe("hands feedback send", () => {
 
   it("posts to Hands' own app with the client key, context and attachments, never the login token", async () => {
     apiRequest.mockResolvedValue({ account: { principal_type: "agent", username: "Volta", server_slug: "botiverse" } });
-    readRecentLastError.mockReturnValue({ at: 1, command: "releases publish", message: "boom", status: 500, request_id: "ray-1" });
+    readRecentLastError.mockReturnValue({ at: 1, command: "releases publish", error_name: "QuiverApiError", status: 500, request_id: "ray-1" });
     const log = join(dir, "hands.log");
     writeFileSync(log, "log line");
     await program().parseAsync(["node", "hands", "feedback", "send", "publish", "returned", "500", "--kind", "bug", "--attach", log]);
@@ -61,7 +61,7 @@ describe("hands feedback send", () => {
       reporter: { principal_type: "agent", username: "Volta", server: "botiverse" },
       last_error: { command: "releases publish", request_id: "ray-1" },
     });
-    expect(apiRequest).toHaveBeenCalledWith("/api/me", expect.objectContaining({ signal: expect.anything() }));
+    expect(apiRequest).toHaveBeenCalledWith("/api/me", expect.objectContaining({ signal: expect.anything(), retryOnUnauthorized: false }));
   });
 
   it("still sends when the identity lookup fails", async () => {
@@ -72,7 +72,7 @@ describe("hands feedback send", () => {
   });
 
   it("--no-context sends only the message and CLI version", async () => {
-    readRecentLastError.mockReturnValue({ at: 1, command: "x", message: "y" });
+    readRecentLastError.mockReturnValue({ at: 1, command: "x", error_name: "Error" });
     await program().parseAsync(["node", "hands", "feedback", "send", "idea", "--no-context"]);
     expect(sent().metadata).toEqual({ version_name: "9.9.9", source: "hands-cli" });
     expect(apiRequest).not.toHaveBeenCalled();
@@ -85,8 +85,8 @@ describe("hands feedback send", () => {
   });
 
   it("reports the server's error with its request id", async () => {
-    fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: "rate limited" }), { status: 429, headers: { "cf-ray": "abc-LAX" } }));
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ error: "rate limited" }), { status: 429, headers: { "cf-ray": "abc-LAX", "retry-after": "1800" } }));
     await expect(program().parseAsync(["node", "hands", "feedback", "send", "x", "--no-context"]))
-      .rejects.toThrow("Could not send feedback: rate limited (request-id abc-LAX)");
+      .rejects.toThrow("Could not send feedback: rate limited; retry after 1800 s (request-id abc-LAX)");
   });
 });
