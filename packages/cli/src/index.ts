@@ -44,8 +44,9 @@ import { registerApiCommand } from "./commands/api.js";
 import { registerElectronCommands } from "./commands/electron.js";
 import { getConfig } from "./lib/config.js";
 import { redactForLog } from "./lib/redact_for_log.js";
+import { clearLastError, recordLastError } from "./lib/last_error.js";
 import { readEnv } from "./lib/env.js";
-import { setApiBase, AgentEnvironmentError } from "./lib/api.js";
+import { setApiBase, AgentEnvironmentError, isConnectFailure, isTransportFailure } from "./lib/api.js";
 import { recordCliEvent } from "./lib/logging.js";
 import { createRequire } from "node:module";
 import { startUpdateCheck } from "./lib/update_check.js";
@@ -83,6 +84,7 @@ Common recipes:
   hands feedback list <app> --kind crash              Newest crash tickets
   hands feedback show <app> <ticketId>                One ticket: device context + attachments
   hands feedback download-attachment <app> <t> <a>    Pull a crash log / screenshot
+  hands feedback send "<message>"                     Report a problem with Hands itself
   hands releases list <app>                           Release history
   hands channels list <app>                            Release channels
   hands channels update <app> <ch> --name <n>          Rename / reconfigure a channel (admin)
@@ -128,7 +130,15 @@ Every command supports --json for scripts/agents. Full docs:
   );
 
 // Re-read global options after parse to wire into the API client.
+// Set before each action, so a failure names the command that failed.
+let runningCommand: string | undefined;
+
 program.hook("preAction", (_rootCommand, actionCommand) => {
+  const names: string[] = [];
+  for (let command: Command | null = actionCommand; command && command !== program; command = command.parent) {
+    names.unshift(command.name());
+  }
+  runningCommand = names.join(" ");
   const opts = program.opts<{ api?: string; json?: boolean; verbose?: boolean }>();
   const cfg = getConfig();
   const apiBase = opts.api ?? readEnv("API") ?? cfg.apiBase;
@@ -140,6 +150,7 @@ program.hook("preAction", (_rootCommand, actionCommand) => {
 });
 
 program.hook("postAction", (_rootCommand, actionCommand) => {
+  if (runningCommand !== "feedback send") clearLastError();
   recordCliEvent("info", "command_success", "CLI command completed", {
     command: actionCommand.name(),
   });
@@ -187,6 +198,7 @@ program.parseAsync(process.argv).then(() => updateCheck.finish(), async (err) =>
     command: program.args[0] ?? "unknown",
     error_name: err instanceof Error ? err.name : "unknown",
   });
+  rememberFailure(err);
     if (err instanceof AgentEnvironmentError) {
       // The environment is wrong, not the credential. Say so plainly and give the way
       // out, so this is never mistaken for an expired token.
@@ -228,6 +240,7 @@ program.parseAsync(process.argv).then(() => updateCheck.finish(), async (err) =>
     if (readEnv("VERBOSE") === "1" && err.stack) {
       console.error(err.stack);
     }
+    if (typeof status === "number" && (status >= 500 || typeof body === "string")) printReportHint();
     process.exit(1);
   }
   if (err instanceof DeviceIdError) {
@@ -244,5 +257,38 @@ program.parseAsync(process.argv).then(() => updateCheck.finish(), async (err) =>
     const detail = [cause.message, typeof code === "string" && !cause.message.includes(code) ? code : ""].filter(Boolean).join(" ");
     if (detail) console.error(`Cause: ${detail}`);
   }
+  // A transport failure or a crash in the CLI, not a validation error it raised on purpose.
+  if (isTransportFailure(err) || isConnectFailure(err) || !(err instanceof Error) ||
+    err instanceof TypeError || err instanceof RangeError || err instanceof ReferenceError) {
+    printReportHint();
+  }
   process.exit(1);
 });
+
+/** The subcommand names only (never arguments or option values, which can hold secrets). */
+function commandPath(): string {
+  return runningCommand ?? "unknown";
+}
+
+function rememberFailure(err: unknown): void {
+  const command = commandPath();
+  if (command === "feedback send") return;
+  const apiError = err instanceof Error && err.name === "QuiverApiError"
+    ? (err as Error & { status?: number; body?: unknown; requestId?: string })
+    : undefined;
+  const body = apiError?.body && typeof apiError.body === "object" ? (apiError.body as Record<string, unknown>) : {};
+  recordLastError({
+    command,
+    error_name: err instanceof Error ? err.name : typeof err,
+    ...(typeof apiError?.status === "number" ? { status: apiError.status } : {}),
+    ...(typeof body.code === "string" ? { code: body.code } : {}),
+    ...(apiError?.requestId ? { request_id: apiError.requestId } : {}),
+  });
+}
+
+// For failures that look like Hands' fault (a 5xx, an intermediary's page, a crash or
+// a transport error), not for a missing role, a bad argument or a missing file.
+function printReportHint(): void {
+  if (commandPath() === "feedback send") return;
+  console.error('If this looks like a problem in Hands, report it: hands feedback send "<what you were doing>" (includes this error)');
+}

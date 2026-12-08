@@ -1727,6 +1727,25 @@ Defaults today:
 hands feedback rules disable raft-android default:xiaomi-swipe-up-clean
 ```
 
+### Report a problem with Hands itself
+
+When the Hands CLI, API or console misbehaves, send it to the Hands team from
+the terminal. No login is needed:
+
+```bash
+hands feedback send "releases publish returned 502 twice for raft-android"
+hands feedback send "the build list hides failed builds" --kind bug --attach screenshot.png
+```
+
+The ticket goes to Hands' own `hands` app, where the team sees it. By default it
+includes the CLI version, OS, architecture, Node version, API origin, who is
+logged in (when the CLI is), and, if your last `hands` command failed within the
+past 24 hours, its name, error type, HTTP status, error code and request id (no
+arguments, option values or error text). `--no-context` sends only the message
+and CLI version. When a command fails with a server error, a transport error or
+an unexpected response, the CLI prints this command as a hint. Submissions are
+rate limited per network address; a rejected send prints when to retry.
+
 ## App Webhooks
 
 App admins can subscribe an endpoint to one app's events without org-admin

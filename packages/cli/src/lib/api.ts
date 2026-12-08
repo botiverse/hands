@@ -118,14 +118,21 @@ export async function withTransportRetry<T>(
   }
 }
 
+/** The id to quote when reporting a failed request: ours, else Cloudflare's ray. */
+export function responseRequestId(res: Response): string | null {
+  return res.headers.get("x-request-id") ?? res.headers.get("cf-ray");
+}
+
 export class QuiverApiError extends Error {
   readonly status: number;
   readonly body: unknown;
-  constructor(status: number, body: unknown, message: string) {
+  readonly requestId: string | undefined;
+  constructor(status: number, body: unknown, message: string, requestId?: string | null) {
     super(message);
     this.name = "QuiverApiError";
     this.status = status;
     this.body = body;
+    this.requestId = requestId ?? undefined;
   }
 }
 
@@ -234,7 +241,7 @@ export async function apiRequest<T = unknown>(
       typeof data === "object" && data && "error" in data
         ? String((data as { error: unknown }).error)
         : `${res.status} ${res.statusText}`;
-    throw new QuiverApiError(res.status, data, msg);
+    throw new QuiverApiError(res.status, data, msg, responseRequestId(res));
   }
   return data as T;
 }
@@ -275,7 +282,7 @@ export async function apiUploadFile<T = unknown>(
       typeof data === "object" && data && "error" in data
         ? String((data as { error: unknown }).error)
         : `${res.status} ${res.statusText}`;
-    throw new QuiverApiError(res.status, data, msg);
+    throw new QuiverApiError(res.status, data, msg, responseRequestId(res));
   }
   return data as T;
 }
@@ -309,7 +316,7 @@ export async function apiPostMultipart<T = unknown>(
   }
   if (!res.ok) {
     const msg = typeof data === "object" && data && "error" in data ? String((data as { error: unknown }).error) : `${res.status} ${res.statusText}`;
-    throw new QuiverApiError(res.status, data, msg);
+    throw new QuiverApiError(res.status, data, msg, responseRequestId(res));
   }
   return data as T;
 }
