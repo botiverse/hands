@@ -31,6 +31,7 @@ function powershell(shell: string, command: string, env: Record<string, string> 
 }
 
 const readUserPath = `$k = Get-Item -LiteralPath 'HKCU:\\Environment'
+if ($k.GetValueNames() -notcontains 'Path') { Write-Output 'missing|'; return }
 Write-Output ("{0}|{1}" -f $k.GetValueKind('Path'), $k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'))`;
 
 describe.runIf(onWindows).each(["powershell", "pwsh"])("install.ps1 on Windows in %s", (shell) => {
@@ -44,7 +45,9 @@ describe.runIf(onWindows).each(["powershell", "pwsh"])("install.ps1 on Windows i
   });
   afterAll(() => {
     const [kind, value] = [originalPath.slice(0, originalPath.indexOf("|")), originalPath.slice(originalPath.indexOf("|") + 1)];
-    powershell(shell, `Set-ItemProperty -LiteralPath 'HKCU:\\Environment' -Name Path -Type ${kind} -Value $env:TEST_VALUE`, { TEST_VALUE: value });
+    powershell(shell, kind === "missing"
+      ? "Remove-ItemProperty -LiteralPath 'HKCU:\\Environment' -Name Path -ErrorAction SilentlyContinue"
+      : `Set-ItemProperty -LiteralPath 'HKCU:\\Environment' -Name Path -Type ${kind} -Value $env:TEST_VALUE`, { TEST_VALUE: value });
   });
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "hands-ps-win-"));
@@ -80,7 +83,7 @@ Write-Output "session=$env:Path"`, {
     expect(powershell(shell, readUserPath)).toBe(after);
   });
 
-  it("replaces a running executable and later removes the renamed copy", async () => {
+  it("replaces a running executable and later removes the renamed copy", { timeout: 30000 }, async () => {
     mkdirSync(destination);
     const target = join(destination, "my-cli.exe");
     copyFileSync(process.execPath, target);
@@ -92,6 +95,8 @@ Write-Output "session=$env:Path"`, {
     } finally {
       child.kill();
       await new Promise((resolve) => child.once("exit", resolve));
+      // Give Windows a moment to release the image before the next run deletes it.
+      await new Promise((resolve) => setTimeout(resolve, 2000));
     }
     install({ HANDS_NO_MODIFY_PATH: "1" });
     expect(readdirSync(destination)).toEqual(["my-cli.exe"]);

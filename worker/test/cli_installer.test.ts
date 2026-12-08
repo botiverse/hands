@@ -399,6 +399,7 @@ Write-Output "leaked=$([bool](Get-Variable -Name destination -Scope Global -Erro
   it("rejects unsafe destinations", () => {
     expect(run({ HANDS_INSTALL_NAME: "../other" })).toContain("invalid HANDS_INSTALL_NAME");
     expect(run({ HANDS_INSTALL_DIR: "relative" })).toContain("must be an absolute path");
+    expect(run({ HANDS_INSTALL_DIR: join(root, "a;b") })).toContain("must not contain ;");
     mkdirSync(join(destination, "my-cli.exe"), { recursive: true });
     expect(run()).toContain("destination is a directory");
   });

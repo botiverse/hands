@@ -144,6 +144,7 @@ export function renderPowerShellInstaller(origin: string, slug: string, channel:
     $installDir = Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') $appName
   }
   if (-not (Test-FullPath $installDir)) { Fail 'HANDS_INSTALL_DIR must be an absolute path' }
+  if ($installDir.Contains(';')) { Fail 'HANDS_INSTALL_DIR must not contain ;' }
   $installName = $env:HANDS_INSTALL_NAME
   if (-not $installName) { $installName = $appName }
   if ($installName -notmatch '^[A-Za-z0-9._-]+$' -or $installName -eq '.' -or $installName -eq '..') { Fail 'invalid HANDS_INSTALL_NAME' }
