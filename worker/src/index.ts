@@ -109,7 +109,7 @@ import {
   handleRevertElectronMetadata,
 } from "./routes/electron_metadata";
 import { handleExternalLatestDl, handleExternalReleaseDl } from "./routes/external_dl";
-import { handleCliInstaller, handleCliInstallerMetadata } from "./routes/cli_installer";
+import { handleCliInstaller, handleCliInstallerMetadata, handlePowerShellInstaller } from "./routes/cli_installer";
 import {
   handleCreateReleaseShare,
   handleListReleaseShares,
@@ -933,6 +933,7 @@ bindApp("get", "/electron/:slug/:channel/:file", handleElectronGenericAsset);
 bindApp("get", "/velopack/:slug/:channel/:file", handleVelopackAsset);
 bindApp("get", "/dl/:slug/releases/:releaseId/:file", handleExternalReleaseDl);
 bindApp("get", "/dl/:slug/:channel/install.sh", handleCliInstaller);
+bindApp("get", "/dl/:slug/:channel/install.ps1", handlePowerShellInstaller);
 bindApp("get", "/dl/:slug/:channel/:file", handleExternalLatestDl);
 bindApp("get", "/share/:token/download", handlePublicReleaseShareDownload);
 bindApp("get", "/share/:token", handlePublicReleaseShare);

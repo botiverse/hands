@@ -6,7 +6,7 @@ import { loadActiveReleaseCandidates, usesHostedAssets } from "../lib/release_re
 
 const safeName = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u;
 const safeRelease = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/u;
-const targets = new Set(["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"]);
+const targets = new Set(["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"]);
 const noStore = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 
 function validNames(slug: string, channel: string): boolean {
@@ -17,6 +17,11 @@ function validNames(slug: string, channel: string): boolean {
 // origin/name validation cannot silently become shell-code injection.
 function shellQuote(value: string): string {
   return `'${value.replace(/'/gu, `'\\''`)}'`;
+}
+
+// PowerShell treats the typographic single quotes as quote characters too.
+function powershellQuote(value: string): string {
+  return `'${value.replace(/['\u2018\u2019\u201a\u201b]/gu, (quote) => quote + quote)}'`;
 }
 
 export function renderCliInstaller(origin: string, slug: string, channel: string): string {
@@ -88,17 +93,159 @@ printf 'Installed %s\\n' "$destination"
 `;
 }
 
+/**
+ * Windows counterpart of the shell installer. It works both downloaded and run
+ * with -File and piped into Invoke-Expression, so it runs inside a script block,
+ * reports failures with throw (never exit, which would close the caller's
+ * shell) and leaves no variables behind in the caller's session.
+ */
+export function renderPowerShellInstaller(origin: string, slug: string, channel: string): string {
+  const metadataBase = `${origin}/public/v2/apps/${encodeURIComponent(slug)}/installer/${encodeURIComponent(channel)}`;
+  const releaseBase = `${origin}/dl/${encodeURIComponent(slug)}/releases`;
+  return `# Hands CLI installer for Windows. Only public, fully rolled-out CLI releases are eligible.
+# Usage: irm ${origin}/dl/${encodeURIComponent(slug)}/${encodeURIComponent(channel)}/install.ps1 | iex
+& {
+  $ErrorActionPreference = 'Stop'
+  $ProgressPreference = 'SilentlyContinue'
+  function Fail([string]$message) { throw "hands installer: $message" }
+  function Test-FullPath([string]$path) {
+    if ([System.IO.Path].GetMethod('IsPathFullyQualified', [type[]]@([string]))) {
+      return [System.IO.Path]::IsPathFullyQualified($path)
+    }
+    return $path -match '^([A-Za-z]:[\\\\/]|\\\\\\\\[^\\\\/])'
+  }
+  $metadataBase = ${powershellQuote(metadataBase)}
+  $releaseBase = ${powershellQuote(releaseBase)}
+  $appName = ${powershellQuote(slug)}
+  if ($env:OS -ne 'Windows_NT') { Fail 'only Windows is supported; use install.sh on Linux and macOS' }
+  if ($env:HANDS_INSTALL_ARCH) {
+    $arch = $env:HANDS_INSTALL_ARCH
+  } else {
+    $arch = $env:PROCESSOR_ARCHITEW6432
+    if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+    try {
+      if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -eq 'Arm64') { $arch = 'ARM64' }
+    } catch {}
+  }
+  switch -Regex ($arch) {
+    '^(AMD64|x64)$' { $arch = 'x64'; break }
+    '^(ARM64|arm64)$' { $arch = 'arm64'; break }
+    default { Fail 'unsupported CPU architecture' }
+  }
+  $target = "win32-$arch"
+  # Windows PowerShell 5.1 may not offer TLS 1.2 by default.
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  } catch {}
+
+  $installDir = $env:HANDS_INSTALL_DIR
+  if (-not $installDir) {
+    if (-not $env:LOCALAPPDATA) { Fail 'LOCALAPPDATA is not set; set HANDS_INSTALL_DIR' }
+    $installDir = Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') $appName
+  }
+  if (-not (Test-FullPath $installDir)) { Fail 'HANDS_INSTALL_DIR must be an absolute path' }
+  if ($installDir.Contains(';')) { Fail 'HANDS_INSTALL_DIR must not contain ;' }
+  $installName = $env:HANDS_INSTALL_NAME
+  if (-not $installName) { $installName = $appName }
+  if ($installName -notmatch '^[A-Za-z0-9._-]+$' -or $installName -eq '.' -or $installName -eq '..') { Fail 'invalid HANDS_INSTALL_NAME' }
+  if ($installName -notmatch '\\.exe$') { $installName = "$installName.exe" }
+
+  # Metadata comes straight from Hands over HTTPS, with no redirect accepted.
+  try {
+    $response = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Uri "$metadataBase/$target"
+  } catch {
+    Fail "could not resolve a public release for $target"
+  }
+  $metadata = $response.Content
+  if ($metadata -is [byte[]]) { $metadata = [System.Text.Encoding]::UTF8.GetString($metadata) }
+  if ([string]$metadata -notmatch '^([A-Za-z0-9][A-Za-z0-9_-]{0,127}) ([a-f0-9]{64}) ([1-9][0-9]{0,15})\\r?\\n?$') { Fail 'invalid release metadata' }
+  $release = $Matches[1]
+  $expectedHash = $Matches[2]
+  $expectedSize = [long]$Matches[3]
+
+  try { $null = New-Item -ItemType Directory -Force -Path $installDir } catch { Fail 'could not create the install directory' }
+  $destination = Join-Path $installDir $installName
+  if (Test-Path -LiteralPath $destination -PathType Container) { Fail 'destination is a directory' }
+  $tmp = Join-Path $installDir (".hands-install-" + [guid]::NewGuid().ToString('N') + '.tmp')
+  try {
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri "$releaseBase/$release/$target" -OutFile $tmp
+    } catch {
+      Fail 'binary download failed'
+    }
+    if ((Get-Item -Force -LiteralPath $tmp).Length -ne $expectedSize) { Fail 'binary size does not match the release' }
+    if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHash) {
+      Fail 'binary SHA-256 does not match the release'
+    }
+    # A running executable cannot be overwritten on Windows, but it can be renamed.
+    $previous = $null
+    if (Test-Path -LiteralPath $destination) {
+      $previous = "$destination." + [guid]::NewGuid().ToString('N') + '.old'
+      try { Move-Item -LiteralPath $destination -Destination $previous } catch { Fail 'could not replace the existing binary' }
+    }
+    try {
+      Move-Item -LiteralPath $tmp -Destination $destination
+    } catch {
+      if ($previous) { Move-Item -LiteralPath $previous -Destination $destination -ErrorAction SilentlyContinue }
+      Fail 'could not install the binary'
+    }
+    if ($previous) { Remove-Item -LiteralPath $previous -Force -ErrorAction SilentlyContinue }
+    Get-ChildItem -Force -LiteralPath $installDir -Filter "$installName.*.old" -ErrorAction SilentlyContinue |
+      Remove-Item -Force -ErrorAction SilentlyContinue
+  } finally {
+    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+  }
+  Write-Host "Installed $destination"
+
+  if ($env:HANDS_NO_MODIFY_PATH -eq '1') { return }
+  $normalized = $installDir.TrimEnd('\\', '/')
+  # Read and write the raw registry value so entries such as %USERPROFILE% stay unexpanded.
+  $key = Get-Item -LiteralPath 'HKCU:\\Environment'
+  $userPath = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+  $entries = @($userPath -split ';' | Where-Object { $_ })
+  $present = @($entries | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\\', '/') -ieq $normalized }).Count -gt 0
+  if (-not $present) {
+    Set-ItemProperty -LiteralPath 'HKCU:\\Environment' -Name 'Path' -Type ExpandString -Value (($entries + $installDir) -join ';')
+    # Setting a user variable through .NET broadcasts the change to Explorer and new terminals.
+    [Environment]::SetEnvironmentVariable('HANDS_INSTALLER_PATH_REFRESH', '1', 'User')
+    [Environment]::SetEnvironmentVariable('HANDS_INSTALLER_PATH_REFRESH', $null, 'User')
+    Write-Host "Added $installDir to your user PATH. Open a new terminal to use it."
+  }
+  $sessionEntries = @($env:Path -split ';' | Where-Object { $_ })
+  if (-not (@($sessionEntries | Where-Object { $_.TrimEnd('\\', '/') -ieq $normalized }).Count -gt 0)) {
+    $env:Path = (($sessionEntries + $installDir) -join ';')
+  }
+}
+`;
+}
+
+function installerOrigin(env: Env): string | null {
+  try {
+    const origin = businessOrigin(env);
+    return new URL(origin).protocol === "https:" ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function handlePowerShellInstaller(c: Context<{ Bindings: Env }>): Promise<Response> {
+  const slug = c.req.param("slug") ?? "";
+  const channel = c.req.param("channel") ?? "";
+  if (!validNames(slug, channel)) return c.text("invalid installer parameters", 400, noStore);
+  const origin = installerOrigin(c.env);
+  if (!origin) return c.text("installer unavailable", 503, noStore);
+  return c.text(renderPowerShellInstaller(origin, slug, channel), 200, {
+    ...noStore,
+    "content-type": "text/plain; charset=utf-8",
+  });
+}
+
 export async function handleCliInstaller(c: Context<{ Bindings: Env }>): Promise<Response> {
   const slug = c.req.param("slug") ?? "";
   const channel = c.req.param("channel") ?? "";
   if (!validNames(slug, channel)) return c.text("invalid installer parameters", 400, noStore);
-  let origin: string;
-  try {
-    origin = businessOrigin(c.env);
-    if (new URL(origin).protocol !== "https:") throw new Error("HTTPS required");
-  } catch {
-    return c.text("installer unavailable", 503, noStore);
-  }
+  const origin = installerOrigin(c.env);
+  if (!origin) return c.text("installer unavailable", 503, noStore);
   return c.text(renderCliInstaller(origin, slug, channel), 200, {
     ...noStore,
     "content-type": "text/x-shellscript; charset=utf-8",
