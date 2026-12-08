@@ -192,7 +192,9 @@ jobs:
       - name: Check recovery command arguments in Windows shells
         run: pnpm --filter @botiverse/hands-cli exec vitest run src/lib/recovery_guidance.test.ts
       - name: Run the hosted PowerShell installer in Windows PowerShell and pwsh
-        run: pnpm --filter @botiverse/hands-worker exec vitest run test/cli_installer_windows.test.ts test/cli_installer.test.ts -t "PowerShell"
+        run: |
+          pnpm --filter @botiverse/hands-worker exec vitest run test/cli_installer_windows.test.ts
+          pnpm --filter @botiverse/hands-worker exec vitest run test/cli_installer.test.ts -t "PowerShell"
 
   test:
     runs-on: ubuntu-latest
