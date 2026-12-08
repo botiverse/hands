@@ -290,8 +290,37 @@ Only active, non-hidden, fully rolled-out releases with a `full:all` scope are
 eligible; a missing target or incompatible release fails without installing.
 The target must be an executable binary for that platform and architecture
 (such as a Node single-executable application); this installer does not install
-an npm package or install Node for you. Windows and PowerShell are not supported
-by this shell installer.
+an npm package or install Node for you. On Windows, use the PowerShell
+installer below.
+
+### Windows
+
+For `win32-x64` and `win32-arm64` targets, Hands serves `install.ps1` next to
+`install.sh`. Run it in PowerShell 5.1 or later:
+
+```powershell
+irm https://hands.build/dl/my-cli/main/install.ps1 | iex
+```
+
+To read the script before running it, download it first:
+
+```powershell
+irm https://hands.build/dl/my-cli/main/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+It resolves the release and checks the byte count and SHA-256 the same way as
+`install.sh`, then installs `%LOCALAPPDATA%\Programs\my-cli\my-cli.exe` and
+adds that directory to your user `PATH` (no administrator rights; open a new
+terminal afterwards). A running copy of the program is replaced too. It uses the
+machine's architecture; set `HANDS_INSTALL_ARCH` to `x64` or `arm64` to choose
+one. `HANDS_INSTALL_DIR` (an absolute directory) and `HANDS_INSTALL_NAME` work
+as for `install.sh` (`.exe` is added to the name if missing). Set
+`HANDS_NO_MODIFY_PATH=1` to leave `PATH` unchanged:
+
+```powershell
+$env:HANDS_INSTALL_DIR = "$HOME\bin"; irm https://hands.build/dl/my-cli/main/install.ps1 | iex
+```
 
 The resolved release and its digest come from Hands over HTTPS. For an
 external build, the declared CDN must continue to serve the same bytes over

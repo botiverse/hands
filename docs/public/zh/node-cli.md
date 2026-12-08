@@ -216,7 +216,28 @@ HANDS_INSTALL_DIR="$HOME/bin" HANDS_INSTALL_NAME=my-command sh install.sh
 
 可将 URL 中的 `main` 替换为 `preview` 或 `nightly` 等其他渠道。此安装器 URL 中的应用和渠道名称必须以 ASCII 字母或数字开头，只能包含 ASCII 字母、数字、`.`、`_` 或 `-`，且最多 128 个字符。`releases` 是保留的渠道路径。
 
-只有活动、非隐藏、已全量发布且具有 `full:all` 范围的版本符合条件；缺少目标或版本不兼容时会失败，不会安装。目标必须是对应平台和架构的可执行二进制文件，例如 Node 单文件可执行应用；此安装器不会安装 npm 包，也不会替你安装 Node。此 Shell 安装器不支持 Windows 和 PowerShell。
+只有活动、非隐藏、已全量发布且具有 `full:all` 范围的版本符合条件；缺少目标或版本不兼容时会失败，不会安装。目标必须是对应平台和架构的可执行二进制文件，例如 Node 单文件可执行应用；此安装器不会安装 npm 包，也不会替你安装 Node。Windows 请使用下面的 PowerShell 安装器。
+
+### Windows
+
+对于 `win32-x64` 和 `win32-arm64` 目标，Hands 在 `install.sh` 旁提供 `install.ps1`。在 PowerShell 5.1 或更高版本中运行：
+
+```powershell
+irm https://hands.build/dl/my-cli/main/install.ps1 | iex
+```
+
+如需先查看脚本再运行，可以先下载：
+
+```powershell
+irm https://hands.build/dl/my-cli/main/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+它与 `install.sh` 一样解析版本并检查字节数和 SHA-256，然后安装到 `%LOCALAPPDATA%\Programs\my-cli\my-cli.exe`，并把该目录加入用户 `PATH`（无需管理员权限；之后请打开新终端）。正在运行的程序也能被替换。默认使用本机架构；可将 `HANDS_INSTALL_ARCH` 设为 `x64` 或 `arm64` 指定。`HANDS_INSTALL_DIR`（绝对目录）和 `HANDS_INSTALL_NAME` 与 `install.sh` 相同（名称缺少 `.exe` 时会自动补上）。设置 `HANDS_NO_MODIFY_PATH=1` 可不修改 `PATH`：
+
+```powershell
+$env:HANDS_INSTALL_DIR = "$HOME\bin"; irm https://hands.build/dl/my-cli/main/install.ps1 | iex
+```
 
 解析出的版本和摘要通过 HTTPS 从 Hands 获取。对于外部构建，声明的 CDN 必须继续通过 HTTPS 提供相同字节；文件被更改或不可用时不会安装。
 

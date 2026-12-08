@@ -1,12 +1,12 @@
 import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { handleCliInstaller, handleCliInstallerMetadata, renderCliInstaller } from "../src/routes/cli_installer";
+import { handleCliInstaller, handleCliInstallerMetadata, handlePowerShellInstaller, renderCliInstaller, renderPowerShellInstaller } from "../src/routes/cli_installer";
 import { handleExternalLatestDl } from "../src/routes/external_dl";
 vi.mock("@cloudflare/containers", () => ({ Container: class {}, getRandom: () => { throw new Error("unused"); } }));
 import worker from "../src/index";
@@ -55,6 +55,7 @@ describe("Hands CLI installer endpoints", () => {
     env = { DB: d1(sqlite), BUSINESS_ORIGIN: "https://hands.example" };
     app = new Hono<{ Bindings: typeof env }>();
     app.get("/dl/:slug/:channel/install.sh", handleCliInstaller as never);
+    app.get("/dl/:slug/:channel/install.ps1", handlePowerShellInstaller as never);
     app.get("/dl/:slug/:channel/:file", handleExternalLatestDl as never);
     app.get("/public/v2/apps/:slug/installer/:channel/:target", handleCliInstallerMetadata as never);
   });
@@ -77,6 +78,25 @@ describe("Hands CLI installer endpoints", () => {
     expect(script).not.toContain("http://localhost");
   });
 
+  it("serves the PowerShell installer at the short path before the generic binary route", async () => {
+    const res = await app.request("/dl/my-cli/main/install.ps1", {}, env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/^text\/plain/);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const script = await res.text();
+    expect(script).toContain("'https://hands.example/public/v2/apps/my-cli/installer/main'");
+    expect(script).not.toMatch(/[^\x09\x0a\x0d\x20-\x7e]/u);
+    const response = await worker.fetch(new Request("https://hands.example/dl/my-cli/main/install.ps1"),
+      env as never, { waitUntil() {}, passThroughOnException() {} } as never);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(script);
+  });
+
+  it("quotes values for PowerShell, including typographic quotes", () => {
+    const script = renderPowerShellInstaller("https://hands.example/it's\u2019", "my-cli", "main");
+    expect(script).toContain("$metadataBase = 'https://hands.example/it''s\u2019\u2019/public/v2/apps/my-cli/installer/main'");
+  });
+
   it("registers the short route on the actual Worker", async () => {
     const response = await worker.fetch(new Request("https://hands.example/dl/my-cli/main/install.sh"),
       env as never, { waitUntil() {}, passThroughOnException() {} } as never);
@@ -94,7 +114,18 @@ describe("Hands CLI installer endpoints", () => {
     expect((await app.request("/dl/my-cli/releases/install.sh", {}, env)).status).toBe(400);
     expect((await app.request("/dl/my%27cli/main/install.sh", {}, env)).status).toBe(400);
     expect((await app.request("/dl/my-cli/main/install.sh", {}, { ...env, BUSINESS_ORIGIN: "http://hands.example" })).status).toBe(503);
-    expect((await metadata("main", "win32-x64")).status).toBe(400);
+    expect((await metadata("main", "win32-ia32")).status).toBe(400);
+    expect((await app.request("/dl/my-cli/releases/install.ps1", {}, env)).status).toBe(400);
+    expect((await app.request("/dl/my%27cli/main/install.ps1", {}, env)).status).toBe(400);
+    expect((await app.request("/dl/my-cli/main/install.ps1", {}, { ...env, BUSINESS_ORIGIN: "http://hands.example" })).status).toBe(503);
+  });
+
+  it("resolves Windows targets for the PowerShell installer", async () => {
+    sqlite.prepare("INSERT INTO build_assets VALUES ('build-1', 'win32', 'arm64', NULL, 'binary', 'installable', ?, 3, 1)").run(hash("exe"));
+    const res = await metadata("main", "win32-arm64");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe(`release-1 ${hash("exe")} 3\n`);
+    expect((await metadata("main", "win32-x64")).status).toBe(404);
   });
 
   it("returns the hosted release and identity; latest aliases main", async () => {
@@ -261,5 +292,114 @@ esac
     expect(run({ HANDS_INSTALL_DIR: "relative" }).stderr).toContain("absolute path");
     mkdirSync(join(destination, "my-cli"));
     expect(run().stderr).toContain("destination is a directory");
+  });
+});
+
+const pwsh = [process.env.HANDS_TEST_PWSH, "pwsh"].find((candidate) =>
+  candidate && spawnSync(candidate, ["-NoProfile", "-Command", "exit 0"]).status === 0);
+
+// Invoke-WebRequest is replaced by a function, which PowerShell resolves before the
+// cmdlet, so the generated script runs unchanged against local fixtures.
+const mockWebRequest = `
+function Invoke-WebRequest {
+  param([switch]$UseBasicParsing, [Nullable[int]]$MaximumRedirection, [string]$Uri, [string]$OutFile)
+  Add-Content -LiteralPath $env:TEST_REQUESTS -Value "$Uri redirects=$MaximumRedirection"
+  if ($Uri -like '*/installer/*') {
+    if ($env:TEST_METADATA_FAIL -eq '1') { throw 'HTTP 404' }
+    return [pscustomobject]@{ Content = [IO.File]::ReadAllText($env:TEST_METADATA) }
+  }
+  if ($Uri -like '*/releases/*') {
+    if ($env:TEST_DOWNLOAD_FAIL -eq '1') { throw 'HTTP 403' }
+    Copy-Item -LiteralPath $env:TEST_BINARY -Destination $OutFile
+    return
+  }
+  throw "unexpected request $Uri"
+}`;
+
+describe.skipIf(!pwsh)("generated PowerShell installer executed by pwsh", () => {
+  let root: string;
+  let destination: string;
+  let fixture: string;
+  let metadataPath: string;
+  let requests: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "hands-ps-installer-"));
+    destination = join(root, "install with spaces");
+    fixture = join(root, "binary");
+    metadataPath = join(root, "metadata");
+    requests = join(root, "requests");
+    writeFileSync(fixture, "binary");
+    writeFileSync(metadataPath, `release-1 ${hash("binary")} 6\n`);
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+  function run(extra: Record<string, string> = {}) {
+    const script = join(root, "install.ps1");
+    writeFileSync(script, renderPowerShellInstaller("https://hands.example", "my-cli", "main"));
+    // Piped into Invoke-Expression like `irm ... | iex`; a failure must not end the caller's session.
+    const command = `${mockWebRequest}
+try { Get-Content -Raw -LiteralPath $env:TEST_SCRIPT | Invoke-Expression } catch { Write-Output "FAILED: $($_.Exception.Message)" }
+Write-Output 'caller still running'
+Write-Output "leaked=$([bool](Get-Variable -Name destination -Scope Global -ErrorAction SilentlyContinue))"`;
+    const result = spawnSync(pwsh!, ["-NoProfile", "-NonInteractive", "-Command", command], {
+      encoding: "utf8",
+      env: { ...process.env, OS: "Windows_NT", HANDS_INSTALL_ARCH: "x64", HANDS_INSTALL_DIR: destination,
+        HANDS_NO_MODIFY_PATH: "1", TEST_SCRIPT: script, TEST_BINARY: fixture, TEST_METADATA: metadataPath,
+        TEST_REQUESTS: requests, ...extra },
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("caller still running");
+    expect(result.stdout).toContain("leaked=False");
+    return result.stdout;
+  }
+  function requested() {
+    return readFileSync(requests, "utf8").split(/\r?\n/u).filter(Boolean);
+  }
+  it("pins a release, checks bytes and installs an .exe into a new directory", () => {
+    const fresh = join(destination, "new dir");
+    const out = run({ HANDS_INSTALL_DIR: fresh });
+    expect(out).not.toContain("FAILED");
+    expect(readFileSync(join(fresh, "my-cli.exe"), "utf8")).toBe("binary");
+    expect(requested()).toEqual([
+      "https://hands.example/public/v2/apps/my-cli/installer/main/win32-x64 redirects=0",
+      "https://hands.example/dl/my-cli/releases/release-1/win32-x64 redirects=",
+    ]);
+  });
+  it("detects ARM64 and honours HANDS_INSTALL_NAME", () => {
+    const out = run({ HANDS_INSTALL_ARCH: "", PROCESSOR_ARCHITECTURE: "ARM64", HANDS_INSTALL_NAME: "my-command" });
+    expect(out).not.toContain("FAILED");
+    expect(readFileSync(join(destination, "my-command.exe"), "utf8")).toBe("binary");
+    expect(requested()[0]).toContain("/installer/main/win32-arm64 ");
+  });
+  it("replaces an existing binary and leaves no temporary files", () => {
+    mkdirSync(destination);
+    writeFileSync(join(destination, "my-cli.exe"), "old");
+    expect(run()).not.toContain("FAILED");
+    expect(readFileSync(join(destination, "my-cli.exe"), "utf8")).toBe("binary");
+    expect(readdirSync(destination)).toEqual(["my-cli.exe"]);
+  });
+  it("preserves an existing binary on checksum, size or download failure", () => {
+    mkdirSync(destination);
+    writeFileSync(join(destination, "my-cli.exe"), "old");
+    writeFileSync(fixture, "tamper");
+    expect(run()).toContain("SHA-256 does not match");
+    writeFileSync(fixture, "wrong length");
+    expect(run()).toContain("size does not match");
+    expect(run({ TEST_DOWNLOAD_FAIL: "1" })).toContain("binary download failed");
+    expect(readFileSync(join(destination, "my-cli.exe"), "utf8")).toBe("old");
+    expect(readdirSync(destination)).toEqual(["my-cli.exe"]);
+  });
+  it("rejects missing releases, untrusted metadata and unsupported machines before downloading", () => {
+    expect(run({ TEST_METADATA_FAIL: "1" })).toContain("could not resolve a public release for win32-x64");
+    writeFileSync(metadataPath, `release-1;calc ${hash("binary")} 6\n`);
+    expect(run()).toContain("invalid release metadata");
+    expect(requested().filter((line) => line.includes("/releases/"))).toHaveLength(0);
+    expect(run({ OS: "" })).toContain("only Windows is supported");
+    expect(run({ HANDS_INSTALL_ARCH: "x86" })).toContain("unsupported CPU architecture");
+  });
+  it("rejects unsafe destinations", () => {
+    expect(run({ HANDS_INSTALL_NAME: "../other" })).toContain("invalid HANDS_INSTALL_NAME");
+    expect(run({ HANDS_INSTALL_DIR: "relative" })).toContain("must be an absolute path");
+    mkdirSync(join(destination, "my-cli.exe"), { recursive: true });
+    expect(run()).toContain("destination is a directory");
   });
 });
