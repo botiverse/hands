@@ -7,6 +7,7 @@ import type { Command } from "commander";
 import { readFile, writeFile } from "node:fs/promises";
 import { apiRequest } from "../lib/api.js";
 import { jsonRequested } from "../lib/json_output.js";
+import { registerFeedbackSendCommand } from "./feedback_send.js";
 
 interface TicketRow {
   id: string;
@@ -49,9 +50,10 @@ export function testflightHint(appIdOrSlug: string): string {
 export function registerFeedbackCommands(program: Command): void {
   const feedback = program
     .command("feedback")
-    .description("Triage feedback/crash tickets.");
+    .description("Triage feedback/crash tickets, or send feedback about Hands itself.");
 
   registerFeedbackRuleCommands(program, feedback);
+  registerFeedbackSendCommand(program, feedback);
 
   feedback
     .command("list <appIdOrSlug>")

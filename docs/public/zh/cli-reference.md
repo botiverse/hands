@@ -1097,6 +1097,17 @@ Hands 还按平台维护一组默认规则，该平台的所有应用不用配�
 hands feedback rules disable raft-android default:xiaomi-swipe-up-clean
 ```
 
+### 反馈 Hands 自身的问题
+
+Hands CLI、API 或控制台出问题时，可以直接在终端反馈给 Hands 团队，无需登录：
+
+```bash
+hands feedback send "raft-android 的 releases publish 连续两次返回 502"
+hands feedback send "构建列表不显示失败的构建" --kind bug --attach screenshot.png
+```
+
+工单会进入 Hands 自己的 `hands` 应用，由团队查看。默认附带 CLI 版本、操作系统、架构、Node 版本、API 地址、当前登录身份（如已登录），以及过去 24 小时内最后一次失败的 `hands` 命令：命令名、HTTP 状态、错误码、request id 和脱敏后的错误信息，不含命令参数。`--no-context` 只发送消息和 CLI 版本。命令遇到服务端错误、网络错误或意外响应时，CLI 会提示这个命令。
+
 ## 应用 Webhook
 
 应用管理员可以为单个应用的事件订阅端点，无需组织管理员权限。服务端将这些 Webhook 限定于应用；组织范围的 Webhook（全部应用）仍仅限组织管理员管理，不列在这里。
