@@ -52,6 +52,9 @@ exit 0
 function childEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith("NODE_CHANNEL_")) delete env[key];
+  // The CI step runs under pwsh 7, whose module path makes Windows PowerShell 5.1 load
+  // incompatible modules (no Get-FileHash); each shell must use its own default.
+  for (const key of Object.keys(env)) if (key.toLowerCase() === "psmodulepath") delete env[key];
   return env;
 }
 
