@@ -238,9 +238,14 @@ Use the app path above for this integration instead of requesting broader
 organization privileges.
 
 Verify `X-Hands-Signature` (HMAC-SHA256) over the exact request bytes before
-routing. Deduplicate the stable `X-Hands-Event-Id`; each delivery also has an
-`X-Hands-Delivery-Id`. Use the signed payload's `route_subject` to locate your
-recipient. Retries reuse the event id, delivery id, signature, and body.
+routing, or verify the [Standard Webhooks](https://www.standardwebhooks.com)
+headers `webhook-id`, `webhook-timestamp` and `webhook-signature` with a
+Standard Webhooks library and the secret in `whsec_` form (base64 of its UTF-8
+bytes). Deduplicate the stable `X-Hands-Event-Id`; each delivery also has an
+`X-Hands-Delivery-Id`, which is also its `webhook-id`. Use the signed payload's
+`route_subject` to locate your recipient. Retries reuse the event id, delivery
+id, `X-Hands-Signature`, and body; `webhook-timestamp` and `webhook-signature`
+are new on each attempt.
 Keep polling available for recovery; the Hands ticket is authoritative.
 
 ## Integration acceptance checks

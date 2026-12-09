@@ -136,7 +136,7 @@ Content-Type: application/json
 
 组织路径 `/api/orgs/:orgId/webhooks` 是独立的管理入口，即使请求体包含 `app_id`，也要求**组织管理员**权限。对本集成应使用上面的应用路径，无需请求更广泛的组织权限。
 
-路由前，使用请求的原始字节验证 `X-Hands-Signature`（HMAC-SHA256）。根据稳定的 `X-Hands-Event-Id` 去重；每次投递还包含 `X-Hands-Delivery-Id`。使用已签名载荷中的 `route_subject` 查找接收方。重试复用事件 ID、投递 ID、签名和请求体。请保留轮询以便恢复；Hands 工单是权威记录。
+路由前，使用请求的原始字节验证 `X-Hands-Signature`（HMAC-SHA256），或用 [Standard Webhooks](https://www.standardwebhooks.com) 库和 `whsec_` 形式的密钥（密钥 UTF-8 字节的 base64）验证 `webhook-id`、`webhook-timestamp` 和 `webhook-signature` 头。根据稳定的 `X-Hands-Event-Id` 去重；每次投递还包含 `X-Hands-Delivery-Id`，它也是该投递的 `webhook-id`。使用已签名载荷中的 `route_subject` 查找接收方。重试复用事件 ID、投递 ID、`X-Hands-Signature` 和请求体；`webhook-timestamp` 和 `webhook-signature` 每次尝试都会更新。请保留轮询以便恢复；Hands 工单是权威记录。
 
 ## 集成验收检查
 

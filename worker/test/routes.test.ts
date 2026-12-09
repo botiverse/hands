@@ -4179,6 +4179,22 @@ describe("quiver webhooks — SQL smoke", () => {
     }
     expect(calls[0]!.headers.get("X-Hands-Signature"))
       .toBe(calls[1]!.headers.get("X-Hands-Signature"));
+    // Standard Webhooks: same message id on every attempt, a fresh timestamp
+    // per attempt, signed with the delivery's signing secret as decoded from
+    // its whsec_ form (an independent node:crypto verifier).
+    const { createHmac } = await import("node:crypto");
+    const whsecKey = Buffer.from(
+      `whsec_${Buffer.from("retry-secret", "utf8").toString("base64")}`.slice("whsec_".length),
+      "base64",
+    );
+    calls.forEach((call, i) => {
+      expect(call.headers.get("webhook-id")).toBe("delivery-retry");
+      expect(call.headers.get("webhook-timestamp")).toBe(String(i + 1));
+      const expected = createHmac("sha256", whsecKey)
+        .update(`delivery-retry.${i + 1}.${payload}`)
+        .digest("base64");
+      expect(call.headers.get("webhook-signature")).toBe(`v1,${expected}`);
+    });
     const ledger = await env.DB.prepare(
       `SELECT attempts, last_attempt_at, payload_json FROM webhook_deliveries
        WHERE id = 'delivery-retry'`,

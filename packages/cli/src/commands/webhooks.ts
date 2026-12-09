@@ -68,11 +68,15 @@ export function registerWebhookCommands(program: Command): void {
         { method: "POST", body },
       );
       if (jsonRequested(program, opts.json)) {
-        return console.log(JSON.stringify(generated ? { ...result, secret } : result, null, 2));
+        return console.log(JSON.stringify(
+          generated ? { ...result, secret, standard_webhooks_secret: standardWebhooksSecret(secret) } : result,
+          null,
+          2,
+        ));
       }
       console.log(`Created webhook ${result.id} -> ${result.url} (events: ${result.events.length ? result.events.join(",") : "*"}).`);
       if (generated) {
-        console.log(`Signing secret (shown once, store it now): ${secret}`);
+        printSecret(secret);
       }
     });
 
@@ -126,9 +130,15 @@ export function registerWebhookCommands(program: Command): void {
         `/api/apps/${appId}/webhooks/${encodeURIComponent(webhookId)}/rotate-secret`,
         { method: "POST" },
       );
-      if (jsonRequested(program, opts.json)) return console.log(JSON.stringify(result, null, 2));
+      if (jsonRequested(program, opts.json)) {
+        return console.log(JSON.stringify(
+          { ...result, standard_webhooks_secret: standardWebhooksSecret(result.secret) },
+          null,
+          2,
+        ));
+      }
       console.log(`Replaced the secret of webhook ${webhookId}; the old one no longer verifies.`);
-      console.log(`Signing secret (shown once, store it now): ${result.secret}`);
+      printSecret(result.secret);
     });
 
   webhooks.command("test <appIdOrSlug> <webhookId>")
@@ -160,6 +170,19 @@ export function registerWebhookCommands(program: Command): void {
         console.log(`${new Date(d.created_at).toISOString()}  ${d.event_type}  ${d.status}  attempts=${d.attempts}  ${outcome}`);
       }
     });
+}
+
+/**
+ * The same secret in the Standard Webhooks `whsec_` form: base64 of the
+ * secret's UTF-8 bytes, which is the HMAC key Hands signs with.
+ */
+export function standardWebhooksSecret(secret: string): string {
+  return `whsec_${Buffer.from(secret, "utf8").toString("base64")}`;
+}
+
+function printSecret(secret: string): void {
+  console.log(`Signing secret (shown once, store it now): ${secret}`);
+  console.log(`Same secret for Standard Webhooks libraries: ${standardWebhooksSecret(secret)}`);
 }
 
 async function readSecretFromStdin(): Promise<string> {

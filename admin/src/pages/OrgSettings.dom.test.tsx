@@ -348,7 +348,7 @@ describe("Organization › Webhooks", () => {
   });
 
   it("replaces the secret after a confirmation and shows the new one once", async () => {
-    mocks.rotateSecret.mockResolvedValue({ id: "w1", secret: "whsec_new" });
+    mocks.rotateSecret.mockResolvedValue({ id: "w1", secret: "s3cret" });
     renderOrg("webhooks");
     fireEvent.click(await screen.findByText("ci.example.com/hooks"));
     const column = screen.getByRole("region", { name: "ci.example.com/hooks" });
@@ -357,7 +357,9 @@ describe("Organization › Webhooks", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "Replace secret" }));
     await waitFor(() => expect(mocks.rotateSecret).toHaveBeenCalledWith("org-1", "w1"));
     const shown = await screen.findByRole("dialog", { name: "New secret" });
-    expect(within(shown).getByText("whsec_new")).toBeTruthy();
+    expect(within(shown).getByText("s3cret")).toBeTruthy();
+    // The same key in Standard Webhooks form: whsec_ + base64("s3cret").
+    expect(within(shown).getByText("whsec_czNjcmV0")).toBeTruthy();
   });
 
   it("sends a test delivery and reports what the endpoint answered", async () => {
