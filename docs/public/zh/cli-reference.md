@@ -1130,7 +1130,7 @@ hands webhooks delete my-app <webhook-id>
 
 `release:new` 载荷包含 `release_id`、`app_id`、`build_id`、`channel_id`，以及 `version_name`、`version_code`、`app_slug` 和 `channel`（slug）。使用方无需调用 API 即可链接到固定公开页面 `https://hands.build/apps/<app_slug>/v/<version_name>`。
 
-省略 `--events` 会订阅所有事件。投递包含 `X-Hands-Signature: sha256=<hex>`，即使用秘密对原始正文计算的 HMAC-SHA256。REST：`/api/apps/:appId/webhooks`（列出、创建）、`/api/apps/:appId/webhooks/:id`（PATCH / DELETE）、`/api/apps/:appId/webhooks/:id/deliveries`、`POST /api/apps/:appId/webhooks/:id/rotate-secret` 和 `POST /api/apps/:appId/webhooks/:id/test`；组织级 Webhook 在 `/api/orgs/:orgId/webhooks/:id` 下有相同的路由（组织管理员）。
+省略 `--events` 会订阅所有事件。投递包含 `X-Hands-Signature: sha256=<hex>`，即使用秘密对原始正文计算的 HMAC-SHA256。投递同时带有 [Standard Webhooks](https://www.standardwebhooks.com) 头：`webhook-id`（投递 ID，每次重试相同）、`webhook-timestamp`（本次尝试的 Unix 秒）和 `webhook-signature: v1,<base64>`（用同一秘密对 `id.timestamp.body` 计算的 HMAC-SHA256），可直接用 Standard Webhooks 库校验。这些库要求的秘密形式是 `whsec_` 加秘密 UTF-8 字节的 base64；命令行显示秘密时会同时打印这一形式（`--json` 中为 `standard_webhooks_secret`）。REST：`/api/apps/:appId/webhooks`（列出、创建）、`/api/apps/:appId/webhooks/:id`（PATCH / DELETE）、`/api/apps/:appId/webhooks/:id/deliveries`、`POST /api/apps/:appId/webhooks/:id/rotate-secret` 和 `POST /api/apps/:appId/webhooks/:id/test`；组织级 Webhook 在 `/api/orgs/:orgId/webhooks/:id` 下有相同的路由（组织管理员）。
 
 新秘密立即用于此后的每次投递，包括尚未完成的重试，所以更换后请马上更新接收端。测试投递以 `ping` 事件记入该 Webhook 的投递记录，只尝试一次、不重试，载荷为 `{"webhook_id", "sent_by", "message"}`。
 

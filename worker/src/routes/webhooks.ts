@@ -1127,6 +1127,11 @@ async function postOnce(
     return await Promise.race([
       (async () => {
         const sig = await hmacSha256Hex(secret, body);
+        // Standard Webhooks (standardwebhooks.com): the delivery id is the
+        // message id, so retries of one delivery share it and a receiver can
+        // deduplicate; the timestamp is per attempt.
+        const timestamp = String(Math.floor(Date.now() / 1000));
+        const standardSig = await standardWebhookSignature(secret, deliveryId, timestamp, body);
         const event = (() => {
           try { return JSON.parse(body).event ?? ""; } catch { return ""; }
         })();
@@ -1139,6 +1144,9 @@ async function postOnce(
           "X-Hands-Delivery-Id": deliveryId,
           "X-Quiver-Signature": `sha256=${sig}`,
           "X-Quiver-Event": event,
+          "webhook-id": deliveryId,
+          "webhook-timestamp": timestamp,
+          "webhook-signature": standardSig,
         };
         if (eventId) headers["X-Hands-Event-Id"] = eventId;
         const response = await fetchImpl(url, {
@@ -1212,7 +1220,7 @@ async function readResponseBodyPrefix(
   return new TextDecoder().decode(prefix.subarray(0, length));
 }
 
-export async function hmacSha256Hex(secret: string, body: string): Promise<string> {
+async function hmacSha256(secret: string, message: string): Promise<Uint8Array> {
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
@@ -1223,11 +1231,33 @@ export async function hmacSha256Hex(secret: string, body: string): Promise<strin
   const sig = await crypto.subtle.sign(
     "HMAC",
     key,
-    new TextEncoder().encode(body),
+    new TextEncoder().encode(message),
   );
-  return Array.from(new Uint8Array(sig))
+  return new Uint8Array(sig);
+}
+
+export async function hmacSha256Hex(secret: string, body: string): Promise<string> {
+  return Array.from(await hmacSha256(secret, body))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+/**
+ * The Standard Webhooks `webhook-signature` value: `v1,` + base64 of
+ * HMAC-SHA256 over `id.timestamp.body`. The key is the secret's UTF-8 bytes,
+ * the same key as `X-Hands-Signature`, so receivers use `whsec_` + base64 of
+ * those bytes as their Standard Webhooks secret.
+ */
+export async function standardWebhookSignature(
+  secret: string,
+  id: string,
+  timestamp: string,
+  body: string,
+): Promise<string> {
+  const mac = await hmacSha256(secret, `${id}.${timestamp}.${body}`);
+  let binary = "";
+  for (const b of mac) binary += String.fromCharCode(b);
+  return `v1,${btoa(binary)}`;
 }
 
 // ============================================================================

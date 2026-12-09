@@ -1774,7 +1774,14 @@ consumer can link the pinned public page `https://hands.build/apps/<app_slug>/v/
 without an API call.
 
 Omitting `--events` subscribes to all events. Deliveries carry
-`X-Hands-Signature: sha256=<hex>` (HMAC-SHA256 of the raw body with the secret). REST:
+`X-Hands-Signature: sha256=<hex>` (HMAC-SHA256 of the raw body with the secret).
+They also carry the [Standard Webhooks](https://www.standardwebhooks.com)
+headers `webhook-id` (the delivery id, the same on every retry),
+`webhook-timestamp` (Unix seconds of the attempt) and
+`webhook-signature: v1,<base64>` (HMAC-SHA256 of `id.timestamp.body` with the
+same secret), so a Standard Webhooks library can verify them. Those libraries
+take the secret as `whsec_` + base64 of its UTF-8 bytes; the CLI prints that
+form next to every secret it shows (`standard_webhooks_secret` in `--json`). REST:
 `/api/apps/:appId/webhooks` (list/create), `/api/apps/:appId/webhooks/:id`
 (PATCH/DELETE), `/api/apps/:appId/webhooks/:id/deliveries`,
 `POST /api/apps/:appId/webhooks/:id/rotate-secret` and

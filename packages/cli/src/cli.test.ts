@@ -3516,3 +3516,13 @@ describe("testflight external beta commands", () => {
     }
   });
 });
+
+describe("webhook secret in Standard Webhooks form", () => {
+  it("encodes the secret's UTF-8 bytes, the key Hands signs with", async () => {
+    const { standardWebhooksSecret } = await import("../src/commands/webhooks.js");
+    const secret = "ab12cd34ef56";
+    const whsec = standardWebhooksSecret(secret);
+    expect(whsec.startsWith("whsec_")).toBe(true);
+    expect(Buffer.from(whsec.slice("whsec_".length), "base64").toString("utf8")).toBe(secret);
+  });
+});

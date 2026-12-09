@@ -111,6 +111,13 @@ function generateSecret() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** The secret in the Standard Webhooks `whsec_` form: base64 of its UTF-8 bytes. */
+function standardWebhooksSecret(secret: string) {
+  let binary = "";
+  for (const b of new TextEncoder().encode(secret)) binary += String.fromCharCode(b);
+  return `whsec_${btoa(binary)}`;
+}
+
 const DELIVERY: Record<string, { en: string; zh: string; variant: NonNullable<BadgeProps["variant"]> }> = {
   pending: { en: "Pending", zh: "待投递", variant: "information" },
   retrying: { en: "Retrying", zh: "重试中", variant: "information" },
@@ -224,6 +231,15 @@ function DeliveryNotes() {
         {t(" (the legacy ", "（仍会同时发送旧版 ")}
         <code className="font-mono">X-Quiver-Signature</code>
         {t(" is still sent too).", "）。")}
+      </p>
+      <p>
+        {t("Deliveries also carry the ", "投递同时带有 ")}
+        <a className="underline" href="https://www.standardwebhooks.com" target="_blank" rel="noreferrer">Standard Webhooks</a>
+        {t(" headers ", " 头 ")}
+        <code className="font-mono">webhook-id</code>, <code className="font-mono">webhook-timestamp</code>, <code className="font-mono">webhook-signature</code>
+        {t(", signed with the same secret; its ", "，用同一个密钥签名；在其官方库中使用 ")}
+        <code className="font-mono">whsec_</code>
+        {t(" form is shown next to it for their libraries.", " 形式的密钥（与密钥一起显示）。")}
       </p>
       <p>
         {t("A failed delivery is retried after 5 minutes, 30 minutes and 2 hours, then marked ", "投递失败后会在 5 分钟、30 分钟和 2 小时后重试，之后标记为 ")}
@@ -453,6 +469,13 @@ function NewSecretDialog({ secret, onClose }: { secret: string; onClose: () => v
             <CopyableCode className="[overflow-wrap:anywhere]">{secret}</CopyableCode>
             <CopyableCodeAction aria-label={t("Copy secret", "复制密钥")} />
           </CopyableCodeRoot>
+          <DialogDescription>
+            {t("The same secret for Standard Webhooks libraries:", "同一个密钥，供 Standard Webhooks 库使用：")}
+          </DialogDescription>
+          <CopyableCodeRoot size="sm" className="w-full">
+            <CopyableCode className="[overflow-wrap:anywhere]">{standardWebhooksSecret(secret)}</CopyableCode>
+            <CopyableCodeAction aria-label={t("Copy whsec_ secret", "复制 whsec_ 密钥")} />
+          </CopyableCodeRoot>
         </DialogBody>
         <DialogFooter>
           <Button onClick={onClose}>{t("Done", "完成")}</Button>
@@ -620,6 +643,12 @@ function CreateWebhookDialog({ orgId, onClose, onCreated }: { orgId: string; onC
                 {t("Your endpoint checks ", "接收方用它校验 ")}
                 <code className="font-mono">X-Hands-Signature</code>
                 {t(" with it. Copy it now: Hands won't show it again.", "。请现在复制：之后不会再显示。")}
+                {secret.trim() && (
+                  <>
+                    {t(" For Standard Webhooks libraries: ", " Standard Webhooks 库使用：")}
+                    <code className="font-mono [overflow-wrap:anywhere]">{standardWebhooksSecret(secret.trim())}</code>
+                  </>
+                )}
               </FieldDescription>
             </Field>
             <Field>
