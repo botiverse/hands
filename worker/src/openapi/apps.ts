@@ -80,6 +80,10 @@ const VersionMetricsResponse = z
   })
   .openapi("VersionMetricsResponse");
 
+/** A breakdown filter column: repeat the parameter for several values (a value may contain commas). */
+const repeatableFilter = (name: string, example: string) =>
+  z.union([z.string(), z.array(z.string())]).optional().openapi({ param: { name, in: "query" }, example });
+
 export function registerAppRoutes(): RouteConfigList {
   const routes: RouteConfigDef[] = [];
   routes.push({
@@ -266,8 +270,15 @@ export function registerAppRoutes(): RouteConfigList {
         from: z.string().optional().openapi({ param: { name: "from", in: "query" }, example: "2026-11-01" }),
         to: z.string().optional().openapi({ param: { name: "to", in: "query" }, example: "2026-11-30" }),
         by: z.string().optional().openapi({ param: { name: "by", in: "query" }, example: "campaign,device" }),
-        event: z.string().optional().openapi({ param: { name: "event", in: "query" }, example: "first-time download" }),
-        campaign: z.string().optional().openapi({ param: { name: "campaign", in: "query" }, example: "website_download" }),
+        date: repeatableFilter("date", "2026-11-09"),
+        event: repeatableFilter("event", "first-time download"),
+        detail: repeatableFilter("detail", "get"),
+        campaign: repeatableFilter("campaign", "website_download"),
+        source_type: repeatableFilter("source_type", "Web referrer"),
+        source_info: repeatableFilter("source_info", "raft.build"),
+        page_type: repeatableFilter("page_type", "Product page"),
+        device: repeatableFilter("device", "iPhone"),
+        territory: repeatableFilter("territory", "US"),
         limit: z.coerce.number().int().min(1).max(1000).optional().openapi({ param: { name: "limit", in: "query" }, example: 100 }),
       }),
     },
