@@ -16,6 +16,7 @@ import {
   parseTsvStream,
   pollAscAnalytics,
   queryAscAnalyticsByCampaign,
+  queryAscBreakdown,
   queryAscAnalyticsByTerritory,
   queryAscAnalyticsDaily,
   SCHEDULED_BUDGET,
@@ -23,7 +24,7 @@ import {
   type IngestBudget,
 } from "../src/lib/asc_analytics_ingest";
 import { handleIngestAscAnalytics } from "../src/routes/asc_analytics_requests";
-import { handleAppStats } from "../src/routes/stats";
+import { handleAppStats, handleAppStoreBreakdown, parseBreakdownQuery } from "../src/routes/stats";
 
 const migrationDir = fileURLToPath(new URL("../../migrations/sql/", import.meta.url));
 const ASC = "https://api.appstoreconnect.apple.com";
@@ -85,6 +86,7 @@ async function harness(opts: { role?: "admin" | "publisher"; bundleId?: string |
   });
   app.post("/api/apps/:appId/stats/app-store/ingest", requireAppRole("admin"), handleIngestAscAnalytics as any);
   app.get("/api/apps/:appId/stats", requireAppRole("viewer"), handleAppStats as any);
+  app.get("/api/apps/:appId/stats/app-store/breakdown", requireAppRole("viewer"), handleAppStoreBreakdown as any);
   const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
   const call = (path: string, method = "GET") => app.fetch(new Request(`https://hands.test${path}`, { method }), env, ctx);
   return { sqlite, env, call };
@@ -112,7 +114,7 @@ const sessionsOlder = tsv([SESS_HEADER, ["2026-11-09", "Raft", "1", "1.0", "iPho
 type World = {
   requests: string[];
   reports: Record<string, Array<{ id: string; name: string }>>;
-  instances: Record<string, Array<{ id: string; processingDate: string }>>;
+  instances: Record<string, Array<{ id: string; processingDate: string; granularity?: string }>>;
   segments: Record<string, string[]>;
   files: Record<string, string>;
   redirects?: Record<string, string>;
@@ -195,8 +197,9 @@ function apple(w: World) {
       }
       m = p.match(/^\/v1\/analyticsReports\/([^/]+)\/instances$/);
       if (m) {
-        expect(url.searchParams.get("filter[granularity]")).toBe("DAILY");
-        return page(w.instances[m[1]!] ?? [], (i) => ({ id: i.id, attributes: { granularity: "DAILY", processingDate: i.processingDate } }));
+        const filter = url.searchParams.get("filter[granularity]");
+        const listed = (w.instances[m[1]!] ?? []).filter((i) => filter === null || (i.granularity ?? "DAILY") === filter);
+        return page(listed, (i) => ({ id: i.id, attributes: { granularity: i.granularity ?? "DAILY", processingDate: i.processingDate } }));
       }
       m = p.match(/^\/v1\/analyticsReportInstances\/([^/]+)\/segments$/);
       if (m) return page(w.segments[m[1]!] ?? [], (u) => ({ id: `seg-${u}`, attributes: {
@@ -755,71 +758,167 @@ describe("scheduled ingest and routes", () => {
   });
 });
 
-describe("App Store downloads by campaign", () => {
+describe("App Store Detailed reports (breakdown)", () => {
   const DETAIL_HEADER = ["Date", "App Name", "App Apple Identifier", "Download Type", "App Version", "Device", "Platform Version",
     "Source Type", "Source Info", "Campaign", "Page Type", "Page Title", "Pre-Order", "Territory", "Counts"];
-  const row = (date: string, type: string, campaign: string, territory: string, count: string) =>
-    [date, "Raft", "1", type, "1.0", "iPhone", "iOS 26", "Web referrer", "raft.build", campaign, "Product page", "", "", territory, count];
-  function campaignWorld(detailed: string, older?: string): World {
+  const row = (date: string, type: string, campaign: string, territory: string, count: string, version = "1.0") =>
+    [date, "Raft", "1", type, version, "iPhone", "iOS 26", "Web referrer", "raft.build", campaign, "Product page", "", "", territory, count];
+  const DE_HEADER = ["Date", "App Name", "App Apple Identifier", "Event", "Page Type", "Page Title", "Source Type", "Source Info",
+    "Campaign", "Engagement Type", "Device", "Platform Version", "Territory", "Counts", "Unique Counts"];
+  const deRow = (date: string, event: string, campaign: string, engagement: string, count: string, unique: string) =>
+    [date, "Raft", "1", event, "Product page", "Default", "Web referrer", "raft.build", campaign, engagement, "iPhone", "iOS 26", "US", count, unique];
+
+  /** Detailed downloads: a daily instance that lost the campaign rows, two weekly instances of one week, one monthly. */
+  function detailWorld(): World {
     const w = world();
-    w.requests = ["req-ongoing"];
-    w.reports["req-ongoing"] = [{ id: "r-dl", name: "App Downloads Standard" }, { id: "r-dl-detail", name: "App Downloads Detailed" }];
-    w.instances["r-dl-detail"] = [{ id: "i-detail", processingDate: "2026-11-10" }];
-    w.segments["i-detail"] = [`${SEG}/detail.gz`];
-    w.files[`${SEG}/detail.gz`] = detailed;
-    if (older) {
-      w.instances["r-dl-detail"].push({ id: "i-detail-old", processingDate: "2026-11-09" });
-      w.segments["i-detail-old"] = [`${SEG}/detail-old.gz`];
-      w.files[`${SEG}/detail-old.gz`] = older;
+    w.requests = ["req-ongoing", "req-snapshot"];
+    w.reports["req-ongoing"] = [{ id: "r-dl", name: "App Downloads Standard" }, { id: "r-dl-detail", name: "App Downloads Detailed" },
+      { id: "r-de-detail", name: "App Store Discovery and Engagement Detailed" }];
+    w.reports["req-snapshot"] = [{ id: "r-dl-detail-snap", name: "App Downloads Detailed" }];
+    w.instances["r-dl-detail"] = [
+      { id: "i-day", processingDate: "2026-11-11", granularity: "DAILY" },
+      { id: "i-week", processingDate: "2026-11-20", granularity: "WEEKLY" },
+      { id: "i-month", processingDate: "2026-12-05", granularity: "MONTHLY" },
+    ];
+    // An older instance of the same week (one-time snapshot) must not be added on top.
+    w.instances["r-dl-detail-snap"] = [{ id: "i-week-old", processingDate: "2026-11-12", granularity: "WEEKLY" }];
+    w.instances["r-de-detail"] = [{ id: "i-de-week", processingDate: "2026-11-20", granularity: "WEEKLY" }];
+    const files: Record<string, string> = {
+      "i-day": tsv([DETAIL_HEADER, row("2026-11-10", "First-time download", "", "US", "6")]),
+      "i-week": tsv([DETAIL_HEADER,
+        row("2026-11-09", "First-time download", "website_download", "US", "3"),
+        row("2026-11-09", "First-time download", "website_download", "US", "1", "1.1"),
+        row("2026-11-09", "First-time download", "website_download", "JP", "1"),
+        row("2026-11-09", "First-time download", "website_footer", "US", "5"),
+        row("2026-11-09", "Redownload", "website_download", "US", "2"),
+        row("2026-11-09", "First-time download", "", "US", "20"),
+        row("2026-11-09", "Auto-update", "website_download", "US", "50")]),
+      "i-week-old": tsv([DETAIL_HEADER, row("2026-11-09", "First-time download", "website_download", "US", "100")]),
+      "i-month": tsv([DETAIL_HEADER, row("2026-11-01", "First-time download", "website_download", "US", "11")]),
+      "i-de-week": tsv([DE_HEADER,
+        deRow("2026-11-09", "Page view", "website_download", "", "14", "12"),
+        deRow("2026-11-09", "Tap", "website_download", "Get", "4", "4"),
+        deRow("2026-11-09", "Impression", "", "", "300", "200")]),
+    };
+    for (const [id, text] of Object.entries(files)) {
+      w.segments[id] = [`${SEG}/${id}.gz`];
+      w.files[`${SEG}/${id}.gz`] = text;
     }
     return w;
   }
 
-  it("sums downloads per campaign token across territories, apart from the daily totals", async () => {
+  it("reads every granularity of the Detailed reports into the breakdown, apart from the daily totals", async () => {
     const h = await harness();
-    apple(campaignWorld(
-      tsv([DETAIL_HEADER,
-        row("2026-11-10", "First-time download", "website_download", "US", "3"),
-        row("2026-11-10", "First-time download", "website_download", "JP", "1"),
-        row("2026-11-10", "First-time download", "website_footer", "US", "1"),
-        row("2026-11-10", "Redownload", "website_download", "US", "2"),
-        row("2026-11-10", "First-time download", "", "US", "2"),
-        row("2026-11-10", "Auto-update", "website_download", "US", "50")]),
-      // An older instance of the same date must not be added on top.
-      tsv([DETAIL_HEADER, row("2026-11-10", "First-time download", "website_download", "US", "100")]),
-    ));
+    const fetch = apple(detailWorld());
     const summary = await ingestAscAnalyticsForApp(h.env, "app", BUDGET);
-    expect(summary).toMatchObject({ instances_processed: 3, instances_incomplete: [], instances_failed: [] });
+    expect(summary).toMatchObject({ instances_processed: 6, instances_incomplete: [], instances_failed: [] });
+    // Standard reports are still listed DAILY only; Detailed ones unfiltered.
+    const listings = fetch.mock.calls.map(([u]) => new URL(String(u))).filter((u) => u.pathname.endsWith("/instances") && !u.searchParams.has("cursor"));
+    expect(listings.map((u) => [u.pathname.split("/")[3], u.searchParams.get("filter[granularity]")]).sort()).toEqual([
+      ["r-de-detail", null], ["r-dl", "DAILY"], ["r-dl-detail", null], ["r-dl-detail-snap", null]]);
+    expect(h.sqlite.prepare("SELECT instance_id, granularity, status FROM asc_analytics_instances WHERE report_name LIKE '%Detailed' ORDER BY instance_id").all())
+      .toEqual([
+        { instance_id: "i-day", granularity: "DAILY", status: "complete" },
+        { instance_id: "i-de-week", granularity: "WEEKLY", status: "complete" },
+        { instance_id: "i-month", granularity: "MONTHLY", status: "complete" },
+        { instance_id: "i-week", granularity: "WEEKLY", status: "complete" },
+        { instance_id: "i-week-old", granularity: "WEEKLY", status: "complete" },
+      ]);
+    // Rows differing only in a dropped column (app version) are summed.
+    expect(h.sqlite.prepare(`SELECT counts FROM asc_analytics_breakdown WHERE instance_id = 'i-week'
+      AND event = 'first-time download' AND campaign = 'website_download' AND territory = 'US'`).all()).toEqual([{ counts: 4 }]);
 
+    // Weekly campaign numbers drive stats.by_campaign; the latest instance of the week wins.
     expect(await queryAscAnalyticsByCampaign(h.env.DB, "app", "2026-11-01", "2026-11-30")).toEqual([
-      { campaign: "website_download", downloads_first_time: 4, downloads_redownload: 2 },
-      { campaign: "", downloads_first_time: 2, downloads_redownload: 0 },
-      { campaign: "website_footer", downloads_first_time: 1, downloads_redownload: 0 },
+      { campaign: "", downloads_first_time: 20, downloads_redownload: 0 },
+      { campaign: "website_download", downloads_first_time: 5, downloads_redownload: 2 },
+      { campaign: "website_footer", downloads_first_time: 5, downloads_redownload: 0 },
     ]);
-    expect(await queryAscAnalyticsByCampaign(h.env.DB, "app", "2026-11-11", "2026-11-30")).toEqual([]);
+    expect(await queryAscAnalyticsByCampaign(h.env.DB, "app", "2026-11-10", "2026-11-30")).toEqual([]);
     // The standard report alone still drives the daily totals and territories.
     const daily = await queryAscAnalyticsDaily(h.env.DB, "app", "2026-11-01");
     expect(daily.totals).toMatchObject({ downloads_first_time: 7, downloads_redownload: 3 });
     expect((await queryAscAnalyticsByTerritory(h.env.DB, "app", "2026-11-01", "2026-11-30"))
       .reduce((a, t) => a + (t.downloads_first_time ?? 0), 0)).toBe(7);
 
+    const monthly = await queryAscBreakdown(h.env.DB, "app", { report: "downloads", granularity: "MONTHLY", from: "2026-11-01",
+      to: "2026-11-30", by: ["campaign"], where: { event: ["First-time download"] }, limit: 10 });
+    expect(monthly).toMatchObject({ periods: ["2026-11-01"], rows: [{ campaign: "website_download", counts: 11, unique_counts: null }], truncated: false });
+    const byDevice = await queryAscBreakdown(h.env.DB, "app", { report: "downloads", granularity: "WEEKLY", from: "2026-11-01",
+      to: "2026-11-30", by: ["campaign", "territory"], where: { event: ["first-time download"], campaign: ["website_download"] }, limit: 1 });
+    expect(byDevice).toMatchObject({ rows: [{ campaign: "website_download", territory: "US", counts: 4 }], truncated: true });
+
     vi.restoreAllMocks();
     const res = await h.call("/api/apps/app/stats?window_days=365&live=false");
     const body = await res.json() as any;
-    expect(body.stores.app_store.by_campaign).toEqual([
-      { campaign: "website_download", downloads_first_time: 4, downloads_redownload: 2 },
-      { campaign: "", downloads_first_time: 2, downloads_redownload: 0 },
-      { campaign: "website_footer", downloads_first_time: 1, downloads_redownload: 0 },
-    ]);
+    expect(body.stores.app_store.by_campaign_granularity).toBe("weekly");
+    expect(body.stores.app_store.by_campaign[1]).toEqual({ campaign: "website_download", downloads_first_time: 5, downloads_redownload: 2 });
+
+    // Engagement: no event filter means grouping by event; unique counts are summed.
+    const de = await h.call("/api/apps/app/stats/app-store/breakdown?report=engagement&from=2026-11-01&to=2026-11-30&campaign=website_download");
+    expect(de.status).toBe(200);
+    expect(await de.json()).toMatchObject({ report: "engagement", granularity: "weekly", by: ["event", "campaign"],
+      periods: ["2026-11-09"],
+      rows: [
+        { campaign: "website_download", event: "page view", counts: 14, unique_counts: 12 },
+        { campaign: "website_download", event: "tap", counts: 4, unique_counts: 4 },
+      ] });
+    // `(none)` selects Apple's empty campaign; the downloads default is first-time downloads.
+    const none = await (await h.call("/api/apps/app/stats/app-store/breakdown?from=2026-11-01&to=2026-11-30&campaign=(none)&by=source_type")).json() as any;
+    expect(none).toMatchObject({ where: { event: ["first-time download"], campaign: [""] }, rows: [{ source_type: "Web referrer", counts: 20 }] });
+    const daily2 = await (await h.call("/api/apps/app/stats/app-store/breakdown?granularity=daily&from=2026-11-01&to=2026-11-30")).json() as any;
+    expect(daily2.rows).toEqual([{ campaign: "", counts: 6, unique_counts: null }]);
+  });
+
+  it("rejects unknown reports, granularities and columns", async () => {
+    const h = await harness();
+    for (const q of ["report=sessions", "granularity=yearly", "by=app_version", "limit=0", "from=2026-13-01"]) {
+      const res = await h.call(`/api/apps/app/stats/app-store/breakdown?${q}`);
+      expect(res.status, q).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "INVALID_BREAKDOWN_QUERY" });
+    }
+  });
+
+  it("parses query defaults", () => {
+    const now = Date.UTC(2026, 11, 10);
+    const none = () => undefined;
+    expect(parseBreakdownQuery(none, none, now)).toEqual({ report: "downloads", granularity: "WEEKLY", from: "2026-09-11", to: "2026-12-10",
+      by: ["campaign"], where: { event: ["first-time download"] }, limit: 100 });
+    const get = (q: Record<string, string>) => (n: string) => q[n];
+    expect(parseBreakdownQuery(get({ report: "installs", granularity: "monthly", to: "2026-11-30", by: "campaign,device" }), none, now))
+      .toMatchObject({ report: "installs", granularity: "MONTHLY", from: "2026-09-02", to: "2026-11-30", by: ["campaign", "device", "event"], where: {} });
+    expect(parseBreakdownQuery(none, (n) => (n === "event" ? ["redownload,first-time download"] : undefined), now))
+      .toMatchObject({ by: ["campaign"], where: { event: ["redownload", "first-time download"] } });
   });
 
   it("a detailed report without a Campaign column writes nothing and stays retryable", async () => {
     const h = await harness();
-    apple(campaignWorld(tsv([DL_HEADER, ["2026-11-10", "Raft", "1", "First-time download", "1.0", "iPhone", "iOS 26", "Search", "US", "5"]])));
+    const w = detailWorld();
+    w.instances["r-dl-detail"] = [{ id: "i-week", processingDate: "2026-11-20", granularity: "WEEKLY" }];
+    w.instances["r-dl-detail-snap"] = [];
+    w.instances["r-de-detail"] = [];
+    w.files[`${SEG}/i-week.gz`] = tsv([DL_HEADER, ["2026-11-09", "Raft", "1", "First-time download", "1.0", "iPhone", "iOS 26", "Search", "US", "5"]]);
+    apple(w);
     const summary = await ingestAscAnalyticsForApp(h.env, "app", BUDGET, T0);
-    expect(summary.instances_incomplete).toEqual([{ instance_id: "i-detail", code: "missing_column:Campaign" }]);
-    expect(instanceRow(h.sqlite, "i-detail")).toMatchObject({ status: "incomplete" });
-    expect(h.sqlite.prepare("SELECT COUNT(*) AS n FROM asc_analytics_daily WHERE instance_id = 'i-detail'").get()).toEqual({ n: 0 });
+    expect(summary.instances_incomplete).toEqual([{ instance_id: "i-week", code: "missing_column:Campaign" }]);
+    expect(instanceRow(h.sqlite, "i-week")).toMatchObject({ status: "incomplete" });
+    expect(h.sqlite.prepare("SELECT COUNT(*) AS n FROM asc_analytics_breakdown").get()).toEqual({ n: 0 });
     expect((await queryAscAnalyticsDaily(h.env.DB, "app", "2026-11-01")).totals).toMatchObject({ downloads_first_time: 7 });
+  });
+
+  it("a missing optional column is a warning, not a block", async () => {
+    const h = await harness();
+    const w = detailWorld();
+    w.instances["r-dl-detail"] = [{ id: "i-week", processingDate: "2026-11-20", granularity: "WEEKLY" }];
+    w.instances["r-dl-detail-snap"] = [];
+    w.instances["r-de-detail"] = [];
+    const header = DETAIL_HEADER.filter((c) => c !== "Device");
+    w.files[`${SEG}/i-week.gz`] = tsv([header, row("2026-11-09", "First-time download", "website_download", "US", "3").filter((_, i) => i !== 5)]);
+    apple(w);
+    const summary = await ingestAscAnalyticsForApp(h.env, "app", BUDGET, T0);
+    expect(summary).toMatchObject({ instances_incomplete: [], instances_processed: 2 });
+    expect(summary.warnings).toEqual([{ instance_id: "i-week", report_name: "App Downloads Detailed", code: "missing_column", column: "Device" }]);
+    expect(h.sqlite.prepare("SELECT campaign, device, counts FROM asc_analytics_breakdown").all())
+      .toEqual([{ campaign: "website_download", device: "", counts: 3 }]);
   });
 });

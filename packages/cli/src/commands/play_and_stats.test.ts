@@ -234,7 +234,7 @@ describe("hands play api & hands stats CLI", () => {
     expect(formatCampaigns([]))
       .toEqual([]);
     expect(formatCampaigns([{ campaign: "website_download", downloads_first_time: 4, downloads_redownload: 1 }, { campaign: "", downloads_first_time: 2, downloads_redownload: 0 }]))
-      .toEqual(["  - App Store By Campaign (first-time downloads): website_download 4, (none) 2"]);
+      .toEqual(["  - App Store By Campaign (first-time downloads, weekly report): website_download 4, (none) 2; more breakdowns: hands app-store analytics"]);
   });
 
   it("prints ingested App Store daily metrics, totals, warnings and the privacy note", () => {

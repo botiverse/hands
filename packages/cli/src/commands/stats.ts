@@ -131,6 +131,8 @@ export interface AppStatsResponse {
     app_store: {
       by_territory?: Array<{ territory: string } & Partial<Record<"downloads_first_time" | "downloads_redownload" | "installations" | "deletions" | "sessions", number>>>;
       by_campaign?: Array<{ campaign: string; downloads_first_time: number; downloads_redownload: number }>;
+      /** Granularity of the report by_campaign reads (servers before 0.5.107 read daily and omit it). */
+      by_campaign_granularity?: string;
       configured: boolean;
       bundle_id: string | null;
       key_id: string | null;
@@ -341,12 +343,16 @@ export function formatTerritories(rows: NonNullable<NonNullable<AppStatsResponse
     (shown.length > 10 ? `, +${shown.length - 10} more in --json` : "")];
 }
 
-/** App Store downloads by campaign token (detailed downloads report); '' is downloads without a campaign. */
+/**
+ * App Store downloads by campaign token (weekly detailed downloads report, weeks
+ * starting in the range); '' is downloads without a campaign.
+ */
 export function formatCampaigns(rows: NonNullable<NonNullable<AppStatsResponse["stores"]["app_store"]>["by_campaign"]>): string[] {
   if (rows.length === 0) return [];
   const shown = rows.slice(0, 10).map((r) => `${r.campaign === "" ? "(none)" : r.campaign} ${r.downloads_first_time}`);
-  return [`  - App Store By Campaign (first-time downloads): ${shown.join(", ")}` +
-    (rows.length > 10 ? `, +${rows.length - 10} more in --json` : "")];
+  return [`  - App Store By Campaign (first-time downloads, weekly report): ${shown.join(", ")}` +
+    (rows.length > 10 ? `, +${rows.length - 10} more in --json` : "") +
+    "; more breakdowns: hands app-store analytics"];
 }
 
 async function resolveTargetApps(appIdOrSlug: string | undefined, all: boolean): Promise<AppRow[]> {

@@ -12,6 +12,12 @@
  * only over https to an Apple host, and redirects are re-checked against the
  * same allowlist. URLs are never logged or stored.
  *
+ * The standard reports are read from DAILY instances into the daily tables. The
+ * Detailed reports (ASC_BREAKDOWN_REPORTS) are read at every granularity Apple
+ * publishes into asc_analytics_breakdown, keeping their breakdown columns
+ * (campaign, source, page type, device, territory): Apple drops small rows from
+ * detailed DAILY instances, so WEEKLY and MONTHLY ones keep rows the daily ones lose.
+ *
  * Each instance is written atomically as per-instance rows; readers pick one
  * instance per (report, date), so re-running or overlapping ONGOING and
  * ONE_TIME_SNAPSHOT instances never double count. That rule assumes each
@@ -34,14 +40,7 @@ export const ASC_ANALYTICS_METRICS = [
 ] as const;
 export type AscAnalyticsMetric = (typeof ASC_ANALYTICS_METRICS)[number];
 
-/**
- * Metrics stored only per campaign, from the detailed downloads report. They
- * repeat downloads already counted by the standard report, so they are kept
- * under their own names and never added into the daily totals.
- */
-export const ASC_CAMPAIGN_METRICS = ["campaign_downloads_first_time", "campaign_downloads_redownload"] as const;
-export type AscCampaignMetric = (typeof ASC_CAMPAIGN_METRICS)[number];
-type AscStoredMetric = AscAnalyticsMetric | AscCampaignMetric;
+type AscStoredMetric = AscAnalyticsMetric;
 
 /** Shown with every App Store analytics number in the API and CLI. */
 export const ASC_ANALYTICS_NOTE =
@@ -72,11 +71,6 @@ export type AscReportMapping = {
   name: string;
   date: Names;
   territory: Names;
-  /**
-   * Breakdown column stored as dimension_key instead of Territory. Unlike
-   * Territory it is required: without it the report has nothing to add.
-   */
-  dimension?: Names;
   mapping: ValueColumnsMapping | ClassifiedMapping;
 };
 
@@ -92,27 +86,6 @@ export const ASC_ANALYTICS_REPORTS: AscReportMapping[] = [
       values: {
         "first-time download": "downloads_first_time",
         redownload: "downloads_redownload",
-        "auto-update": null,
-        "manual update": null,
-        restore: null,
-      },
-    },
-  },
-  {
-    // Only for its Campaign column (the `ct` token on App Store links). Apple
-    // applies extra privacy measures to detailed reports, so small campaigns
-    // may be missing entirely.
-    name: "App Downloads Detailed",
-    date: ["Date"],
-    territory: ["Territory"],
-    dimension: ["Campaign"],
-    mapping: {
-      kind: "classified",
-      classifier: ["Download Type"],
-      count: ["Counts", "Count"],
-      values: {
-        "first-time download": "campaign_downloads_first_time",
-        redownload: "campaign_downloads_redownload",
         "auto-update": null,
         "manual update": null,
         restore: null,
@@ -175,7 +148,7 @@ function findColumn(header: string[], names: readonly string[]): number {
 }
 
 /** Sums one report's rows into `${date}\t${metric}\t${territory}` → value. */
-export class ReportAggregator {
+export class ReportAggregator implements RowSink {
   readonly values = new Map<string, number>();
   private readonly warnings = new Map<string, IngestWarning>();
   private readonly unmapped = new Map<string, Set<string>>();
@@ -197,12 +170,8 @@ export class ReportAggregator {
       this.warn({ code: "missing_column", column: r.date[0] });
       return null;
     }
-    const dimension = r.dimension ?? r.territory;
-    const territoryIdx = findColumn(header, dimension);
-    if (territoryIdx < 0) {
-      this.warn({ code: "missing_column", column: dimension[0] });
-      if (r.dimension) return null;
-    }
+    const territoryIdx = findColumn(header, r.territory);
+    if (territoryIdx < 0) this.warn({ code: "missing_column", column: r.territory[0] });
     const add = (date: string, metric: AscStoredMetric, territory: string, raw: string) => {
       const n = Number(raw.replace(/,/g, ""));
       if (raw === "" || !Number.isFinite(n)) {
@@ -271,6 +240,145 @@ export class ReportAggregator {
   }
 }
 
+/** What a segment's TSV rows are fed into: the standard aggregator or the breakdown one. */
+export interface RowSink {
+  header(columns: string[]): ((fields: string[]) => void) | null;
+  note(w: IngestWarning): void;
+}
+
+// ---------- Detailed reports (breakdown) ----------
+
+/** Breakdown columns kept from the Detailed reports, in storage order. */
+export const ASC_BREAKDOWN_DIMENSIONS = {
+  campaign: ["Campaign"],
+  source_type: ["Source Type"],
+  source_info: ["Source Info"],
+  page_type: ["Page Type"],
+  device: ["Device"],
+  territory: ["Territory"],
+} as const satisfies Record<string, Names>;
+export type AscBreakdownDimension = keyof typeof ASC_BREAKDOWN_DIMENSIONS;
+const DIMENSION_KEYS = Object.keys(ASC_BREAKDOWN_DIMENSIONS) as AscBreakdownDimension[];
+
+export type AscBreakdownReport = {
+  /** Short name used by the API and CLI. */
+  key: "downloads" | "engagement" | "installs";
+  name: string;
+  /** Classifier stored (lower-cased) as `event`. */
+  event: Names;
+  /** Second classifier stored (lower-cased) as `detail`; '' when the report has none. */
+  detail?: Names;
+  /** Apple's per-row unique count, stored as unique_counts when present. */
+  uniques?: Names;
+};
+
+/**
+ * Apple's Detailed reports, read for their breakdown columns. Their counts
+ * repeat the standard reports' and are never added into the daily totals.
+ * Apple applies stronger privacy thresholds to them, so small rows (one
+ * campaign on one day in one territory) are dropped, most of all in DAILY
+ * instances.
+ */
+export const ASC_BREAKDOWN_REPORTS: AscBreakdownReport[] = [
+  { key: "downloads", name: "App Downloads Detailed", event: ["Download Type"] },
+  { key: "engagement", name: "App Store Discovery and Engagement Detailed", event: ["Event"], detail: ["Engagement Type"], uniques: ["Unique Counts"] },
+  { key: "installs", name: "App Store Installation and Deletion Detailed", event: ["Event"], detail: ["Download Type"], uniques: ["Unique Devices"] },
+];
+
+export const ASC_GRANULARITIES = ["DAILY", "WEEKLY", "MONTHLY"] as const;
+export type AscGranularity = (typeof ASC_GRANULARITIES)[number];
+
+/** Columns without which a Detailed report has nothing to store: blocking when missing. */
+const BREAKDOWN_REQUIRED = new Set(["date", "counts", "campaign"]);
+
+/**
+ * Sums one Detailed report's rows by (date, event, detail, dimensions). Columns
+ * it drops (app version, platform version, page title, ...) are summed over.
+ */
+export class BreakdownAggregator implements RowSink {
+  readonly values = new Map<string, { counts: number; uniques: number | null }>();
+  private readonly warnings = new Map<string, IngestWarning>();
+  private invalidRows = 0;
+  rows = 0;
+
+  constructor(readonly report: AscBreakdownReport) {}
+
+  private warn(w: IngestWarning) {
+    this.warnings.set(`${w.code}:${w.column ?? ""}`, w);
+  }
+
+  note(w: IngestWarning) {
+    this.warn(w);
+  }
+
+  header(columns: string[]): ((fields: string[]) => void) | null {
+    const header = columns.map(cell).map((h) => h.replace(/^\uFEFF/, ""));
+    const r = this.report;
+    const required = (names: Names) => {
+      const idx = findColumn(header, names);
+      if (idx < 0) this.warn({ code: "missing_column", column: names[0] });
+      return idx;
+    };
+    const optional = (names: Names | undefined) => {
+      if (!names) return -1;
+      const idx = findColumn(header, names);
+      if (idx < 0) this.warn({ code: "missing_column", column: names[0] });
+      return idx;
+    };
+    const dateIdx = required(["Date"]);
+    const eventIdx = required(r.event);
+    const countIdx = required(["Counts", "Count"]);
+    const detailIdx = optional(r.detail);
+    const uniqueIdx = optional(r.uniques);
+    const dimIdx = DIMENSION_KEYS.map((k) => (k === "campaign" ? required : optional)(ASC_BREAKDOWN_DIMENSIONS[k]));
+    if (dateIdx < 0 || eventIdx < 0 || countIdx < 0 || dimIdx[0]! < 0) return null;
+    const number = (raw: string) => {
+      const n = Number(raw.replace(/,/g, ""));
+      return raw === "" || !Number.isFinite(n) ? null : Math.round(n);
+    };
+    return (fields) => {
+      const date = cell(fields[dateIdx]);
+      const counts = number(cell(fields[countIdx]));
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || counts === null) {
+        this.invalidRows++;
+        return;
+      }
+      this.rows++;
+      const at = (i: number) => (i >= 0 ? cell(fields[i]) : "");
+      const key = JSON.stringify([date, at(eventIdx).toLowerCase(), at(detailIdx).toLowerCase(), ...dimIdx.map(at)]);
+      const uniques = uniqueIdx >= 0 ? number(cell(fields[uniqueIdx])) : null;
+      const cur = this.values.get(key);
+      if (!cur) this.values.set(key, { counts, uniques });
+      else {
+        cur.counts += counts;
+        if (uniques !== null) cur.uniques = (cur.uniques ?? 0) + uniques;
+      }
+    };
+  }
+
+  /** Rows ready for asc_analytics_breakdown (short keys keep the JSON batch small). */
+  rowList(): Array<Record<string, string | number | null>> {
+    return [...this.values].map(([key, v]) => {
+      const [d, e, x, ...dims] = JSON.parse(key) as string[];
+      const row: Record<string, string | number | null> = { d: d!, e: e!, x: x!, c: v.counts, u: v.uniques };
+      DIMENSION_KEYS.forEach((k, i) => { row[k] = dims[i]!; });
+      return row;
+    });
+  }
+
+  warningList(): IngestWarning[] {
+    const out = [...this.warnings.values()];
+    if (this.invalidRows > 0) out.push({ code: "invalid_rows", count: this.invalidRows });
+    return out;
+  }
+
+  /** A missing Date, event, Counts or Campaign column means the instance holds nothing usable. */
+  blocking(): IngestWarning | undefined {
+    const required = new Set([...BREAKDOWN_REQUIRED, this.report.event[0].toLowerCase()]);
+    return this.warningList().find((w) => w.code === "missing_column" && required.has((w.column ?? "").toLowerCase()));
+  }
+}
+
 /**
  * Byte accounting shared by every segment of one instance, so the limits bound
  * the whole instance and not each file separately.
@@ -287,7 +395,7 @@ export const LIMIT_CODES = new Set(["segment_limit", "segment_bytes_limit", "seg
  */
 export async function parseTsvStream(
   text: ReadableStream<string>,
-  agg: ReportAggregator,
+  agg: RowSink,
   meter: ByteMeter = newMeter(Infinity, 64 * 1024 * 1024),
 ): Promise<void> {
   let buffer = "";
@@ -369,7 +477,7 @@ export function checksumAlgorithm(checksum: string | null | undefined): "md5" | 
  */
 export async function fetchSegmentInto(
   rawUrl: string,
-  agg: ReportAggregator,
+  agg: RowSink,
   meter: ByteMeter,
   checksum?: string | null,
 ): Promise<void> {
@@ -526,12 +634,13 @@ export const INSTANCE_RETRY_MS = 6 * 60 * 60 * 1000;
 export function blockingWarning(w: IngestWarning, mapping: AscReportMapping): boolean {
   if (w.code === "unmapped_value") return true;
   if (w.code !== "missing_column") return false;
-  if (mapping.dimension) return true;
   const territory = mapping.territory.map((n) => n.toLowerCase());
   return !territory.includes((w.column ?? "").toLowerCase());
 }
 
-/** Ingest new DAILY instances of the mapped reports for one Hands app. */
+type Source = { kind: "standard"; mapping: AscReportMapping } | { kind: "breakdown"; report: AscBreakdownReport };
+
+/** Ingest new DAILY instances of the standard reports, and every granularity of the Detailed ones, for one Hands app. */
 export async function ingestAscAnalyticsForApp(
   env: Pick<Env, "DB" | "ASC_CRED_ENC_KEY">,
   appId: string,
@@ -573,27 +682,35 @@ export async function ingestAscAnalyticsForApp(
     `/v1/apps/${encodeURIComponent(ascAppId)}/analyticsReportRequests?limit=200`, budget.maxPages);
   summary.requests = requests.items.length;
 
-  const byName = new Map(ASC_ANALYTICS_REPORTS.map((r) => [r.name, r]));
-  const instances: Array<{ id: string; processingDate: string; reportId: string; mapping: AscReportMapping }> = [];
+  const byName = new Map<string, Source>([
+    ...ASC_ANALYTICS_REPORTS.map((mapping) => [mapping.name, { kind: "standard", mapping }] as const),
+    ...ASC_BREAKDOWN_REPORTS.map((report) => [report.name, { kind: "breakdown", report }] as const),
+  ]);
+  const instances: Array<{ id: string; processingDate: string; reportId: string; granularity: AscGranularity; name: string; source: Source }> = [];
   const seen = new Set<string>();
   for (const request of requests.items) {
     const reports = await ascGetAll<{ id: string; attributes?: { name?: string } }>(creds,
       `/v1/analyticsReportRequests/${encodeURIComponent(request.id)}/reports?filter[category]=${REPORT_CATEGORIES}&limit=200`,
       budget.maxPages);
     for (const report of reports.items) {
-      const mapping = byName.get(report.attributes?.name ?? "");
-      if (!mapping) continue;
-      summary.reports_matched.push({ report_id: report.id, name: mapping.name });
+      const name = report.attributes?.name ?? "";
+      const source = byName.get(name);
+      if (!source) continue;
+      summary.reports_matched.push({ report_id: report.id, name });
+      // Standard reports: DAILY only. Detailed: every granularity, in one listing.
+      const filter = source.kind === "standard" ? "filter[granularity]=DAILY&" : "";
       const listed = await ascGetAll<{ id: string; attributes?: { granularity?: string; processingDate?: string } }>(creds,
-        `/v1/analyticsReports/${encodeURIComponent(report.id)}/instances?filter[granularity]=DAILY&limit=200`,
+        `/v1/analyticsReports/${encodeURIComponent(report.id)}/instances?${filter}limit=200`,
         budget.maxPages);
       if (listed.truncated) summary.more_pending = true;
       for (const inst of listed.items) {
         if (seen.has(inst.id)) continue;
         seen.add(inst.id);
         const processingDate = inst.attributes?.processingDate ?? "";
-        if (inst.attributes?.granularity && inst.attributes.granularity !== "DAILY") continue;
-        instances.push({ id: inst.id, processingDate, reportId: report.id, mapping });
+        const granularity = (inst.attributes?.granularity ?? "DAILY") as AscGranularity;
+        if (!ASC_GRANULARITIES.includes(granularity)) continue;
+        if (source.kind === "standard" && granularity !== "DAILY") continue;
+        instances.push({ id: inst.id, processingDate, reportId: report.id, granularity, name, source });
       }
     }
   }
@@ -633,7 +750,7 @@ export async function ingestAscAnalyticsForApp(
       }
       const declared = segments.items.reduce((sum, seg) => sum + (Number(seg.attributes?.sizeInBytes) || 0), 0);
       if (declared > budget.maxInstanceBytes) throw new AscIngestError("segment_bytes_limit");
-      const agg = new ReportAggregator(inst.mapping);
+      const agg = inst.source.kind === "standard" ? new ReportAggregator(inst.source.mapping) : new BreakdownAggregator(inst.source.report);
       try {
         for (const segment of segments.items) {
           const url = segment.attributes?.url;
@@ -643,55 +760,30 @@ export async function ingestAscAnalyticsForApp(
       } finally {
         runChars += meter.text;
       }
-      const rows = [...agg.values].map(([key, value]) => {
-        const [date, metric, territory] = key.split("\t");
-        return { d: date, m: metric, t: territory, v: value };
-      });
       const warnings = agg.warningList();
-      const blocking = warnings.find((w) => blockingWarning(w, inst.mapping));
+      const blocking = agg instanceof ReportAggregator
+        ? warnings.find((w) => blockingWarning(w, agg.report))
+        : agg.blocking();
       const status = blocking ? "incomplete" : "complete";
       const lastError = blocking ? `${blocking.code}${blocking.column ? `:${blocking.column}` : ""}` : null;
-      const totals = new Map<string, { d: string; m: string; v: number }>();
-      for (const r of rows) {
-        const key = `${r.d}\t${r.m}`;
-        const t = totals.get(key) ?? { d: r.d!, m: r.m!, v: 0 };
-        t.v += r.v;
-        totals.set(key, t);
-      }
-      const statements = [
-        env.DB.prepare("DELETE FROM asc_analytics_daily WHERE app_id = ?1 AND instance_id = ?2").bind(appId, inst.id),
-        env.DB.prepare("DELETE FROM asc_analytics_daily_totals WHERE app_id = ?1 AND instance_id = ?2").bind(appId, inst.id),
-      ];
-      const totalRows = [...totals.values()];
-      for (let i = 0; i < totalRows.length; i += INSERT_CHUNK) {
-        statements.push(env.DB.prepare(
-          `INSERT INTO asc_analytics_daily_totals (app_id, instance_id, report_name, processing_date, date, metric, value)
-           SELECT ?1, ?2, ?3, ?4, json_extract(j.value, '$.d'), json_extract(j.value, '$.m'), json_extract(j.value, '$.v')
-           FROM json_each(?5) j`,
-        ).bind(appId, inst.id, inst.mapping.name, inst.processingDate, JSON.stringify(totalRows.slice(i, i + INSERT_CHUNK))));
-      }
-      for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
-        statements.push(env.DB.prepare(
-          `INSERT INTO asc_analytics_daily (app_id, instance_id, report_name, processing_date, date, metric, dimension_key, value)
-           SELECT ?1, ?2, ?3, ?4, json_extract(j.value, '$.d'), json_extract(j.value, '$.m'),
-                  json_extract(j.value, '$.t'), json_extract(j.value, '$.v')
-           FROM json_each(?5) j`,
-        ).bind(appId, inst.id, inst.mapping.name, inst.processingDate, JSON.stringify(rows.slice(i, i + INSERT_CHUNK))));
-      }
+      const statements = agg instanceof ReportAggregator
+        ? standardStatements(env.DB, appId, inst, agg)
+        : breakdownStatements(env.DB, appId, inst, agg);
+      const rowCount = agg.values.size;
       // Partial rows of an incomplete instance are kept (and shown with its warning);
       // the next attempt replaces them.
       statements.push(env.DB.prepare(
         `INSERT INTO asc_analytics_instances (app_id, instance_id, report_id, report_name, granularity, processing_date,
            segment_count, row_count, warnings_json, processed_at, status, attempts, last_error, next_attempt_at)
-         VALUES (?1, ?2, ?3, ?4, 'DAILY', ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12)
+         VALUES (?1, ?2, ?3, ?4, ?13, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12)
          ON CONFLICT(app_id, instance_id) DO UPDATE SET
            processing_date = excluded.processing_date, segment_count = excluded.segment_count,
            row_count = excluded.row_count, warnings_json = excluded.warnings_json, processed_at = excluded.processed_at,
            status = excluded.status, attempts = asc_analytics_instances.attempts + 1,
            last_error = excluded.last_error, next_attempt_at = excluded.next_attempt_at
          WHERE asc_analytics_instances.status <> 'complete'`,
-      ).bind(appId, inst.id, inst.reportId, inst.mapping.name, inst.processingDate, segments.items.length, agg.rows,
-        JSON.stringify(warnings), now, status, lastError, blocking ? now + INSTANCE_RETRY_MS : null));
+      ).bind(appId, inst.id, inst.reportId, inst.name, inst.processingDate, segments.items.length, agg.rows,
+        JSON.stringify(warnings), now, status, lastError, blocking ? now + INSTANCE_RETRY_MS : null, inst.granularity));
       await env.DB.batch(statements);
       if (blocking) {
         summary.instances_incomplete.push({ instance_id: inst.id, code: lastError ?? blocking.code });
@@ -699,8 +791,8 @@ export async function ingestAscAnalyticsForApp(
       } else {
         summary.instances_processed++;
       }
-      summary.rows_written += rows.length;
-      for (const w of warnings) summary.warnings.push({ instance_id: inst.id, report_name: inst.mapping.name, ...w });
+      summary.rows_written += rowCount;
+      for (const w of warnings) summary.warnings.push({ instance_id: inst.id, report_name: inst.name, ...w });
     } catch (err) {
       const code = errorCode(err);
       const host = err instanceof AscIngestError && err.host ? err.host : undefined;
@@ -714,19 +806,77 @@ export async function ingestAscAnalyticsForApp(
       await env.DB.prepare(
         `INSERT INTO asc_analytics_instances (app_id, instance_id, report_id, report_name, granularity, processing_date,
            processed_at, status, attempts, last_error, next_attempt_at)
-         VALUES (?1, ?2, ?3, ?4, 'DAILY', ?5, ?6, ?9, 1, ?7, ?8)
+         VALUES (?1, ?2, ?3, ?4, ?10, ?5, ?6, ?9, 1, ?7, ?8)
          ON CONFLICT(app_id, instance_id) DO UPDATE SET
            status = CASE WHEN ?9 = 'over_limit' THEN 'over_limit'
                          WHEN asc_analytics_instances.status = 'incomplete' THEN 'incomplete' ELSE 'failed' END,
            attempts = asc_analytics_instances.attempts + 1,
            last_error = excluded.last_error, next_attempt_at = excluded.next_attempt_at
          WHERE asc_analytics_instances.status <> 'complete'`,
-      ).bind(appId, inst.id, inst.reportId, inst.mapping.name, inst.processingDate, now, code, now + INSTANCE_RETRY_MS,
-        overLimit ? "over_limit" : "failed")
+      ).bind(appId, inst.id, inst.reportId, inst.name, inst.processingDate, now, code, now + INSTANCE_RETRY_MS,
+        overLimit ? "over_limit" : "failed", inst.granularity)
         .run().catch(() => undefined);
     }
   }
   return summary;
+}
+
+type InstanceRef = { id: string; processingDate: string; name: string; granularity: AscGranularity };
+
+/** Replace one standard instance's rows in the daily tables. */
+function standardStatements(db: D1Database, appId: string, inst: InstanceRef, agg: ReportAggregator): D1PreparedStatement[] {
+  const rows = [...agg.values].map(([key, value]) => {
+    const [date, metric, territory] = key.split("\t");
+    return { d: date, m: metric, t: territory, v: value };
+  });
+  const totals = new Map<string, { d: string; m: string; v: number }>();
+  for (const r of rows) {
+    const key = `${r.d}\t${r.m}`;
+    const t = totals.get(key) ?? { d: r.d!, m: r.m!, v: 0 };
+    t.v += r.v;
+    totals.set(key, t);
+  }
+  const statements = [
+    db.prepare("DELETE FROM asc_analytics_daily WHERE app_id = ?1 AND instance_id = ?2").bind(appId, inst.id),
+    db.prepare("DELETE FROM asc_analytics_daily_totals WHERE app_id = ?1 AND instance_id = ?2").bind(appId, inst.id),
+  ];
+  const totalRows = [...totals.values()];
+  for (let i = 0; i < totalRows.length; i += INSERT_CHUNK) {
+    statements.push(db.prepare(
+      `INSERT INTO asc_analytics_daily_totals (app_id, instance_id, report_name, processing_date, date, metric, value)
+       SELECT ?1, ?2, ?3, ?4, json_extract(j.value, '$.d'), json_extract(j.value, '$.m'), json_extract(j.value, '$.v')
+       FROM json_each(?5) j`,
+    ).bind(appId, inst.id, inst.name, inst.processingDate, JSON.stringify(totalRows.slice(i, i + INSERT_CHUNK))));
+  }
+  for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
+    statements.push(db.prepare(
+      `INSERT INTO asc_analytics_daily (app_id, instance_id, report_name, processing_date, date, metric, dimension_key, value)
+       SELECT ?1, ?2, ?3, ?4, json_extract(j.value, '$.d'), json_extract(j.value, '$.m'),
+              json_extract(j.value, '$.t'), json_extract(j.value, '$.v')
+       FROM json_each(?5) j`,
+    ).bind(appId, inst.id, inst.name, inst.processingDate, JSON.stringify(rows.slice(i, i + INSERT_CHUNK))));
+  }
+  return statements;
+}
+
+/** Replace one Detailed instance's rows in asc_analytics_breakdown. */
+function breakdownStatements(db: D1Database, appId: string, inst: InstanceRef, agg: BreakdownAggregator): D1PreparedStatement[] {
+  const rows = agg.rowList();
+  const statements = [
+    db.prepare("DELETE FROM asc_analytics_breakdown WHERE app_id = ?1 AND instance_id = ?2").bind(appId, inst.id),
+  ];
+  const dims = DIMENSION_KEYS.join(", ");
+  const dimValues = DIMENSION_KEYS.map((k) => `json_extract(j.value, '$.${k}')`).join(", ");
+  for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
+    statements.push(db.prepare(
+      `INSERT INTO asc_analytics_breakdown (app_id, instance_id, report_name, granularity, processing_date, date,
+         event, detail, ${dims}, counts, unique_counts)
+       SELECT ?1, ?2, ?3, ?4, ?5, json_extract(j.value, '$.d'), json_extract(j.value, '$.e'), json_extract(j.value, '$.x'),
+              ${dimValues}, json_extract(j.value, '$.c'), json_extract(j.value, '$.u')
+       FROM json_each(?6) j`,
+    ).bind(appId, inst.id, inst.name, inst.granularity, inst.processingDate, JSON.stringify(rows.slice(i, i + INSERT_CHUNK))));
+  }
+  return statements;
 }
 
 const RUN_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -810,39 +960,119 @@ FROM winners w
 JOIN asc_analytics_daily d ON d.app_id = ?1 AND d.instance_id = w.instance_id AND d.date = w.date
 GROUP BY d.dimension_key, d.metric`;
 
+// ---------- Reading the Detailed reports ----------
+
+/** Columns a breakdown query can group by or filter on. */
+export const ASC_BREAKDOWN_GROUPS = ["date", "event", "detail", ...DIMENSION_KEYS] as const;
+export type AscBreakdownGroup = (typeof ASC_BREAKDOWN_GROUPS)[number];
+
+export type AscBreakdownQuery = {
+  report: AscBreakdownReport["key"];
+  granularity: AscGranularity;
+  /** First and last period start date (YYYY-MM-DD, both inclusive). */
+  from: string;
+  to: string;
+  by: AscBreakdownGroup[];
+  /** Keep only rows whose column equals one of the values (event and detail compare lower-cased). */
+  where: Partial<Record<AscBreakdownGroup, string[]>>;
+  limit: number;
+};
+
+export type AscBreakdownRow = Partial<Record<AscBreakdownGroup, string>> & { counts: number; unique_counts: number | null };
+
+export const ASC_BREAKDOWN_NOTE =
+  "From App Store Connect Detailed analytics reports. Apple drops rows below its privacy thresholds, more strictly in " +
+  "DAILY than in WEEKLY or MONTHLY reports and more strictly than App Store Connect's own pages, so every figure is a " +
+  "lower bound. date is the first day of each period. unique_counts adds up Apple's per-row unique counts, so one " +
+  "device can count more than once.";
+
 /**
- * First-time downloads and redownloads per App Store campaign token over a
- * date range (both inclusive), from the detailed downloads report, one
- * winning instance per date. ?1 = app id, ?2 = first date, ?3 = last date.
+ * Detailed report rows grouped by the requested columns, one winning instance
+ * per (report, granularity, date). Column names come only from the fixed
+ * ASC_BREAKDOWN_GROUPS list; every value is bound.
  */
-export const ASC_BY_CAMPAIGN_SQL = `WITH winners AS (
+export async function queryAscBreakdown(db: D1Database, appId: string, q: AscBreakdownQuery) {
+  const report = ASC_BREAKDOWN_REPORTS.find((r) => r.key === q.report);
+  if (!report) throw new Error(`unknown report ${q.report}`);
+  const by = ASC_BREAKDOWN_GROUPS.filter((g) => q.by.includes(g));
+  const params: unknown[] = [appId, report.name, q.granularity, q.from, q.to];
+  const filters: string[] = [];
+  for (const g of ASC_BREAKDOWN_GROUPS) {
+    const values = q.where[g];
+    if (!values?.length) continue;
+    const lower = g === "event" || g === "detail";
+    const marks = values.map((v) => {
+      params.push(lower ? v.toLowerCase() : v);
+      return `?${params.length}`;
+    });
+    filters.push(`b.${g} IN (${marks.join(", ")})`);
+  }
+  params.push(q.limit + 1);
+  const cols = by.map((g) => `b.${g} AS ${g}`);
+  const sql = `WITH winners AS (
   SELECT date, instance_id FROM (
     SELECT date, instance_id,
            ROW_NUMBER() OVER (PARTITION BY date ORDER BY processing_date DESC, instance_id DESC) AS rn
-    FROM (SELECT DISTINCT date, instance_id, processing_date
-          FROM asc_analytics_daily_totals
-          WHERE app_id = ?1 AND report_name = 'App Downloads Detailed' AND date >= ?2 AND date <= ?3))
+    FROM (SELECT DISTINCT date, instance_id, processing_date FROM asc_analytics_breakdown
+          WHERE app_id = ?1 AND report_name = ?2 AND granularity = ?3 AND date >= ?4 AND date <= ?5))
   WHERE rn = 1
 )
-SELECT d.dimension_key AS campaign, d.metric AS metric, SUM(d.value) AS value
+SELECT ${[...cols, "SUM(b.counts) AS counts", "SUM(b.unique_counts) AS unique_counts"].join(", ")}
 FROM winners w
-JOIN asc_analytics_daily d ON d.app_id = ?1 AND d.instance_id = w.instance_id AND d.date = w.date
-WHERE d.metric IN ('campaign_downloads_first_time', 'campaign_downloads_redownload')
-GROUP BY d.dimension_key, d.metric`;
+JOIN asc_analytics_breakdown b ON b.app_id = ?1 AND b.instance_id = w.instance_id AND b.date = w.date
+${filters.length ? `WHERE ${filters.join(" AND ")}` : ""}
+${by.length ? `GROUP BY ${by.map((g) => `b.${g}`).join(", ")}` : ""}
+ORDER BY counts DESC${by.map((g) => `, ${g}`).join("")}
+LIMIT ?${params.length}`;
+  const [{ results }, periods] = await Promise.all([
+    db.prepare(sql).bind(...params).all<Record<string, unknown>>(),
+    db.prepare(`SELECT DISTINCT date FROM asc_analytics_breakdown
+      WHERE app_id = ?1 AND report_name = ?2 AND granularity = ?3 AND date >= ?4 AND date <= ?5 ORDER BY date`)
+      .bind(appId, report.name, q.granularity, q.from, q.to).all<{ date: string }>(),
+  ]);
+  const rows: AscBreakdownRow[] = results.slice(0, q.limit).map((r) => {
+    const row: AscBreakdownRow = { counts: Number(r.counts ?? 0), unique_counts: r.unique_counts == null ? null : Number(r.unique_counts) };
+    for (const g of by) row[g] = String(r[g] ?? "");
+    return row;
+  });
+  return {
+    report: report.key,
+    report_name: report.name,
+    granularity: q.granularity,
+    from: q.from,
+    to: q.to,
+    by,
+    where: q.where,
+    /** Period start dates that have data in the range. */
+    periods: periods.results.map((p) => p.date),
+    rows,
+    truncated: results.length > q.limit,
+    note: ASC_BREAKDOWN_NOTE,
+  };
+}
 
 /** campaign '' = downloads Apple reported with no campaign token. */
 export type AscCampaignRow = { campaign: string; downloads_first_time: number; downloads_redownload: number };
 
-/** Downloads per campaign token, most first-time downloads first. */
+/** `stores.app_store.by_campaign` reads WEEKLY instances: the daily ones lose most campaign rows. */
+export const ASC_CAMPAIGN_GRANULARITY: AscGranularity = "WEEKLY";
+
+/**
+ * Downloads per campaign token from the WEEKLY detailed downloads report, for
+ * weeks starting within the range, most first-time downloads first.
+ */
 export async function queryAscAnalyticsByCampaign(db: D1Database, appId: string, sinceDate: string, untilDate: string): Promise<AscCampaignRow[]> {
-  const { results } = await db.prepare(ASC_BY_CAMPAIGN_SQL).bind(appId, sinceDate, untilDate)
-    .all<{ campaign: string; metric: string; value: number }>();
+  const result = await queryAscBreakdown(db, appId, {
+    report: "downloads", granularity: ASC_CAMPAIGN_GRANULARITY, from: sinceDate, to: untilDate,
+    by: ["campaign", "event"], where: { event: ["first-time download", "redownload"] }, limit: 1000,
+  });
   const rows = new Map<string, AscCampaignRow>();
-  for (const r of results) {
-    const row = rows.get(r.campaign) ?? { campaign: r.campaign, downloads_first_time: 0, downloads_redownload: 0 };
-    if (r.metric === "campaign_downloads_first_time") row.downloads_first_time += Number(r.value);
-    else row.downloads_redownload += Number(r.value);
-    rows.set(r.campaign, row);
+  for (const r of result.rows) {
+    const campaign = r.campaign ?? "";
+    const row = rows.get(campaign) ?? { campaign, downloads_first_time: 0, downloads_redownload: 0 };
+    if (r.event === "first-time download") row.downloads_first_time += r.counts;
+    else row.downloads_redownload += r.counts;
+    rows.set(campaign, row);
   }
   return [...rows.values()].sort((a, b) => b.downloads_first_time - a.downloads_first_time || a.campaign.localeCompare(b.campaign));
 }

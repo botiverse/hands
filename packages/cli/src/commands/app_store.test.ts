@@ -382,3 +382,48 @@ describe("hands app-store api", () => {
     await expect(buildAscApiCall("patch", "/v1/apps/1", '{"a":1}')).resolves.toEqual({ method: "PATCH", path: "/v1/apps/1", body: { a: 1 } });
   });
 });
+
+describe("app-store analytics", () => {
+  it("builds the breakdown query; --where column=value repeats and unknown columns fail before any call", async () => {
+    const { buildAnalyticsQuery } = await import("./app_store.js");
+    const q = buildAnalyticsQuery({ report: "engagement", granularity: "monthly", by: "campaign,device", event: ["page view", "tap"],
+      where: ["campaign=website_download", "Campaign=(none)", "source_info=a=b"], from: "2026-11-01" });
+    expect(q.toString()).toBe("report=engagement&granularity=monthly&from=2026-11-01&by=campaign%2Cdevice&event=page+view&event=tap" +
+      "&campaign=website_download&campaign=%28none%29&source_info=a%3Db");
+    expect(() => buildAnalyticsQuery({ where: ["app_version=1.0"] })).toThrow(/--where expects column=value/);
+    expect(() => buildAnalyticsQuery({ where: ["website_download"] })).toThrow(/--where expects column=value/);
+  });
+
+  it("calls the breakdown endpoint with every option", async () => {
+    const reply = { report: "downloads", report_name: "App Downloads Detailed", granularity: "monthly", from: "2026-11-01", to: "2026-11-30",
+      by: ["campaign"], where: { event: ["redownload"] }, periods: ["2026-11-01"], rows: [{ campaign: "website_download", counts: 3, unique_counts: null }], truncated: false, note: "n" };
+    const { calls, out } = await run(["app-store", "analytics", APP_ID, "--granularity", "monthly", "--event", "redownload", "--where", "campaign=website_download", "--from", "2026-11-01"], () => reply);
+    expect(calls).toEqual([{ method: "GET", path: `/api/apps/${APP_ID}/stats/app-store/breakdown?report=downloads&granularity=monthly&from=2026-11-01&by=campaign&limit=100&event=redownload&campaign=website_download`, body: undefined, query: undefined }]);
+    expect(out.join("\n")).toContain("website_download       3");
+    const json = await run(["--json", "app-store", "analytics", APP_ID], () => reply);
+    expect(JSON.parse(json.out.join("\n"))).toEqual(reply);
+  });
+
+  it("prints an aligned table with (none) for Apple's empty values, periods and the note", async () => {
+    const { formatAnalytics } = await import("./app_store.js");
+    const out = formatAnalytics({
+      report: "engagement", report_name: "App Store Discovery and Engagement Detailed", granularity: "weekly", from: "2026-11-01", to: "2026-11-30",
+      by: ["event", "campaign"], where: { campaign: ["website_download", ""] }, periods: ["2026-11-09"], truncated: true, note: "Lower bounds.",
+      rows: [
+        { event: "page view", campaign: "website_download", counts: 14, unique_counts: 12 },
+        { event: "tap", campaign: "", counts: 4, unique_counts: null },
+      ],
+    });
+    expect(out.split("\n")).toEqual([
+      "App Store Discovery and Engagement Detailed, weekly, periods starting 2026-11-01..2026-11-30; campaign=website_download|(none)",
+      "event      campaign          counts  unique_counts",
+      "page view  website_download      14             12",
+      "tap        (none)                 4              -",
+      "(more rows: raise --limit)",
+      "Periods with data: 2026-11-09",
+      "Note: Lower bounds.",
+    ]);
+    expect(formatAnalytics({ report: "downloads", report_name: "App Downloads Detailed", granularity: "daily", from: "a", to: "b", by: ["campaign"],
+      where: {}, periods: [], rows: [], truncated: false, note: "n" })).toMatch(/No rows .*\nPeriods with data: none/);
+  });
+});

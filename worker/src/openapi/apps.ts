@@ -252,6 +252,35 @@ export function registerAppRoutes(): RouteConfigList {
 
   routes.push({
     method: "get",
+    path: "/api/apps/{appId}/stats/app-store/breakdown",
+    tags: ["Analytics"],
+    summary: "Break down App Store Detailed analytics reports by campaign, source, device or territory",
+    description:
+      "Groups the App Store Connect Detailed reports Hands ingested (downloads, discovery and engagement, installation and deletion) by any of date, event, detail, campaign, source_type, source_info, page_type, device and territory, one winning report instance per period. Filter a column by repeating it as a query parameter (`(none)` matches Apple's empty value). Without an event filter, downloads counts first-time downloads and the other reports group by event. Apple drops rows below its privacy thresholds, most in daily instances, so every figure is a lower bound.",
+    security: auth,
+    request: {
+      params: AppIdParam,
+      query: z.object({
+        report: z.enum(["downloads", "engagement", "installs"]).optional().openapi({ param: { name: "report", in: "query" }, example: "downloads" }),
+        granularity: z.enum(["daily", "weekly", "monthly"]).optional().openapi({ param: { name: "granularity", in: "query" }, example: "weekly" }),
+        from: z.string().optional().openapi({ param: { name: "from", in: "query" }, example: "2026-11-01" }),
+        to: z.string().optional().openapi({ param: { name: "to", in: "query" }, example: "2026-11-30" }),
+        by: z.string().optional().openapi({ param: { name: "by", in: "query" }, example: "campaign,device" }),
+        event: z.string().optional().openapi({ param: { name: "event", in: "query" }, example: "first-time download" }),
+        campaign: z.string().optional().openapi({ param: { name: "campaign", in: "query" }, example: "website_download" }),
+        limit: z.coerce.number().int().min(1).max(1000).optional().openapi({ param: { name: "limit", in: "query" }, example: 100 }),
+      }),
+    },
+    responses: {
+      200: success("Grouped Detailed report rows with the periods that have data.", GenericObject),
+      400: error("Unknown report, granularity, column or an invalid range."),
+      403: error("Current principal cannot view analytics for the app."),
+      404: error("App was not found."),
+    },
+  });
+
+  routes.push({
+    method: "get",
     path: "/api/apps/{appId}/client-key",
     tags: ["Apps"],
     summary: "Read the app public client key",
