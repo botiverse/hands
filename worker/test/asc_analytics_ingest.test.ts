@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
+import { OpenAPIHono } from "@hono/zod-openapi";
+import { registerAppRoutes } from "../src/openapi/apps";
 import { exportPKCS8, generateKeyPair } from "jose";
 import { storeAscCredentials } from "../src/lib/asc_credentials";
 import { requireAppRole } from "../src/lib/permissions";
@@ -874,6 +876,17 @@ describe("App Store Detailed reports (breakdown)", () => {
     expect(empty).toMatchObject({ rows: [], periods: [] });
     expect((await queryAscBreakdown(h.env.DB, "app", { report: "downloads", granularity: "WEEKLY", from: "2026-11-01", to: "2026-11-30",
       by: [], where: { event: ["redownload"] }, limit: 10 })).rows).toEqual([{ counts: 2, unique_counts: null }]);
+  });
+
+  it("the published query schema accepts a filter column repeated, as the CLI sends it", async () => {
+    const cfg = registerAppRoutes().find((r) => r.path === "/api/apps/{appId}/stats/app-store/breakdown")!;
+    const app = new OpenAPIHono();
+    app.openapi(cfg as any, ((c: any) => c.json({ ok: true })) as any);
+    const columns = ["date", "event", "detail", "campaign", "source_type", "source_info", "page_type", "device", "territory"];
+    for (const column of columns) {
+      const res = await app.request(`/api/apps/x/stats/app-store/breakdown?${column}=a&${column}=b,c&limit=5`);
+      expect(res.status, column).toBe(200);
+    }
   });
 
   it("rejects unknown reports, granularities and columns", async () => {

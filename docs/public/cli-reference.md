@@ -1946,7 +1946,10 @@ hands app-store analytics raft-ios --by date,campaign,device --event redownload
 more than once. Apple drops rows below its privacy thresholds, more strictly in
 daily instances than in weekly or monthly ones and more strictly than App Store
 Connect's own pages: every figure is a lower bound, and a small campaign may
-appear only in the weekly or monthly report. Weekly instances arrive a few days
+appear only in the weekly or monthly report. Apple also files later update downloads
+(`auto-update`, `manual update`) under the campaign that first brought the
+device, so `--by campaign,event` with no `--event` filter is the widest view of
+a campaign. Weekly instances arrive a few days
 after each week, monthly ones after each month. The same data is at
 `GET /api/apps/<appId>/stats/app-store/breakdown` with the option names as query
 parameters (one parameter per filtered column, e.g. `campaign=website_download`).

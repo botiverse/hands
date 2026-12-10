@@ -1224,7 +1224,7 @@ hands app-store analytics raft-ios --by date,campaign,device --event redownload
 | `--from` / `--to` | 第一个和最后一个周期的起始日期；默认是到今天为止的 90 天 |
 | `--limit` | 返回行数，1-1000（默认 100） |
 
-`date` 是每个周期（日、周或月）的第一天。`detail` 是 Engagement Type（`engagement`）或 Download Type（`installs`）。`unique_counts` 是苹果每行唯一数的合计，同一台设备可能被算多次。苹果会去掉低于隐私门槛的行，日报比周报、月报更严格，也比 App Store Connect 网页更严格：所有数字都是下限，小的营销活动可能只出现在周报或月报里。周报在每周结束几天后生成，月报在每月结束后生成。同样的数据也可以通过 `GET /api/apps/<appId>/stats/app-store/breakdown` 获取，查询参数与选项同名（每个要筛选的列一个参数，如 `campaign=website_download`）。
+`date` 是每个周期（日、周或月）的第一天。`detail` 是 Engagement Type（`engagement`）或 Download Type（`installs`）。`unique_counts` 是苹果每行唯一数的合计，同一台设备可能被算多次。苹果会去掉低于隐私门槛的行，日报比周报、月报更严格，也比 App Store Connect 网页更严格：所有数字都是下限，小的营销活动可能只出现在周报或月报里。苹果还会把之后的更新下载（`auto-update`、`manual update`）记到当初带来这台设备的营销活动上，所以要最全面地看一个营销活动，可以用 `--by campaign,event` 且不加 `--event`。周报在每周结束几天后生成，月报在每月结束后生成。同样的数据也可以通过 `GET /api/apps/<appId>/stats/app-store/breakdown` 获取，查询参数与选项同名（每个要筛选的列一个参数，如 `campaign=website_download`）。
 
 
 ### App Store 分析报表
