@@ -34,6 +34,15 @@ export const ASC_ANALYTICS_METRICS = [
 ] as const;
 export type AscAnalyticsMetric = (typeof ASC_ANALYTICS_METRICS)[number];
 
+/**
+ * Metrics stored only per campaign, from the detailed downloads report. They
+ * repeat downloads already counted by the standard report, so they are kept
+ * under their own names and never added into the daily totals.
+ */
+export const ASC_CAMPAIGN_METRICS = ["campaign_downloads_first_time", "campaign_downloads_redownload"] as const;
+export type AscCampaignMetric = (typeof ASC_CAMPAIGN_METRICS)[number];
+type AscStoredMetric = AscAnalyticsMetric | AscCampaignMetric;
+
 /** Shown with every App Store analytics number in the API and CLI. */
 export const ASC_ANALYTICS_NOTE =
   "From App Store Connect Analytics Reports. App usage numbers (installations, deletions, sessions, active devices) " +
@@ -50,19 +59,24 @@ export const ASC_ANALYTICS_NOTE =
 type Names = readonly [string, ...string[]];
 type ValueColumnsMapping = {
   kind: "value_columns";
-  columns: Array<{ metric: AscAnalyticsMetric; names: Names }>;
+  columns: Array<{ metric: AscStoredMetric; names: Names }>;
 };
 type ClassifiedMapping = {
   kind: "classified";
   classifier: Names;
   count: Names;
   /** Lower-cased classifier value → metric; null means a known value Hands does not count. */
-  values: Record<string, AscAnalyticsMetric | null>;
+  values: Record<string, AscStoredMetric | null>;
 };
 export type AscReportMapping = {
   name: string;
   date: Names;
   territory: Names;
+  /**
+   * Breakdown column stored as dimension_key instead of Territory. Unlike
+   * Territory it is required: without it the report has nothing to add.
+   */
+  dimension?: Names;
   mapping: ValueColumnsMapping | ClassifiedMapping;
 };
 
@@ -78,6 +92,27 @@ export const ASC_ANALYTICS_REPORTS: AscReportMapping[] = [
       values: {
         "first-time download": "downloads_first_time",
         redownload: "downloads_redownload",
+        "auto-update": null,
+        "manual update": null,
+        restore: null,
+      },
+    },
+  },
+  {
+    // Only for its Campaign column (the `ct` token on App Store links). Apple
+    // applies extra privacy measures to detailed reports, so small campaigns
+    // may be missing entirely.
+    name: "App Downloads Detailed",
+    date: ["Date"],
+    territory: ["Territory"],
+    dimension: ["Campaign"],
+    mapping: {
+      kind: "classified",
+      classifier: ["Download Type"],
+      count: ["Counts", "Count"],
+      values: {
+        "first-time download": "campaign_downloads_first_time",
+        redownload: "campaign_downloads_redownload",
         "auto-update": null,
         "manual update": null,
         restore: null,
@@ -162,9 +197,13 @@ export class ReportAggregator {
       this.warn({ code: "missing_column", column: r.date[0] });
       return null;
     }
-    const territoryIdx = findColumn(header, r.territory);
-    if (territoryIdx < 0) this.warn({ code: "missing_column", column: r.territory[0] });
-    const add = (date: string, metric: AscAnalyticsMetric, territory: string, raw: string) => {
+    const dimension = r.dimension ?? r.territory;
+    const territoryIdx = findColumn(header, dimension);
+    if (territoryIdx < 0) {
+      this.warn({ code: "missing_column", column: dimension[0] });
+      if (r.dimension) return null;
+    }
+    const add = (date: string, metric: AscStoredMetric, territory: string, raw: string) => {
       const n = Number(raw.replace(/,/g, ""));
       if (raw === "" || !Number.isFinite(n)) {
         this.invalidRows++;
@@ -487,6 +526,7 @@ export const INSTANCE_RETRY_MS = 6 * 60 * 60 * 1000;
 export function blockingWarning(w: IngestWarning, mapping: AscReportMapping): boolean {
   if (w.code === "unmapped_value") return true;
   if (w.code !== "missing_column") return false;
+  if (mapping.dimension) return true;
   const territory = mapping.territory.map((n) => n.toLowerCase());
   return !territory.includes((w.column ?? "").toLowerCase());
 }
@@ -769,6 +809,43 @@ SELECT d.dimension_key AS territory, d.metric AS metric, SUM(d.value) AS value
 FROM winners w
 JOIN asc_analytics_daily d ON d.app_id = ?1 AND d.instance_id = w.instance_id AND d.date = w.date
 GROUP BY d.dimension_key, d.metric`;
+
+/**
+ * First-time downloads and redownloads per App Store campaign token over a
+ * date range (both inclusive), from the detailed downloads report, one
+ * winning instance per date. ?1 = app id, ?2 = first date, ?3 = last date.
+ */
+export const ASC_BY_CAMPAIGN_SQL = `WITH winners AS (
+  SELECT date, instance_id FROM (
+    SELECT date, instance_id,
+           ROW_NUMBER() OVER (PARTITION BY date ORDER BY processing_date DESC, instance_id DESC) AS rn
+    FROM (SELECT DISTINCT date, instance_id, processing_date
+          FROM asc_analytics_daily_totals
+          WHERE app_id = ?1 AND report_name = 'App Downloads Detailed' AND date >= ?2 AND date <= ?3))
+  WHERE rn = 1
+)
+SELECT d.dimension_key AS campaign, d.metric AS metric, SUM(d.value) AS value
+FROM winners w
+JOIN asc_analytics_daily d ON d.app_id = ?1 AND d.instance_id = w.instance_id AND d.date = w.date
+WHERE d.metric IN ('campaign_downloads_first_time', 'campaign_downloads_redownload')
+GROUP BY d.dimension_key, d.metric`;
+
+/** campaign '' = downloads Apple reported with no campaign token. */
+export type AscCampaignRow = { campaign: string; downloads_first_time: number; downloads_redownload: number };
+
+/** Downloads per campaign token, most first-time downloads first. */
+export async function queryAscAnalyticsByCampaign(db: D1Database, appId: string, sinceDate: string, untilDate: string): Promise<AscCampaignRow[]> {
+  const { results } = await db.prepare(ASC_BY_CAMPAIGN_SQL).bind(appId, sinceDate, untilDate)
+    .all<{ campaign: string; metric: string; value: number }>();
+  const rows = new Map<string, AscCampaignRow>();
+  for (const r of results) {
+    const row = rows.get(r.campaign) ?? { campaign: r.campaign, downloads_first_time: 0, downloads_redownload: 0 };
+    if (r.metric === "campaign_downloads_first_time") row.downloads_first_time += Number(r.value);
+    else row.downloads_redownload += Number(r.value);
+    rows.set(r.campaign, row);
+  }
+  return [...rows.values()].sort((a, b) => b.downloads_first_time - a.downloads_first_time || a.campaign.localeCompare(b.campaign));
+}
 
 export type AscTerritoryRow = { territory: string } & Partial<Record<AscAnalyticsMetric, number>>;
 

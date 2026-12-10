@@ -15,6 +15,7 @@ import {
   ingestAscAnalyticsForApp,
   parseTsvStream,
   pollAscAnalytics,
+  queryAscAnalyticsByCampaign,
   queryAscAnalyticsByTerritory,
   queryAscAnalyticsDaily,
   SCHEDULED_BUDGET,
@@ -751,5 +752,74 @@ describe("scheduled ingest and routes", () => {
     expect(body.stores.app_store.totals).toMatchObject({ downloads_first_time: 7, downloads_redownload: 3, installations: 6, deletions: 1 });
     expect(body.stores.app_store.analytics_note).toMatch(/privacy thresholds/);
     expect(body.stores.app_store.analytics_ingest).toMatchObject({ instances_processed: 5 });
+  });
+});
+
+describe("App Store downloads by campaign", () => {
+  const DETAIL_HEADER = ["Date", "App Name", "App Apple Identifier", "Download Type", "App Version", "Device", "Platform Version",
+    "Source Type", "Source Info", "Campaign", "Page Type", "Page Title", "Pre-Order", "Territory", "Counts"];
+  const row = (date: string, type: string, campaign: string, territory: string, count: string) =>
+    [date, "Raft", "1", type, "1.0", "iPhone", "iOS 26", "Web referrer", "raft.build", campaign, "Product page", "", "", territory, count];
+  function campaignWorld(detailed: string, older?: string): World {
+    const w = world();
+    w.requests = ["req-ongoing"];
+    w.reports["req-ongoing"] = [{ id: "r-dl", name: "App Downloads Standard" }, { id: "r-dl-detail", name: "App Downloads Detailed" }];
+    w.instances["r-dl-detail"] = [{ id: "i-detail", processingDate: "2026-11-10" }];
+    w.segments["i-detail"] = [`${SEG}/detail.gz`];
+    w.files[`${SEG}/detail.gz`] = detailed;
+    if (older) {
+      w.instances["r-dl-detail"].push({ id: "i-detail-old", processingDate: "2026-11-09" });
+      w.segments["i-detail-old"] = [`${SEG}/detail-old.gz`];
+      w.files[`${SEG}/detail-old.gz`] = older;
+    }
+    return w;
+  }
+
+  it("sums downloads per campaign token across territories, apart from the daily totals", async () => {
+    const h = await harness();
+    apple(campaignWorld(
+      tsv([DETAIL_HEADER,
+        row("2026-11-10", "First-time download", "website_download", "US", "3"),
+        row("2026-11-10", "First-time download", "website_download", "JP", "1"),
+        row("2026-11-10", "First-time download", "website_footer", "US", "1"),
+        row("2026-11-10", "Redownload", "website_download", "US", "2"),
+        row("2026-11-10", "First-time download", "", "US", "2"),
+        row("2026-11-10", "Auto-update", "website_download", "US", "50")]),
+      // An older instance of the same date must not be added on top.
+      tsv([DETAIL_HEADER, row("2026-11-10", "First-time download", "website_download", "US", "100")]),
+    ));
+    const summary = await ingestAscAnalyticsForApp(h.env, "app", BUDGET);
+    expect(summary).toMatchObject({ instances_processed: 3, instances_incomplete: [], instances_failed: [] });
+
+    expect(await queryAscAnalyticsByCampaign(h.env.DB, "app", "2026-11-01", "2026-11-30")).toEqual([
+      { campaign: "website_download", downloads_first_time: 4, downloads_redownload: 2 },
+      { campaign: "", downloads_first_time: 2, downloads_redownload: 0 },
+      { campaign: "website_footer", downloads_first_time: 1, downloads_redownload: 0 },
+    ]);
+    expect(await queryAscAnalyticsByCampaign(h.env.DB, "app", "2026-11-11", "2026-11-30")).toEqual([]);
+    // The standard report alone still drives the daily totals and territories.
+    const daily = await queryAscAnalyticsDaily(h.env.DB, "app", "2026-11-01");
+    expect(daily.totals).toMatchObject({ downloads_first_time: 7, downloads_redownload: 3 });
+    expect((await queryAscAnalyticsByTerritory(h.env.DB, "app", "2026-11-01", "2026-11-30"))
+      .reduce((a, t) => a + (t.downloads_first_time ?? 0), 0)).toBe(7);
+
+    vi.restoreAllMocks();
+    const res = await h.call("/api/apps/app/stats?window_days=365&live=false");
+    const body = await res.json() as any;
+    expect(body.stores.app_store.by_campaign).toEqual([
+      { campaign: "website_download", downloads_first_time: 4, downloads_redownload: 2 },
+      { campaign: "", downloads_first_time: 2, downloads_redownload: 0 },
+      { campaign: "website_footer", downloads_first_time: 1, downloads_redownload: 0 },
+    ]);
+  });
+
+  it("a detailed report without a Campaign column writes nothing and stays retryable", async () => {
+    const h = await harness();
+    apple(campaignWorld(tsv([DL_HEADER, ["2026-11-10", "Raft", "1", "First-time download", "1.0", "iPhone", "iOS 26", "Search", "US", "5"]])));
+    const summary = await ingestAscAnalyticsForApp(h.env, "app", BUDGET, T0);
+    expect(summary.instances_incomplete).toEqual([{ instance_id: "i-detail", code: "missing_column:Campaign" }]);
+    expect(instanceRow(h.sqlite, "i-detail")).toMatchObject({ status: "incomplete" });
+    expect(h.sqlite.prepare("SELECT COUNT(*) AS n FROM asc_analytics_daily WHERE instance_id = 'i-detail'").get()).toEqual({ n: 0 });
+    expect((await queryAscAnalyticsDaily(h.env.DB, "app", "2026-11-01")).totals).toMatchObject({ downloads_first_time: 7 });
   });
 });

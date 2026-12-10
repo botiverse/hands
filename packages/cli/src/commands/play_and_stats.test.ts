@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Command } from "commander";
 import { parseQueryParams, resolvePlayApiBody, registerPlayCommands } from "./play.js";
-import { formatAppStatsReport, formatAppStoreAnalytics, formatDirectDaily, formatGooglePlayReports, formatTerritories, registerStatsCommands } from "./stats.js";
+import { formatAppStatsReport, formatAppStoreAnalytics, formatDirectDaily, formatCampaigns, formatGooglePlayReports, formatTerritories, registerStatsCommands } from "./stats.js";
 
 const APP_ID = "a78f3891-f980-4f48-80d7-2a58e93a99aa";
 
@@ -231,6 +231,10 @@ describe("hands play api & hands stats CLI", () => {
     expect(formatDirectDaily({} as never)).toEqual([]);
     expect(formatTerritories([{ territory: "", downloads_first_time: 9 }, { territory: "JP", downloads_first_time: 4 }]))
       .toEqual(["  - App Store By Territory (first-time downloads): JP 4"]);
+    expect(formatCampaigns([]))
+      .toEqual([]);
+    expect(formatCampaigns([{ campaign: "website_download", downloads_first_time: 4, downloads_redownload: 1 }, { campaign: "", downloads_first_time: 2, downloads_redownload: 0 }]))
+      .toEqual(["  - App Store By Campaign (first-time downloads): website_download 4, (none) 2"]);
   });
 
   it("prints ingested App Store daily metrics, totals, warnings and the privacy note", () => {
