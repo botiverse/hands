@@ -143,7 +143,7 @@ describe("feedback rule matching", () => {
       crash_exit_description: "[UNKNOWN] stop build.raft.app due to o-stop(40)", ...extra });
     expect(ruleMatches(coloros, oppo({}))).toBe(true);
     for (const d of ["[UNKNOWN] stop com.example.preview due to o-stop(2)", "[UNKNOWN] o-kill(40)", "[UNKNOWN] o-kill(4008)",
-      "[UNKNOWN] o-kill(4012)", "[UNKNOWN] o-kill(2)"]) {
+      "[UNKNOWN] o-kill(4012)", "[UNKNOWN] o-kill(2)", "[UNKNOWN] grp(lowmem-qb)[(oplus-recent)]", "[UNKNOWN] grp(nirvana)[(oplus-recent)]"]) {
       expect([d, ruleMatches(coloros, oppo({ crash_exit_description: d }))]).toEqual([d, true]);
     }
     expect(ruleMatches(coloros, oppo({ crash_exit_description: "[UNKNOWN] o-kill(4014)" }))).toBe(false);
@@ -151,6 +151,35 @@ describe("feedback rule matching", () => {
     expect(ruleMatches(coloros, oppo({ crash_exit_importance: 300 }))).toBe(false);
     expect(ruleMatches(coloros, oppo({ device_brand: "Xiaomi", device_manufacturer: "Xiaomi" }))).toBe(false);
     expect(ruleMatches(coloros, oppo({ crash_exit_reason_code: 6 }))).toBe(false);
+
+    const colorosFg = rule("coloros-fg-service-reclaim");
+    for (const d of ["[UNKNOWN] o-kill(4010)", "[UNKNOWN] o-kill(4012)", "[UNKNOWN] o-kill(2006)", "[UNKNOWN] o-kill(4008)", "[UNKNOWN] o-kill(40)"]) {
+      expect([d, ruleMatches(colorosFg, oppo({ crash_exit_importance: 125, crash_exit_description: d }))]).toEqual([d, true]);
+    }
+    expect(ruleMatches(colorosFg, oppo({ crash_exit_importance: 200, crash_exit_description: "[UNKNOWN] o-kill(4010)" }))).toBe(false);
+    expect(ruleMatches(colorosFg, oppo({ crash_exit_importance: 125, crash_foreground: true, crash_exit_description: "[UNKNOWN] o-kill(4010)" }))).toBe(false);
+
+    const oneKey = rule("xiaomi-one-key-clean");
+    const xiaomi = (extra: Record<string, unknown>) => kill({ crash_exit_reason: "other", crash_exit_reason_code: 13, crash_exit_status: 0,
+      crash_exit_importance: 400, crash_foreground: false, device_brand: "Redmi", device_manufacturer: "Xiaomi",
+      crash_exit_description: "OneKeyClean", ...extra });
+    expect(ruleMatches(oneKey, xiaomi({}))).toBe(true);
+    expect(ruleMatches(oneKey, xiaomi({ crash_foreground: true }))).toBe(false);
+    expect(ruleMatches(oneKey, xiaomi({ device_brand: "HUAWEI", device_manufacturer: "HUAWEI" }))).toBe(false);
+
+    const huaweiCamera = rule("huawei-honor-camera-fg-service");
+    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 125, crash_background_duration_ms: 433733,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 435715ms" }))).toBe(true);
+    expect(ruleMatches(huaweiCamera, kill({ crash_exit_reason: "unknown", crash_exit_reason_code: 0, crash_exit_status: 0,
+      crash_exit_importance: 125, crash_background_duration_ms: 1325922,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 1327901ms" }))).toBe(true);
+    // Short or missing background duration (e.g. user opened the camera from inside the app) must not match.
+    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 125, crash_background_duration_ms: 15000,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 15000ms" }))).toBe(false);
+    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 125,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 435715ms" }))).toBe(false);
+    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 100, crash_foreground: true, crash_background_duration_ms: 433733,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 435715ms" }))).toBe(false);
 
     const install = rule("request-install-packages-changed");
     const restart = kill({ crash_exit_reason: "other", crash_exit_reason_code: 13, crash_exit_status: 0, crash_exit_importance: 100,
@@ -189,7 +218,7 @@ describe("feedback rule routes", () => {
     const byId = await (await call("POST", "/r/app/preview", { rule_id: rule.id })).json() as any;
     expect(byId.matched).toBe(2);
     expect(((await (await call("PATCH", `/r/app/${rule.id}`, { enabled: true })).json()) as any).rule.enabled).toBe(true);
-    expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => r.source)).toEqual(["app", "default", "default", "default", "default"]);
+    expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => r.source)).toEqual(["app", "default", "default", "default", "default", "default", "default", "default"]);
     expect((await call("DELETE", `/r/app/${rule.id}`)).status).toBe(200);
     expect((await call("DELETE", `/r/app/${rule.id}`)).status).toBe(404);
     expect(sqlite.prepare("SELECT action FROM audit_logs ORDER BY created_at").all().map((r: any) => r.action))
@@ -203,8 +232,10 @@ describe("feedback rule routes", () => {
     expect((await call("PATCH", "/r/ios/default:xiaomi-swipe-up-clean", { enabled: false })).status).toBe(404);
     const [rule] = ((await (await call("GET", "/r/app")).json()) as any).rules;
     expect(((await (await call("GET", "/r/app")).json()) as any).rules.map((r: any) => [r.id, r.version])).toEqual([
-      ["default:xiaomi-swipe-up-clean", 1], ["default:huawei-honor-lowmem-fg-service", 3],
-      ["default:coloros-background-reclaim", 1], ["default:request-install-packages-changed", 1]]);
+      ["default:xiaomi-swipe-up-clean", 1], ["default:xiaomi-one-key-clean", 1],
+      ["default:huawei-honor-lowmem-fg-service", 4], ["default:huawei-honor-camera-fg-service", 1],
+      ["default:coloros-background-reclaim", 2], ["default:coloros-fg-service-reclaim", 1],
+      ["default:request-install-packages-changed", 1]]);
     expect(rule).toMatchObject({ id: "default:xiaomi-swipe-up-clean", source: "default", version: 1, enabled: true, action: "close",
       category: "user_cleanup", hits: 0, match: { exit_descriptions: ["SwipeUpClean"], device_brands: ["Xiaomi", "Redmi"] } });
     expect((await call("PATCH", "/r/app/default:xiaomi-swipe-up-clean", { name: "x" })).status).toBe(400);

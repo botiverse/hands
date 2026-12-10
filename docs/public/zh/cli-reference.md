@@ -1089,8 +1089,11 @@ hands feedback rules set-category raft-android <rule-id> none
 Hands 还按平台维护一组默认规则，该平台的所有应用不用配置就会生效。默认规则排在应用自己的规则之后检查，列表里显示为 `source: "default"`，带 `version`，id 为 `default:<key>`。应用只能为自己开启或关闭（`rules enable` / `rules disable`）和预览默认规则，不能修改或删除。被默认规则关闭的工单会在 `hands_rule` 里记下规则 id、来源和版本；上报和其中的退出记录原样保留，工单可以重新打开。目前的默认规则：
 
 - `default:xiaomi-swipe-up-clean`（Android，`close`，`user_cleanup`）：小米或 Redmi 的系统结束，退出原因 13、状态 0、importance 400、描述为 `SwipeUpClean`，且不在前台。
-- `default:huawei-honor-lowmem-fg-service`（Android，`close`，版本 3）：华为或荣耀的系统结束，退出原因 2（signaled）、状态 9、importance 125、描述为 `iAwareF[LowMem](fg-service) *ms`（`-1ms` 或正整数毫秒）或精确为 `iAwareF[LowMemoryKill](fg-service) -1ms`，且不在前台：应用退到后台、持有前台服务时被 iAware 低内存回收。
-- `default:coloros-background-reclaim`（Android，`close`）：OPPO、一加或 realme 的系统结束，退出原因 13、状态 0、importance 400、描述为 `[UNKNOWN] stop * due to o-stop(40)` 或 `o-stop(2)`，或精确为 `[UNKNOWN] o-kill(40)`、`o-kill(4008)`、`o-kill(4012)`、`o-kill(2)`，且不在前台：ColorOS 回收了缓存中的应用。
+- `default:xiaomi-one-key-clean`（Android，`close`，`user_cleanup`）：小米或 Redmi 的系统结束，退出原因 13、状态 0、importance 400、描述为 `OneKeyClean`，且不在前台。
+- `default:huawei-honor-lowmem-fg-service`（Android，`close`，版本 4）：华为或荣耀的系统结束，退出原因 2（signaled）、状态 9、importance 125、描述为 `iAwareF[LowMem](fg-service) *ms`、`iAwareF[AK-LowMem](fg-service) *ms`、`iAwareF[AK-LowMem-L1](fg-service) *ms`、`iAwareF[AK-LowMem-L2](fg-service) *ms`、`iAwareF[AK-SwapFull](fg-service) *ms`、`iAwareF[ZSWAPD_PRESSURE](fg-service) *ms`（`-1ms` 或正整数毫秒）或精确为 `iAwareF[LowMemoryKill](fg-service) -1ms`，且不在前台：应用退到后台、持有前台服务时被 iAware 内存/交换分区压力回收。
+- `default:huawei-honor-camera-fg-service`（Android，`close`）：华为或荣耀的系统结束，退出原因 0 或 2、状态 0 或 9、importance 125、描述为 `iAwareF[AK-Camera](fg-service) *ms`，且不在前台并在后台持续至少 60 秒：启动相机时 iAware 回收了后台持有前台服务的应用。
+- `default:coloros-background-reclaim`（Android，`close`，版本 2）：OPPO、一加或 realme 的系统结束，退出原因 13、状态 0、importance 400、描述为 `[UNKNOWN] stop * due to o-stop(40)` 或 `o-stop(2)`，或精确为 `[UNKNOWN] o-kill(40)`、`o-kill(4008)`、`o-kill(4012)`、`o-kill(2)`、`[UNKNOWN] grp(lowmem-qb)[(oplus-recent)]`、`[UNKNOWN] grp(nirvana)[(oplus-recent)]`，且不在前台：ColorOS 回收了缓存中的应用。
+- `default:coloros-fg-service-reclaim`（Android，`close`）：OPPO、一加或 realme 的系统结束，退出原因 13、状态 0、importance 125、描述精确为 `[UNKNOWN] o-kill(4010)`、`o-kill(4012)`、`o-kill(2006)`、`o-kill(4008)`、`o-kill(40)`，且不在前台：ColorOS 回收了后台持有前台服务的应用。
 - `default:request-install-packages-changed`（Android，`close`）：系统结束，退出原因 13，描述精确为 `[KILL UID] REQUEST_INSTALL_PACKAGES changed.`：用户修改了应用的「安装未知应用」权限，系统重启了应用。
 
 ```bash

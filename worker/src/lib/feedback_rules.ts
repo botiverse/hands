@@ -321,16 +321,36 @@ export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
     protect_high_risk: true,
   },
   {
-    // EMUI/HarmonyOS/MagicOS (iAware) record a low-memory kill of a background
-    // app holding a foreground service as REASON_SIGNALED (2), status 9
-    // (SIGKILL), importance 125 (foreground service), description
-    // "iAwareF[LowMem](fg-service) -1ms" or, on some builds,
-    // "iAwareF[LowMemoryKill](fg-service) -1ms" (v2); some devices record the
-    // LowMem kill with a positive duration, e.g. "... 1326452ms" (v3): the
-    // system reclaimed memory while the app was in the background; nothing in
-    // the app failed.
+    // MIUI/HyperOS record tapping One-Key Clean in recents as REASON_OTHER (13),
+    // status 0, importance 400 (cached), description "OneKeyClean": user-started
+    // recents cleanup; nothing failed.
+    key: "xiaomi-one-key-clean",
+    version: 1,
+    platforms: ["android"],
+    name: "Xiaomi/Redmi background OneKeyClean",
+    action: "close",
+    category: "user_cleanup",
+    match: {
+      crash_types: ["system_kill"],
+      device_brands: ["Xiaomi", "Redmi"],
+      exit_reason_codes: [13],
+      exit_statuses: [0],
+      exit_importance_min: 400,
+      exit_importance_max: 400,
+      exit_descriptions: ["OneKeyClean"],
+      foreground: false,
+    },
+    protect_high_risk: true,
+  },
+  {
+    // EMUI/HarmonyOS/MagicOS (iAware) record memory/swap-pressure kills of a
+    // background app holding a foreground service as REASON_SIGNALED (2),
+    // status 9 (SIGKILL), importance 125 (foreground service), with iAwareF
+    // descriptions: LowMem / LowMemoryKill (v1-v3), and AK-LowMem, AK-LowMem-L1,
+    // AK-LowMem-L2, AK-SwapFull, ZSWAPD_PRESSURE (v4). The system reclaimed
+    // memory while the app was in the background; nothing in the app failed.
     key: "huawei-honor-lowmem-fg-service",
-    version: 3,
+    version: 4,
     platforms: ["android"],
     name: "HUAWEI/HONOR background iAwareF LowMem (fg-service)",
     action: "close",
@@ -342,20 +362,54 @@ export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
       exit_statuses: [9],
       exit_importance_min: 125,
       exit_importance_max: 125,
-      exit_descriptions: ["iAwareF[LowMem](fg-service) *ms", "iAwareF[LowMemoryKill](fg-service) -1ms"],
+      exit_descriptions: [
+        "iAwareF[LowMem](fg-service) *ms",
+        "iAwareF[LowMemoryKill](fg-service) -1ms",
+        "iAwareF[AK-LowMem](fg-service) *ms",
+        "iAwareF[AK-LowMem-L1](fg-service) *ms",
+        "iAwareF[AK-LowMem-L2](fg-service) *ms",
+        "iAwareF[AK-SwapFull](fg-service) *ms",
+        "iAwareF[ZSWAPD_PRESSURE](fg-service) *ms",
+      ],
       foreground: false,
+    },
+    protect_high_risk: true,
+  },
+  {
+    // EMUI/HarmonyOS (iAware) reclaim background apps holding a foreground
+    // service when launching the camera (`iAwareF[AK-Camera](fg-service) *ms`),
+    // recorded as REASON_SIGNALED (2) / SIGKILL (9) or REASON_UNKNOWN (0) / 0,
+    // importance 125, not in the foreground. Requires at least 60 s in the
+    // background so an app reclaimed while the user is taking a photo from
+    // inside the app itself is not hidden.
+    key: "huawei-honor-camera-fg-service",
+    version: 1,
+    platforms: ["android"],
+    name: "HUAWEI/HONOR background iAwareF AK-Camera (fg-service)",
+    action: "close",
+    category: null,
+    match: {
+      crash_types: ["system_kill"],
+      device_brands: ["HUAWEI", "HONOR"],
+      exit_reason_codes: [0, 2],
+      exit_statuses: [0, 9],
+      exit_importance_min: 125,
+      exit_importance_max: 125,
+      exit_descriptions: ["iAwareF[AK-Camera](fg-service) *ms"],
+      foreground: false,
+      background_duration_ms_min: 60000,
     },
     protect_high_risk: true,
   },
   {
     // ColorOS (OPPO/OnePlus/realme) records its own background reclaims of a
     // cached app as REASON_OTHER (13), status 0, importance 400, with an
-    // "o-stop(<n>)" or "o-kill(<n>)" description: "[UNKNOWN] stop <package>
-    // due to o-stop(40)" and the like. Only the codes seen to be reclaims of an
-    // app already in the background are listed; "o-kill(4014)" is not (it was
-    // also seen right after the user left the app).
+    // "o-stop(<n>)", "o-kill(<n>)", or "grp(...)[(oplus-recent)]" description
+    // (v2 adds grp(lowmem-qb) and grp(nirvana)). Only the codes seen to be
+    // reclaims of an app already in the background are listed; "o-kill(4014)"
+    // is not (it was also seen right after the user left the app).
     key: "coloros-background-reclaim",
-    version: 1,
+    version: 2,
     platforms: ["android"],
     name: "OPPO/OnePlus/realme background ColorOS o-stop / o-kill",
     action: "close",
@@ -374,6 +428,36 @@ export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
         "[UNKNOWN] o-kill(4008)",
         "[UNKNOWN] o-kill(4012)",
         "[UNKNOWN] o-kill(2)",
+        "[UNKNOWN] grp(lowmem-qb)[(oplus-recent)]",
+        "[UNKNOWN] grp(nirvana)[(oplus-recent)]",
+      ],
+      foreground: false,
+    },
+    protect_high_risk: true,
+  },
+  {
+    // ColorOS (OPPO/OnePlus/realme) reclaims a backgrounded app holding a
+    // foreground service as REASON_OTHER (13), status 0, importance 125, with
+    // "[UNKNOWN] o-kill(<n>)" while not in the foreground.
+    key: "coloros-fg-service-reclaim",
+    version: 1,
+    platforms: ["android"],
+    name: "OPPO/OnePlus/realme background ColorOS o-kill (fg-service)",
+    action: "close",
+    category: null,
+    match: {
+      crash_types: ["system_kill"],
+      device_brands: ["OPPO", "OnePlus", "realme"],
+      exit_reason_codes: [13],
+      exit_statuses: [0],
+      exit_importance_min: 125,
+      exit_importance_max: 125,
+      exit_descriptions: [
+        "[UNKNOWN] o-kill(4010)",
+        "[UNKNOWN] o-kill(4012)",
+        "[UNKNOWN] o-kill(2006)",
+        "[UNKNOWN] o-kill(4008)",
+        "[UNKNOWN] o-kill(40)",
       ],
       foreground: false,
     },
