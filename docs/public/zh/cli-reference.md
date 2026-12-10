@@ -728,6 +728,19 @@ hands app-store release raft-ios <asc-version-id> --version-name 1.17.0 [--build
 
 推送命令可使用 `--version-id <asc-version-id>` 代替 `--version`。截图文件按名称的数字顺序排序，`2-` 在 `10-` 前。与 Apple 完全相同的截图推送（MD5 和顺序均相同）不会写入。推送被拒绝或失败时，错误前会打印每组或每种语言的计划；`--json` 打印完整响应。
 
+### 直接调用 App Store Connect API
+
+`hands app-store api` 可以为某个应用调用任意 App Store Connect API。请求由 Hands 服务端用这个应用存的 App Store Connect 密钥发出（密钥不会到 CLI），并原样打印苹果返回的状态码、配额和 JSON。仅限应用管理员。
+
+```bash
+hands app-store api raft-ios GET '/v1/apps/6789091965/analyticsReportRequests'
+hands app-store api raft-ios GET '/v1/analyticsReportInstances/<id>/segments'
+# 写操作不加 --commit 只预演；body 为 JSON 或 @文件
+hands app-store api raft-ios PATCH /v1/appStoreVersions/<id> --body @version.json --commit
+```
+
+路径必须以 `/v<N>/` 开头（请加引号，`?` 和 `[` 是 shell 字符）。支持 GET、POST、PATCH、DELETE；所有非 GET 调用都会以方法、路径和苹果返回的状态码记入应用的审计日志。苹果返回错误时命令以非零状态退出。分析报告的分段下载链接是预签名的，可以直接下载（gzip 压缩的 TSV）。
+
 ## 发布 HarmonyOS / OHOS
 
 CI 组装并签名 App Pack 后使用 `builds publish-ohos`。命令在同一构建上保存两种分发路径：用于 AppGallery 的 `.app` 和供用户直接安装的独立签名 `.hap`。

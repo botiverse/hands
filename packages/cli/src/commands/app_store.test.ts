@@ -351,3 +351,34 @@ describe("hands app-store", () => {
     expect(ok.out.join("\n")).toContain("Committed and read back from Apple.");
   });
 });
+
+describe("hands app-store api", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("sends a GET through Hands and prints Apple's reply", async () => {
+    const reply = { method: "GET", path: "/v1/apps", status: 200, rate_limit: null, body: { data: [] } };
+    const { calls, out } = await run(["app-store", "api", APP_ID, "get", "/v1/apps?limit=1"], () => reply);
+    expect(calls).toEqual([{ method: "POST", path: `/api/apps/${APP_ID}/app-store/api`, body: { method: "GET", path: "/v1/apps?limit=1" }, query: undefined, retryOnUnauthorized: true }]);
+    expect(JSON.parse(out.join("\n"))).toEqual(reply);
+  });
+
+  it("a write is a dry run without --commit and is never retried on 401 with it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "asc-api-"));
+    await writeFile(join(dir, "body.json"), JSON.stringify({ data: { type: "analyticsReportRequests" } }));
+    const dry = await run(["app-store", "api", APP_ID, "POST", "/v1/analyticsReportRequests", "--body", `@${join(dir, "body.json")}`]);
+    expect(dry.calls).toEqual([]);
+    expect(dry.out.join("\n")).toMatch(/^Dry run: would send POST \/v1\/analyticsReportRequests with body/);
+    const sent = await run(["app-store", "api", APP_ID, "DELETE", "/v1/analyticsReportRequests/r1", "--commit"],
+      () => ({ method: "DELETE", path: "/v1/analyticsReportRequests/r1", status: 204, rate_limit: null, body: null }));
+    expect(sent.calls).toEqual([{ method: "POST", path: `/api/apps/${APP_ID}/app-store/api`, body: { method: "DELETE", path: "/v1/analyticsReportRequests/r1" }, query: undefined, retryOnUnauthorized: false }]);
+  });
+
+  it("rejects bad arguments before calling Hands", async () => {
+    const { buildAscApiCall } = await import("./app_store.js");
+    await expect(buildAscApiCall("PUT", "/v1/apps")).rejects.toThrow(/method/);
+    await expect(buildAscApiCall("GET", "https://api.appstoreconnect.apple.com/v1/apps")).rejects.toThrow(/path/);
+    await expect(buildAscApiCall("GET", "/v1/apps", "{}")).rejects.toThrow(/GET/);
+    await expect(buildAscApiCall("POST", "/v1/apps", "{oops")).rejects.toThrow(/JSON/);
+    await expect(buildAscApiCall("patch", "/v1/apps/1", '{"a":1}')).resolves.toEqual({ method: "PATCH", path: "/v1/apps/1", body: { a: 1 } });
+  });
+});

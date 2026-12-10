@@ -386,8 +386,24 @@ export function formatAppInfoResult(body: any): string {
   return lines.join("\n");
 }
 
+export type AscApiResult = { method: string; path: string; status: number; rate_limit: { limit: number; remaining: number } | null; body: unknown; truncated?: boolean; error?: string };
+
+/** Validates the CLI arguments of `app-store api` before anything is sent. */
+export async function buildAscApiCall(method: string, path: string, body?: string): Promise<{ method: string; path: string; body?: unknown }> {
+  const m = method.toUpperCase();
+  if (!["GET", "POST", "PATCH", "DELETE"].includes(m)) throw new Error("method must be GET, POST, PATCH or DELETE");
+  if (!/^\/v\d+\//.test(path)) throw new Error("path must be an App Store Connect API path starting with /v<N>/, e.g. /v1/apps");
+  if (body === undefined) return { method: m, path };
+  if (m === "GET") throw new Error("a GET request takes no --body");
+  let text = body;
+  if (body.startsWith("@")) {
+    try { text = await readFile(body.slice(1), "utf8"); } catch (error) { throw new Error(`cannot read ${body.slice(1)}: ${(error as Error).message}`); }
+  }
+  try { return { method: m, path, body: JSON.parse(text) }; } catch { throw new Error("--body must be valid JSON"); }
+}
+
 export function registerAppStoreCommands(program: Command): void {
-  const group = program.command("app-store").description("App Store release through Hands: prepare, listing text, screenshots, preflight, submit, withdraw, release, status. Writes need --commit.");
+  const group = program.command("app-store").description("App Store release through Hands: prepare, listing text, screenshots, preflight, submit, withdraw, release, status, and raw App Store Connect API calls (api). Writes need --commit.");
 
   group
     .command("status <appIdOrSlug>")
@@ -449,6 +465,28 @@ export function registerAppStoreCommands(program: Command): void {
       } else {
         console.log(`Done: ${result.action} ${result.version_string} (${result.version_id}, ${result.state}); build ${result.build_attached === null ? "unknown" : result.build_attached ? result.build_id : "not attached"}; release type ${result.release_type}. Read back from Apple.`);
       }
+    });
+
+  group
+    .command("api <appIdOrSlug> <method> <path>")
+    .description("Call any App Store Connect API endpoint with the app's stored key and print Apple's JSON, e.g. `hands app-store api raft-ios GET '/v1/apps/123/analyticsReportRequests'`. App admins only. A non-GET call is a dry run unless --commit is given; Apple may not allow it to be undone.")
+    .option("--body <json>", "JSON request body, or @file to read it from a file.")
+    .option("--commit", "Send a POST, PATCH or DELETE (without it, only shows what would be sent).", false)
+    .action(async (appIdOrSlug: string, method: string, path: string, opts: { body?: string; commit?: boolean }) => {
+      const call = await buildAscApiCall(method, path, opts.body);
+      if (call.method !== "GET" && !opts.commit) {
+        console.log(`Dry run: would send ${call.method} ${call.path}${call.body !== undefined ? ` with body ${JSON.stringify(call.body)}` : ""}. Nothing was sent. Run again with --commit to send it.`);
+        return;
+      }
+      const appId = await resolveAppId(appIdOrSlug);
+      const result = await apiRequest<AscApiResult>(`/api/apps/${appId}/app-store/api`, {
+        method: "POST",
+        body: call,
+        // A write to Apple must not be replayed on a token refresh.
+        retryOnUnauthorized: call.method === "GET",
+      });
+      console.log(JSON.stringify(result, null, 2));
+      if (result.status >= 400 || result.truncated) process.exitCode = 1;
     });
 
   const screenshots = group.command("screenshots").description("App Store screenshot sets.");
