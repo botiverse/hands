@@ -148,6 +148,7 @@ import { handleDeviceRegister, handleDeviceAnalytics, handleDeviceDetail, handle
 import { handleAppStats } from "./routes/stats";
 import { handleElectronDownloadStats } from "./routes/electron_download_stats";
 import { handleEnableAscAnalyticsReports, handleIngestAscAnalytics } from "./routes/asc_analytics_requests";
+import { handleAscPassthrough } from "./routes/app_store_api";
 import { handleSessionEvent, handleReleaseHealth } from "./routes/sessions";
 import {
   handlePublicAppHistory,
@@ -1615,6 +1616,8 @@ bindAdmin("post", "/api/apps/:appId/app-store/versions/:versionId/submit", requi
 bindAdmin("post", "/api/apps/:appId/app-store/versions/:versionId/release", requireAppRole("publisher"), handleReleaseAppStoreVersion);
 bindAdmin("post", "/api/apps/:appId/app-store/withdraw", requireAppRole("publisher"), handleWithdrawAppStoreVersion);
 bindAdmin("get", "/api/apps/:appId/app-store/status", requireAppRole("viewer"), handleGetAppStoreReleaseStatus);
+// Raw App Store Connect API call with the app's stored key; admins only, non-GET audited.
+bindAdmin("post", "/api/apps/:appId/app-store/api", requireAppRole("admin"), handleAscPassthrough);
 bindAdmin("get", "/api/apps/:appId/app-store/versions/:versionId/preflight", requireAppRole("viewer"), handleGetAppStorePreflight);
 bindAdmin("get", "/api/apps/:appId/testflight-uploads/:buildUploadId", requireAppRole("viewer"), handleTestflightUploadStatus);
 bindAdmin("get", "/api/apps/:appId/builds/:buildId/testflight-groups", requireAppRole("viewer"), handleListTestflightGroups);

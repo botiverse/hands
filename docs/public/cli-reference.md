@@ -1123,6 +1123,27 @@ push of screenshots identical to Apple's (same MD5s, same order) writes
 nothing. A refused or failed push prints the per-set or per-locale plan
 before the error; `--json` prints the full response.
 
+### Raw App Store Connect API calls
+
+`hands app-store api` calls any App Store Connect API endpoint for one app.
+Hands sends the request from the server with the App Store Connect key stored
+for the app (the key never reaches the CLI) and prints Apple's status, quota
+and JSON body as they are. App admins only.
+
+```bash
+hands app-store api raft-ios GET '/v1/apps/6789091965/analyticsReportRequests'
+hands app-store api raft-ios GET '/v1/analyticsReportInstances/<id>/segments'
+# writes are a dry run unless --commit; the body is JSON or @file
+hands app-store api raft-ios PATCH /v1/appStoreVersions/<id> --body @version.json --commit
+```
+
+The path must start with `/v<N>/` (quote it: `?` and `[` are shell
+characters). Methods are GET, POST, PATCH and DELETE; every non-GET call is
+recorded in the app's audit log with its method, path and Apple's status.
+The command exits non-zero when Apple answers with an error. Analytics report
+segment URLs Apple returns are pre-signed and can be downloaded directly
+(gzip-compressed TSV).
+
 ## HarmonyOS signing managed by Hands
 
 Hands can set up HarmonyOS (5 and later) signing through AppGallery Connect,
