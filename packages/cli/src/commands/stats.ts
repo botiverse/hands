@@ -130,6 +130,7 @@ export interface AppStatsResponse {
     } | null;
     app_store: {
       by_territory?: Array<{ territory: string } & Partial<Record<"downloads_first_time" | "downloads_redownload" | "installations" | "deletions" | "sessions", number>>>;
+      by_campaign?: Array<{ campaign: string; downloads_first_time: number; downloads_redownload: number }>;
       configured: boolean;
       bundle_id: string | null;
       key_id: string | null;
@@ -340,6 +341,14 @@ export function formatTerritories(rows: NonNullable<NonNullable<AppStatsResponse
     (shown.length > 10 ? `, +${shown.length - 10} more in --json` : "")];
 }
 
+/** App Store downloads by campaign token (detailed downloads report); '' is downloads without a campaign. */
+export function formatCampaigns(rows: NonNullable<NonNullable<AppStatsResponse["stores"]["app_store"]>["by_campaign"]>): string[] {
+  if (rows.length === 0) return [];
+  const shown = rows.slice(0, 10).map((r) => `${r.campaign === "" ? "(none)" : r.campaign} ${r.downloads_first_time}`);
+  return [`  - App Store By Campaign (first-time downloads): ${shown.join(", ")}` +
+    (rows.length > 10 ? `, +${rows.length - 10} more in --json` : "")];
+}
+
 async function resolveTargetApps(appIdOrSlug: string | undefined, all: boolean): Promise<AppRow[]> {
   const { apps } = await apiRequest<{ apps: AppRow[] }>("/api/apps");
   if (all || !appIdOrSlug) return apps;
@@ -441,6 +450,7 @@ export function formatAppStatsReport(stats: AppStatsResponse): string {
     }
     lines.push(...formatAppStoreAnalytics(asc, window_days));
     lines.push(...formatTerritories(asc.by_territory ?? []));
+    lines.push(...formatCampaigns(asc.by_campaign ?? []));
     if (asc.live_error) {
       lines.push(`  - ASC live query warning: ${asc.live_error}`);
     }

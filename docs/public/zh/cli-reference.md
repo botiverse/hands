@@ -1181,7 +1181,7 @@ hands stats raft-android --from 2026-11-01 --to 2026-11-07 --json
 - `direct.by_country`：按国家去重的设备数（取设备当天第一次上报时网络所在的国家代码，不知道时为 `unknown`）；
 - `direct.recorded_since`：最早有按天数据的日期。Hands 从 2026-11-24 开始记录，更早的日期没有数据。
 
-这几项严格按范围计算，`--channel` 也生效。直装的其它数字（`direct.devices`、`by_version`、`by_channel`）仍然是从现在往前算，因为 Hands 对它们只保留每台设备最近一次上报。商店的每日指标（`stores.*.daily`、`totals`）按范围计算，`stores.app_store.by_territory` 给出 App Store 按地区的拆分。Google Play 暂时还没有按国家拆分。
+这几项严格按范围计算，`--channel` 也生效。直装的其它数字（`direct.devices`、`by_version`、`by_channel`）仍然是从现在往前算，因为 Hands 对它们只保留每台设备最近一次上报。商店的每日指标（`stores.*.daily`、`totals`）按范围计算，`stores.app_store.by_territory` 给出 App Store 按地区的拆分，`stores.app_store.by_campaign` 给出按营销活动标记（App Store 链接上的 `ct` 参数）统计的首次下载和重新下载，来自苹果的详细下载报告，`campaign` 为空表示没有带标记的下载。苹果对这份报告有额外的隐私处理，下载很少的营销活动可能缺失或比 App Store Connect 里少。Google Play 暂时还没有按国家拆分。
 
 ### App Store 分析报表
 

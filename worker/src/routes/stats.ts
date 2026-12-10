@@ -17,7 +17,7 @@ import type { AdminEnv } from "../middleware/auth";
 import { getGooglePlayBinding, hasGooglePlayConfiguration } from "../lib/google_play_bindings";
 import { getAscCredentials, getAscCredentialsMeta } from "../lib/asc_credentials";
 import { ascRequest, resolveAscAppId, type AscApiCredentials } from "../lib/asc_api";
-import { queryAscAnalyticsByTerritory, queryAscAnalyticsDaily } from "../lib/asc_analytics_ingest";
+import { queryAscAnalyticsByCampaign, queryAscAnalyticsByTerritory, queryAscAnalyticsDaily } from "../lib/asc_analytics_ingest";
 import { queryGooglePlayStatsDaily } from "../lib/play_stats_ingest";
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
@@ -460,14 +460,16 @@ async function queryAppStoreStats(
   const live = await queryAppStoreLiveStats(c, appId, appPlatform, includeStoreLive);
   if (!live) return null;
   // Ingested daily metrics come from D1, so they are shown with or without `live`.
-  const [analytics, byTerritory] = await Promise.all([
+  const [analytics, byTerritory, byCampaign] = await Promise.all([
     queryAscAnalyticsDaily(c.env.DB, appId, window.fromDay, window.toDay).catch(() => null),
     queryAscAnalyticsByTerritory(c.env.DB, appId, window.fromDay, window.toDay).catch(() => []),
+    queryAscAnalyticsByCampaign(c.env.DB, appId, window.fromDay, window.toDay).catch(() => []),
   ]);
   return {
     ...live,
     daily: analytics?.daily ?? [],
     by_territory: byTerritory,
+    by_campaign: byCampaign,
     totals: analytics?.totals ?? null,
     analytics_ingest: analytics?.ingest ?? null,
     analytics_note: analytics?.note ?? null,

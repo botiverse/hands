@@ -1865,6 +1865,11 @@ counts (`direct.devices`, `by_version`, `by_channel`) count back from now,
 because Hands keeps only each device's latest report for them. Store daily
 metrics (`stores.*.daily`, `totals`) follow the range, and
 `stores.app_store.by_territory` splits the App Store counts by territory.
+`stores.app_store.by_campaign` gives App Store first-time downloads and
+redownloads per campaign token (the `ct` parameter on App Store links), from
+Apple's detailed downloads report; an empty `campaign` is downloads with no
+token. Apple applies extra privacy measures to that report, so campaigns with
+few downloads can be missing or lower than in App Store Connect.
 Google Play has no country split yet.
 
 ### App Store analytics reports
