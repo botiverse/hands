@@ -868,6 +868,12 @@ describe("App Store Detailed reports (breakdown)", () => {
     expect(none).toMatchObject({ where: { event: ["first-time download"], campaign: [""] }, rows: [{ source_type: "Web referrer", counts: 20 }] });
     const daily2 = await (await h.call("/api/apps/app/stats/app-store/breakdown?granularity=daily&from=2026-11-01&to=2026-11-30")).json() as any;
     expect(daily2.rows).toEqual([{ campaign: "", counts: 6, unique_counts: null }]);
+    // No grouping column and no data: no rows, not one row of zeros.
+    const empty = await queryAscBreakdown(h.env.DB, "app", { report: "downloads", granularity: "WEEKLY", from: "2027-01-01", to: "2027-01-31",
+      by: [], where: {}, limit: 10 });
+    expect(empty).toMatchObject({ rows: [], periods: [] });
+    expect((await queryAscBreakdown(h.env.DB, "app", { report: "downloads", granularity: "WEEKLY", from: "2026-11-01", to: "2026-11-30",
+      by: [], where: { event: ["redownload"] }, limit: 10 })).rows).toEqual([{ counts: 2, unique_counts: null }]);
   });
 
   it("rejects unknown reports, granularities and columns", async () => {
@@ -886,9 +892,12 @@ describe("App Store Detailed reports (breakdown)", () => {
       by: ["campaign"], where: { event: ["first-time download"] }, limit: 100 });
     const get = (q: Record<string, string>) => (n: string) => q[n];
     expect(parseBreakdownQuery(get({ report: "installs", granularity: "monthly", to: "2026-11-30", by: "campaign,device" }), none, now))
-      .toMatchObject({ report: "installs", granularity: "MONTHLY", from: "2026-09-02", to: "2026-11-30", by: ["campaign", "device", "event"], where: {} });
-    expect(parseBreakdownQuery(none, (n) => (n === "event" ? ["redownload,first-time download"] : undefined), now))
-      .toMatchObject({ by: ["campaign"], where: { event: ["redownload", "first-time download"] } });
+      .toMatchObject({ report: "installs", granularity: "MONTHLY", from: "2026-09-01", to: "2026-11-30", by: ["campaign", "device", "event"], where: {} });
+    // Several values repeat the parameter; a comma is part of the value.
+    expect(parseBreakdownQuery(none, (n) => (n === "event" ? ["redownload", "first-time download"] : n === "source_info" ? ["a,b"] : undefined), now))
+      .toMatchObject({ by: ["campaign"], where: { event: ["redownload", "first-time download"], source_info: ["a,b"] } });
+    expect(parseBreakdownQuery(none, (n) => (n === "campaign" ? Array.from({ length: 51 }, (_, i) => `c${i}`) : undefined), now))
+      .toEqual({ error: "at most 50 filter values" });
   });
 
   it("a detailed report without a Campaign column writes nothing and stays retryable", async () => {

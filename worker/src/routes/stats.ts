@@ -772,12 +772,15 @@ export async function handleAppStats(c: AdminContext) {
 
 const BREAKDOWN_DEFAULT_DAYS = 90;
 const BREAKDOWN_MAX_LIMIT = 1000;
+/** Filter values across all columns (each is one bound parameter; D1 allows 100 per statement). */
+const BREAKDOWN_MAX_FILTER_VALUES = 50;
 
 /**
  * Parse `GET /api/apps/:appId/stats/app-store/breakdown` query parameters:
  * report, granularity, from/to (period start dates, default the last 90 days),
  * by (comma-separated columns), one repeatable parameter per column to filter
- * on (e.g. campaign=website_download&event=redownload), and limit.
+ * on (e.g. campaign=website_download&event=redownload; repeat it for several
+ * values), and limit.
  */
 export function parseBreakdownQuery(
   get: (name: string) => string | undefined,
@@ -792,7 +795,7 @@ export function parseBreakdownQuery(
   if (!ASC_GRANULARITIES.includes(granularity)) return { error: "granularity must be daily, weekly or monthly" };
   const window = parseStatsWindow(
     get("from") !== undefined || get("to") !== undefined
-      ? { from: get("from") ?? isoDay((parseDay(get("to")) ?? now) - (BREAKDOWN_DEFAULT_DAYS - 1) * DAY_MS), to: get("to") }
+      ? { from: get("from") ?? isoDay((parseDay(get("to")) ?? now) - BREAKDOWN_DEFAULT_DAYS * DAY_MS), to: get("to") }
       : { window_days: String(BREAKDOWN_DEFAULT_DAYS) },
     now,
   );
@@ -803,9 +806,13 @@ export function parseBreakdownQuery(
   const where: Partial<Record<AscBreakdownGroup, string[]>> = {};
   for (const g of ASC_BREAKDOWN_GROUPS) {
     // `(none)` stands for Apple's empty value, which a query string cannot tell from an absent one.
-    const values = (all(g) ?? []).flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean)
+    // Repeat the parameter for several values; a value may itself contain commas.
+    const values = (all(g) ?? []).map((v) => v.trim()).filter(Boolean)
       .map((v) => (v === "(none)" ? "" : v));
     if (values.length) where[g] = values;
+  }
+  if (Object.values(where).reduce((n, v) => n + v.length, 0) > BREAKDOWN_MAX_FILTER_VALUES) {
+    return { error: `at most ${BREAKDOWN_MAX_FILTER_VALUES} filter values` };
   }
   const by = byRaw as AscBreakdownGroup[];
   // Without an event filter or grouping, Download Types (first-time, redownload,

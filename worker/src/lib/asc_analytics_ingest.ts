@@ -1022,6 +1022,7 @@ FROM winners w
 JOIN asc_analytics_breakdown b ON b.app_id = ?1 AND b.instance_id = w.instance_id AND b.date = w.date
 ${filters.length ? `WHERE ${filters.join(" AND ")}` : ""}
 ${by.length ? `GROUP BY ${by.map((g) => `b.${g}`).join(", ")}` : ""}
+HAVING COUNT(*) > 0
 ORDER BY counts DESC${by.map((g) => `, ${g}`).join("")}
 LIMIT ?${params.length}`;
   const [{ results }, periods] = await Promise.all([
