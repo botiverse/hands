@@ -1707,17 +1707,34 @@ Defaults today:
 - `default:xiaomi-swipe-up-clean` (Android, `close`, `user_cleanup`): Xiaomi or
   Redmi system kill with exit reason 13, status 0, importance 400, description
   `SwipeUpClean`, not in the foreground.
-- `default:huawei-honor-lowmem-fg-service` (Android, `close`, version 3): HUAWEI
+- `default:xiaomi-one-key-clean` (Android, `close`, `user_cleanup`): Xiaomi or
+  Redmi system kill with exit reason 13, status 0, importance 400, description
+  `OneKeyClean`, not in the foreground.
+- `default:huawei-honor-lowmem-fg-service` (Android, `close`, version 4): HUAWEI
   or HONOR system kill, exit reason 2 (signaled), status 9, importance 125,
-  description `iAwareF[LowMem](fg-service) *ms` (`-1ms` or a positive number of
-  milliseconds) or exactly `iAwareF[LowMemoryKill](fg-service) -1ms`, not in
-  the foreground: iAware
-  reclaimed memory from the backgrounded app while it held a foreground service.
-- `default:coloros-background-reclaim` (Android, `close`): OPPO, OnePlus or
-  realme system kill, exit reason 13, status 0, importance 400, description
-  `[UNKNOWN] stop * due to o-stop(40)` or `o-stop(2)`, or exactly
-  `[UNKNOWN] o-kill(40)`, `o-kill(4008)`, `o-kill(4012)` or `o-kill(2)`, not in
-  the foreground: ColorOS reclaimed the cached app.
+  description `iAwareF[LowMem](fg-service) *ms`,
+  `iAwareF[AK-LowMem](fg-service) *ms`, `iAwareF[AK-LowMem-L1](fg-service) *ms`,
+  `iAwareF[AK-LowMem-L2](fg-service) *ms`, `iAwareF[AK-SwapFull](fg-service) *ms`,
+  `iAwareF[ZSWAPD_PRESSURE](fg-service) *ms` (`-1ms` or a positive number of
+  milliseconds), or exactly `iAwareF[LowMemoryKill](fg-service) -1ms`, not in
+  the foreground: iAware reclaimed memory from the backgrounded app while it
+  held a foreground service.
+- `default:huawei-honor-camera-fg-service` (Android, `close`): HUAWEI or HONOR
+  system kill, exit reason 0 or 2, status 0 or 9, importance 125, description
+  `iAwareF[AK-Camera](fg-service) *ms`, not in the foreground: iAware reclaimed
+  the backgrounded app while launching the camera.
+- `default:coloros-background-reclaim` (Android, `close`, version 2): OPPO,
+  OnePlus or realme system kill, exit reason 13, status 0, importance 400,
+  description `[UNKNOWN] stop * due to o-stop(40)` or `o-stop(2)`, or exactly
+  `[UNKNOWN] o-kill(40)`, `o-kill(4008)`, `o-kill(4012)`, `o-kill(2)`,
+  `[UNKNOWN] grp(lowmem-qb)[(oplus-recent)]` or
+  `[UNKNOWN] grp(nirvana)[(oplus-recent)]`, not in the foreground: ColorOS
+  reclaimed the cached app.
+- `default:coloros-fg-service-reclaim` (Android, `close`): OPPO, OnePlus or
+  realme system kill, exit reason 13, status 0, importance 125, description
+  exactly `[UNKNOWN] o-kill(4010)`, `o-kill(4012)`, `o-kill(2006)`,
+  `o-kill(4008)` or `o-kill(40)`, not in the foreground: ColorOS reclaimed the
+  backgrounded app while it held a foreground service.
 - `default:request-install-packages-changed` (Android, `close`): system kill,
   exit reason 13, description exactly
   `[KILL UID] REQUEST_INSTALL_PACKAGES changed.`: Android restarted the app
