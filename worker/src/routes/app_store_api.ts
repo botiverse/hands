@@ -12,7 +12,7 @@
 import type { Context } from "hono";
 import type { AdminEnv } from "../middleware/auth";
 import { getAscCredentials } from "../lib/asc_credentials";
-import { ASC_API_BASE, createAscJwt, parseAscRateLimit } from "../lib/asc_api";
+import { ASC_API_BASE, createAscJwt, parseAscRateLimit, type AscApiCredentials } from "../lib/asc_api";
 import { insertAuditLog } from "../lib/permissions";
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
@@ -68,7 +68,8 @@ export async function handleAscPassthrough(c: AdminContext) {
   if (!c.env.ASC_CRED_ENC_KEY) {
     return c.json({ error: "App Store Connect credentials are not available on this server", code: "ASC_NOT_CONFIGURED" }, 503);
   }
-  const creds = await getAscCredentials(c.env.DB, c.env.ASC_CRED_ENC_KEY, appId).catch(() => null);
+  // Typed as the API view: getAscCredentials attaches the quota recorder (onRateLimit).
+  const creds: AscApiCredentials | null = await getAscCredentials(c.env.DB, c.env.ASC_CRED_ENC_KEY, appId).catch(() => null);
   if (!creds) return c.json({ error: "this app has no App Store Connect API key", code: "ASC_NOT_CONFIGURED" }, 409);
 
   const path = `${target.url.pathname}${target.url.search}`;
