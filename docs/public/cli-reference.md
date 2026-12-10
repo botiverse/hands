@@ -1721,8 +1721,9 @@ Defaults today:
   held a foreground service.
 - `default:huawei-honor-camera-fg-service` (Android, `close`): HUAWEI or HONOR
   system kill, exit reason 0 or 2, status 0 or 9, importance 125, description
-  `iAwareF[AK-Camera](fg-service) *ms`, not in the foreground: iAware reclaimed
-  the backgrounded app while launching the camera.
+  `iAwareF[AK-Camera](fg-service) *ms`, not in the foreground and in the
+  background for at least 60 s: iAware reclaimed the backgrounded app while
+  launching the camera.
 - `default:coloros-background-reclaim` (Android, `close`, version 2): OPPO,
   OnePlus or realme system kill, exit reason 13, status 0, importance 400,
   description `[UNKNOWN] stop * due to o-stop(40)` or `o-stop(2)`, or exactly

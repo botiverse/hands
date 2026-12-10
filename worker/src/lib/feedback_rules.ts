@@ -379,7 +379,9 @@ export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
     // EMUI/HarmonyOS (iAware) reclaim background apps holding a foreground
     // service when launching the camera (`iAwareF[AK-Camera](fg-service) *ms`),
     // recorded as REASON_SIGNALED (2) / SIGKILL (9) or REASON_UNKNOWN (0) / 0,
-    // importance 125, not in the foreground.
+    // importance 125, not in the foreground. Requires at least 60 s in the
+    // background so an app reclaimed while the user is taking a photo from
+    // inside the app itself is not hidden.
     key: "huawei-honor-camera-fg-service",
     version: 1,
     platforms: ["android"],
@@ -395,6 +397,7 @@ export const DEFAULT_FEEDBACK_RULES: readonly DefaultFeedbackRule[] = [
       exit_importance_max: 125,
       exit_descriptions: ["iAwareF[AK-Camera](fg-service) *ms"],
       foreground: false,
+      background_duration_ms_min: 60000,
     },
     protect_high_risk: true,
   },

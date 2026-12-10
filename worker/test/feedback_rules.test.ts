@@ -168,10 +168,18 @@ describe("feedback rule matching", () => {
     expect(ruleMatches(oneKey, xiaomi({ device_brand: "HUAWEI", device_manufacturer: "HUAWEI" }))).toBe(false);
 
     const huaweiCamera = rule("huawei-honor-camera-fg-service");
-    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 125, crash_exit_description: "iAwareF[AK-Camera](fg-service) 435715ms" }))).toBe(true);
+    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 125, crash_background_duration_ms: 433733,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 435715ms" }))).toBe(true);
     expect(ruleMatches(huaweiCamera, kill({ crash_exit_reason: "unknown", crash_exit_reason_code: 0, crash_exit_status: 0,
-      crash_exit_importance: 125, crash_exit_description: "iAwareF[AK-Camera](fg-service) 1327901ms" }))).toBe(true);
-    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 100, crash_foreground: true, crash_exit_description: "iAwareF[AK-Camera](fg-service) 435715ms" }))).toBe(false);
+      crash_exit_importance: 125, crash_background_duration_ms: 1325922,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 1327901ms" }))).toBe(true);
+    // Short or missing background duration (e.g. user opened the camera from inside the app) must not match.
+    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 125, crash_background_duration_ms: 15000,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 15000ms" }))).toBe(false);
+    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 125,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 435715ms" }))).toBe(false);
+    expect(ruleMatches(huaweiCamera, kill({ crash_exit_importance: 100, crash_foreground: true, crash_background_duration_ms: 433733,
+      crash_exit_description: "iAwareF[AK-Camera](fg-service) 435715ms" }))).toBe(false);
 
     const install = rule("request-install-packages-changed");
     const restart = kill({ crash_exit_reason: "other", crash_exit_reason_code: 13, crash_exit_status: 0, crash_exit_importance: 100,
