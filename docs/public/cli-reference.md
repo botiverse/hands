@@ -1906,10 +1906,50 @@ metrics (`stores.*.daily`, `totals`) follow the range, and
 `stores.app_store.by_territory` splits the App Store counts by territory.
 `stores.app_store.by_campaign` gives App Store first-time downloads and
 redownloads per campaign token (the `ct` parameter on App Store links), from
-Apple's detailed downloads report; an empty `campaign` is downloads with no
-token. Apple applies extra privacy measures to that report, so campaigns with
-few downloads can be missing or lower than in App Store Connect.
+Apple's weekly detailed downloads report, for weeks starting in the range; an
+empty `campaign` is downloads with no token. Apple drops small rows from the
+detailed reports, so campaigns with few downloads can be missing or lower than
+in App Store Connect. `hands app-store analytics` (below) gives other
+breakdowns and granularities.
 Google Play has no country split yet.
+
+### App Store Detailed reports: campaigns, sources, devices
+
+`hands app-store analytics <app>` reads Apple's Detailed reports, which Hands
+ingests alongside the standard ones, and groups them by any of their breakdown
+columns. Any app member can run it.
+
+```bash
+# first-time downloads per campaign, weekly (the default)
+hands app-store analytics raft-ios --from 2026-11-01
+# product page views and taps per campaign, monthly
+hands app-store analytics raft-ios --report engagement --granularity monthly
+# where downloads without a campaign come from
+hands app-store analytics raft-ios --by source_type,source_info --where 'campaign=(none)'
+# redownloads per campaign and device, per week
+hands app-store analytics raft-ios --by date,campaign,device --event redownload
+```
+
+| Option | Values |
+|---|---|
+| `--report` | `downloads` (App Downloads Detailed, default), `engagement` (App Store Discovery and Engagement Detailed: impressions, page views, taps), `installs` (App Store Installation and Deletion Detailed) |
+| `--granularity` | `daily`, `weekly` (default), `monthly`: which of Apple's report instances to read |
+| `--by` | Comma-separated: `date`, `event`, `detail`, `campaign` (default), `source_type`, `source_info`, `page_type`, `device`, `territory` |
+| `--event` | Keep one `Download Type` or `Event` (repeatable), e.g. `first-time download`, `redownload`, `page view`, `impression`, `tap`, `install`, `delete`. Without it, `downloads` counts first-time downloads and the other reports group by event |
+| `--where column=value` | Keep rows whose column equals the value (repeatable); `(none)` matches Apple's empty value |
+| `--from` / `--to` | First and last period start date; default the 90 days up to today |
+| `--limit` | Rows to return, 1-1000 (default 100) |
+
+`date` is the first day of each period (the day, the week or the month).
+`detail` is the Engagement Type (`engagement`) or Download Type (`installs`).
+`unique_counts` adds up Apple's per-row unique counts, so one device can count
+more than once. Apple drops rows below its privacy thresholds, more strictly in
+daily instances than in weekly or monthly ones and more strictly than App Store
+Connect's own pages: every figure is a lower bound, and a small campaign may
+appear only in the weekly or monthly report. Weekly instances arrive a few days
+after each week, monthly ones after each month. The same data is at
+`GET /api/apps/<appId>/stats/app-store/breakdown` with the option names as query
+parameters (one parameter per filtered column, e.g. `campaign=website_download`).
 
 ### App Store analytics reports
 

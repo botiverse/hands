@@ -402,8 +402,66 @@ export async function buildAscApiCall(method: string, path: string, body?: strin
   try { return { method: m, path, body: JSON.parse(text) }; } catch { throw new Error("--body must be valid JSON"); }
 }
 
+export const ANALYTICS_REPORTS = ["downloads", "engagement", "installs"] as const;
+export const ANALYTICS_COLUMNS = ["date", "event", "detail", "campaign", "source_type", "source_info", "page_type", "device", "territory"] as const;
+
+export type AppStoreBreakdown = {
+  report: string;
+  report_name: string;
+  granularity: string;
+  from: string;
+  to: string;
+  by: string[];
+  where: Record<string, string[]>;
+  periods: string[];
+  rows: Array<Record<string, string | number | null>>;
+  truncated: boolean;
+  note: string;
+};
+
+/** Query string for GET /stats/app-store/breakdown; --where column=value repeats, `(none)` is Apple's empty value. */
+export function buildAnalyticsQuery(opts: {
+  report?: string; granularity?: string; from?: string; to?: string; by?: string; event?: string[]; where?: string[]; limit?: string;
+}): URLSearchParams {
+  const q = new URLSearchParams();
+  for (const k of ["report", "granularity", "from", "to", "by", "limit"] as const) if (opts[k]) q.set(k, opts[k]!);
+  for (const e of opts.event ?? []) q.append("event", e);
+  for (const w of opts.where ?? []) {
+    const eq = w.indexOf("=");
+    const column = eq > 0 ? w.slice(0, eq).trim().toLowerCase() : "";
+    if (!(ANALYTICS_COLUMNS as readonly string[]).includes(column)) {
+      throw new Error(`--where expects column=value with column one of ${ANALYTICS_COLUMNS.join(", ")}; got "${w}"`);
+    }
+    q.append(column, w.slice(eq + 1));
+  }
+  return q;
+}
+
+/** Aligned text table of a breakdown, then periods and the privacy note. */
+export function formatAnalytics(b: AppStoreBreakdown): string {
+  const filters = Object.entries(b.where).map(([k, v]) => `${k}=${v.map((x) => (x === "" ? "(none)" : x)).join("|")}`).join(", ");
+  const lines = [`${b.report_name}, ${b.granularity}, periods starting ${b.from}..${b.to}${filters ? `; ${filters}` : ""}`];
+  if (b.rows.length === 0) {
+    lines.push("No rows (Apple has not published this report for the range, or dropped every row below its privacy threshold).");
+  } else {
+    const hasUnique = b.rows.some((r) => r.unique_counts !== null && r.unique_counts !== undefined);
+    const header = [...b.by, "counts", ...(hasUnique ? ["unique_counts"] : [])];
+    const cells = b.rows.map((r) => header.map((h) => {
+      const v = r[h];
+      return v === "" ? "(none)" : v === null || v === undefined ? "-" : String(v);
+    }));
+    const widths = header.map((h, i) => Math.max(h.length, ...cells.map((c) => c[i]!.length)));
+    const fmt = (c: string[]) => c.map((v, i) => (i >= b.by.length ? v.padStart(widths[i]!) : v.padEnd(widths[i]!))).join("  ").trimEnd();
+    lines.push(fmt(header), ...cells.map(fmt));
+    if (b.truncated) lines.push(`(more rows: raise --limit)`);
+  }
+  lines.push(`Periods with data: ${b.periods.length ? b.periods.join(", ") : "none"}`);
+  lines.push(`Note: ${b.note}`);
+  return lines.join("\n");
+}
+
 export function registerAppStoreCommands(program: Command): void {
-  const group = program.command("app-store").description("App Store release through Hands: prepare, listing text, screenshots, preflight, submit, withdraw, release, status, and raw App Store Connect API calls (api). Writes need --commit.");
+  const group = program.command("app-store").description("App Store release through Hands: prepare, listing text, screenshots, preflight, submit, withdraw, release, status, Detailed analytics breakdowns (analytics), and raw App Store Connect API calls (api). Writes need --commit.");
 
   group
     .command("status <appIdOrSlug>")
@@ -487,6 +545,26 @@ export function registerAppStoreCommands(program: Command): void {
       });
       console.log(JSON.stringify(result, null, 2));
       if (result.status >= 400 || result.truncated) process.exitCode = 1;
+    });
+
+  const collect = (v: string, prev: string[] = []) => [...prev, v];
+  group
+    .command("analytics <appIdOrSlug>")
+    .description("App Store Detailed analytics reports (downloads, store engagement, installs/deletions) broken down by campaign, source, page type, device or territory, from what Hands ingested. Any app member. Apple drops small rows, most in daily reports, so the default is weekly.")
+    .option("--report <report>", `Which Detailed report: ${ANALYTICS_REPORTS.join(", ")}.`, "downloads")
+    .option("--granularity <g>", "daily, weekly or monthly report instances.", "weekly")
+    .option("--by <columns>", `Comma-separated columns to group by: ${ANALYTICS_COLUMNS.join(", ")}.`, "campaign")
+    .option("--event <value>", "Keep one Download Type or Event (repeatable), e.g. 'first-time download', redownload, 'page view', impression, tap, install, delete. Default: first-time downloads for the downloads report; the others group by event.", collect)
+    .option("--where <column=value>", "Keep rows whose column equals the value (repeatable; `(none)` matches Apple's empty value), e.g. campaign=website_download.", collect)
+    .option("--from <date>", "First period start date (YYYY-MM-DD); default 90 days before --to.")
+    .option("--to <date>", "Last period start date (YYYY-MM-DD); default today.")
+    .option("--limit <n>", "Rows to return (1-1000).", "100")
+    .option("--json", "Output raw JSON.", false)
+    .action(async (appIdOrSlug: string, opts: { report?: string; granularity?: string; by?: string; event?: string[]; where?: string[]; from?: string; to?: string; limit?: string; json?: boolean }) => {
+      const query = buildAnalyticsQuery(opts);
+      const appId = await resolveAppId(appIdOrSlug);
+      const result = await apiRequest<AppStoreBreakdown>(`/api/apps/${appId}/stats/app-store/breakdown?${query.toString()}`);
+      console.log(jsonRequested(program, opts.json) ? JSON.stringify(result, null, 2) : formatAnalytics(result));
     });
 
   const screenshots = group.command("screenshots").description("App Store screenshot sets.");

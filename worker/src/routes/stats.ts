@@ -17,7 +17,19 @@ import type { AdminEnv } from "../middleware/auth";
 import { getGooglePlayBinding, hasGooglePlayConfiguration } from "../lib/google_play_bindings";
 import { getAscCredentials, getAscCredentialsMeta } from "../lib/asc_credentials";
 import { ascRequest, resolveAscAppId, type AscApiCredentials } from "../lib/asc_api";
-import { queryAscAnalyticsByCampaign, queryAscAnalyticsByTerritory, queryAscAnalyticsDaily } from "../lib/asc_analytics_ingest";
+import {
+  ASC_BREAKDOWN_GROUPS,
+  ASC_BREAKDOWN_REPORTS,
+  ASC_CAMPAIGN_GRANULARITY,
+  ASC_GRANULARITIES,
+  queryAscAnalyticsByCampaign,
+  queryAscAnalyticsByTerritory,
+  queryAscAnalyticsDaily,
+  queryAscBreakdown,
+  type AscBreakdownGroup,
+  type AscBreakdownQuery,
+  type AscGranularity,
+} from "../lib/asc_analytics_ingest";
 import { queryGooglePlayStatsDaily } from "../lib/play_stats_ingest";
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
@@ -470,6 +482,8 @@ async function queryAppStoreStats(
     daily: analytics?.daily ?? [],
     by_territory: byTerritory,
     by_campaign: byCampaign,
+    /** by_campaign counts weeks starting within from..to (Apple's weekly Detailed report). */
+    by_campaign_granularity: ASC_CAMPAIGN_GRANULARITY.toLowerCase(),
     totals: analytics?.totals ?? null,
     analytics_ingest: analytics?.ingest ?? null,
     analytics_note: analytics?.note ?? null,
@@ -754,4 +768,81 @@ export async function handleAppStats(c: AdminContext) {
       app_store: appStore,
     },
   });
+}
+
+const BREAKDOWN_DEFAULT_DAYS = 90;
+const BREAKDOWN_MAX_LIMIT = 1000;
+/** Filter values across all columns (each is one bound parameter; D1 allows 100 per statement). */
+const BREAKDOWN_MAX_FILTER_VALUES = 50;
+
+/**
+ * Parse `GET /api/apps/:appId/stats/app-store/breakdown` query parameters:
+ * report, granularity, from/to (period start dates, default the last 90 days),
+ * by (comma-separated columns), one repeatable parameter per column to filter
+ * on (e.g. campaign=website_download&event=redownload; repeat it for several
+ * values), and limit.
+ */
+export function parseBreakdownQuery(
+  get: (name: string) => string | undefined,
+  all: (name: string) => string[] | undefined,
+  now = Date.now(),
+): AscBreakdownQuery | { error: string } {
+  const report = (get("report") ?? "downloads").toLowerCase();
+  if (!ASC_BREAKDOWN_REPORTS.some((r) => r.key === report)) {
+    return { error: `report must be one of ${ASC_BREAKDOWN_REPORTS.map((r) => r.key).join(", ")}` };
+  }
+  const granularity = (get("granularity") ?? "weekly").toUpperCase() as AscGranularity;
+  if (!ASC_GRANULARITIES.includes(granularity)) return { error: "granularity must be daily, weekly or monthly" };
+  const window = parseStatsWindow(
+    get("from") !== undefined || get("to") !== undefined
+      ? { from: get("from") ?? isoDay((parseDay(get("to")) ?? now) - BREAKDOWN_DEFAULT_DAYS * DAY_MS), to: get("to") }
+      : { window_days: String(BREAKDOWN_DEFAULT_DAYS) },
+    now,
+  );
+  if ("error" in window) return window;
+  const byRaw = (get("by") ?? "campaign").split(",").map((v) => v.trim().toLowerCase()).filter(Boolean);
+  const unknown = byRaw.filter((g) => !(ASC_BREAKDOWN_GROUPS as readonly string[]).includes(g));
+  if (unknown.length) return { error: `by: unknown column ${unknown.join(", ")}; use ${ASC_BREAKDOWN_GROUPS.join(", ")}` };
+  const where: Partial<Record<AscBreakdownGroup, string[]>> = {};
+  for (const g of ASC_BREAKDOWN_GROUPS) {
+    // `(none)` stands for Apple's empty value, which a query string cannot tell from an absent one.
+    // Repeat the parameter for several values; a value may itself contain commas.
+    const values = (all(g) ?? []).map((v) => v.trim()).filter(Boolean)
+      .map((v) => (v === "(none)" ? "" : v));
+    if (values.length) where[g] = values;
+  }
+  if (Object.values(where).reduce((n, v) => n + v.length, 0) > BREAKDOWN_MAX_FILTER_VALUES) {
+    return { error: `at most ${BREAKDOWN_MAX_FILTER_VALUES} filter values` };
+  }
+  const by = byRaw as AscBreakdownGroup[];
+  // Without an event filter or grouping, Download Types (first-time, redownload,
+  // auto-update, ...) or Events (impression, page view, tap, ...) would be added
+  // together: default downloads to first-time downloads and group the others by event.
+  if (!where.event && !by.includes("event")) {
+    if (report === "downloads") where.event = ["first-time download"];
+    else by.push("event");
+  }
+  const limitRaw = get("limit");
+  const limit = limitRaw === undefined ? 100 : Number(limitRaw);
+  if (!Number.isInteger(limit) || limit < 1 || limit > BREAKDOWN_MAX_LIMIT) return { error: `limit must be 1-${BREAKDOWN_MAX_LIMIT}` };
+  return {
+    report: report as AscBreakdownQuery["report"],
+    granularity,
+    from: window.fromDay,
+    to: window.toDay,
+    by,
+    where,
+    limit,
+  };
+}
+
+/** App Store Detailed report rows (campaign, source, page type, device, territory) grouped as asked. */
+export async function handleAppStoreBreakdown(c: AdminContext) {
+  const appId = c.req.param("appId") ?? "";
+  const app = await c.env.DB.prepare("SELECT id FROM apps WHERE id = ?1 AND archived = 0").bind(appId).first<{ id: string }>();
+  if (!app) return c.json({ error: "app not found" }, 404);
+  const query = parseBreakdownQuery((n) => c.req.query(n), (n) => c.req.queries(n));
+  if ("error" in query) return c.json({ error: query.error, code: "INVALID_BREAKDOWN_QUERY" }, 400);
+  const result = await queryAscBreakdown(c.env.DB, appId, query);
+  return c.json({ ...result, granularity: result.granularity.toLowerCase() });
 }

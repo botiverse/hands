@@ -1197,7 +1197,35 @@ hands stats raft-android --from 2026-11-01 --to 2026-11-07 --json
 - `direct.by_country`：按国家去重的设备数（取设备当天第一次上报时网络所在的国家代码，不知道时为 `unknown`）；
 - `direct.recorded_since`：最早有按天数据的日期。Hands 从 2026-11-24 开始记录，更早的日期没有数据。
 
-这几项严格按范围计算，`--channel` 也生效。直装的其它数字（`direct.devices`、`by_version`、`by_channel`）仍然是从现在往前算，因为 Hands 对它们只保留每台设备最近一次上报。商店的每日指标（`stores.*.daily`、`totals`）按范围计算，`stores.app_store.by_territory` 给出 App Store 按地区的拆分，`stores.app_store.by_campaign` 给出按营销活动标记（App Store 链接上的 `ct` 参数）统计的首次下载和重新下载，来自苹果的详细下载报告，`campaign` 为空表示没有带标记的下载。苹果对这份报告有额外的隐私处理，下载很少的营销活动可能缺失或比 App Store Connect 里少。Google Play 暂时还没有按国家拆分。
+这几项严格按范围计算，`--channel` 也生效。直装的其它数字（`direct.devices`、`by_version`、`by_channel`）仍然是从现在往前算，因为 Hands 对它们只保留每台设备最近一次上报。商店的每日指标（`stores.*.daily`、`totals`）按范围计算，`stores.app_store.by_territory` 给出 App Store 按地区的拆分，`stores.app_store.by_campaign` 给出按营销活动标记（App Store 链接上的 `ct` 参数）统计的首次下载和重新下载，来自苹果的详细下载报告的周报，统计起始日在范围内的各周，`campaign` 为空表示没有带标记的下载。苹果会去掉详细报告里数量太小的行，下载很少的营销活动可能缺失或比 App Store Connect 里少。其它拆分方式和粒度见下面的 `hands app-store analytics`。Google Play 暂时还没有按国家拆分。
+
+### App Store 详细报告：营销活动、来源、设备
+
+`hands app-store analytics <app>` 读取苹果的详细报告（Hands 会和标准报告一起拉取入库），可以按报告里的任意拆分列分组。应用的任何成员都可以运行。
+
+```bash
+# 每个营销活动的首次下载，按周（默认）
+hands app-store analytics raft-ios --from 2026-11-01
+# 每个营销活动的产品页浏览和点击，按月
+hands app-store analytics raft-ios --report engagement --granularity monthly
+# 没带营销活动的下载来自哪里
+hands app-store analytics raft-ios --by source_type,source_info --where 'campaign=(none)'
+# 每周每个营销活动、每种设备的重新下载
+hands app-store analytics raft-ios --by date,campaign,device --event redownload
+```
+
+| 选项 | 取值 |
+|---|---|
+| `--report` | `downloads`（App Downloads Detailed，默认）、`engagement`（App Store Discovery and Engagement Detailed：展示、页面浏览、点击）、`installs`（App Store Installation and Deletion Detailed） |
+| `--granularity` | `daily`、`weekly`（默认）、`monthly`：读取苹果哪种粒度的报告 |
+| `--by` | 逗号分隔：`date`、`event`、`detail`、`campaign`（默认）、`source_type`、`source_info`、`page_type`、`device`、`territory` |
+| `--event` | 只保留某个 `Download Type` 或 `Event`（可重复），如 `first-time download`、`redownload`、`page view`、`impression`、`tap`、`install`、`delete`。不指定时，`downloads` 统计首次下载，其它报告按 event 分组 |
+| `--where column=value` | 只保留该列等于该值的行（可重复）；`(none)` 匹配苹果给出的空值 |
+| `--from` / `--to` | 第一个和最后一个周期的起始日期；默认是到今天为止的 90 天 |
+| `--limit` | 返回行数，1-1000（默认 100） |
+
+`date` 是每个周期（日、周或月）的第一天。`detail` 是 Engagement Type（`engagement`）或 Download Type（`installs`）。`unique_counts` 是苹果每行唯一数的合计，同一台设备可能被算多次。苹果会去掉低于隐私门槛的行，日报比周报、月报更严格，也比 App Store Connect 网页更严格：所有数字都是下限，小的营销活动可能只出现在周报或月报里。周报在每周结束几天后生成，月报在每月结束后生成。同样的数据也可以通过 `GET /api/apps/<appId>/stats/app-store/breakdown` 获取，查询参数与选项同名（每个要筛选的列一个参数，如 `campaign=website_download`）。
+
 
 ### App Store 分析报表
 
