@@ -219,6 +219,31 @@ interface GooglePlayAdapterService {
     commit: { changes_in_review_behavior: "ERROR_IF_IN_REVIEW"; changes_not_sent_for_review: false };
   }>>;
   /**
+   * Halt or resume the track release carrying versionCode; only its status and
+   * userFraction change. ERROR_IF_IN_REVIEW commit, then a readback. Optional: an
+   * adapter deployed before this RPC does not have it.
+   */
+  setRolloutState?(input: GooglePlayBindingInput & {
+    handsTrack: keyof GooglePlayTracks;
+    action: "halt" | "resume";
+    versionCode: number;
+    expectedSha256: string;
+    operationId: string;
+    rolloutPercent?: number | null;
+  }): Promise<GooglePlayAdapterResult<{
+    edit_id: string;
+    package_name: string;
+    version_code: number;
+    track: keyof GooglePlayTracks;
+    play_track: string;
+    sha256: string;
+    action: "halt" | "resume";
+    before: { status: string | null; user_fraction: number | null };
+    after: { status: string | null; user_fraction: number | null };
+    serving_version_codes: number[];
+    commit: { changes_in_review_behavior: "ERROR_IF_IN_REVIEW"; changes_not_sent_for_review: false };
+  }>>;
+  /**
    * Upload deobfuscation files for a versionCode Play already holds, in one edit of
    * their own (no track/rollout/bundle change). dry_run: insert, check, delete.
    * commit: insert, check, upload each declared file, commit. Failure deletes the edit.

@@ -793,6 +793,19 @@ describe("Hands-managed Raft notifications", () => {
     expect(failedSymbols).toContain("Symbols upload failed or was blocked");
     expect(failedSymbols).toContain("Reason code: play\\_api\\_rejected");
     expect(failedSymbols).not.toContain("Release submission failed");
+    const halted = make("google_play:submission_succeeded", { action: "halt", track: "production", rollout_percent: 100, serving_version_codes: [13800005] });
+    expect(halted).toContain("Google Play · Rollout halted");
+    expect(halted).toContain("Users who have not updated now get build 13800005.");
+    expect(halted).not.toContain("Requested rollout");
+    expect(halted).not.toContain("Review status is not yet confirmed");
+    expect(halted).not.toContain("Action:");
+    expect(make("google_play:submission_succeeded", { action: "halt", serving_version_codes: [] }))
+      .toContain("No longer offered to new users or updates.");
+    const resumed = make("google_play:submission_succeeded", { action: "resume", rollout_percent: 10 });
+    expect(resumed).toContain("Google Play · Rollout resumed");
+    expect(resumed).toContain("Requested rollout: 10%");
+    expect(make("google_play:submission_failed", { action: "halt", reason: "play_edit_in_review" }))
+      .toContain("Halting the rollout failed or was blocked");
   });
 
   it("renders known review states without overstating Play availability or TestFlight invitations", () => {

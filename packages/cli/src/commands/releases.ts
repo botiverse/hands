@@ -47,6 +47,8 @@ interface PlayDistributionState {
   track?: string | null;
   version_code?: number | null;
   rollout_percent?: number | null;
+  /** active, halted (play-halt) or failed-closed. */
+  state?: string | null;
   last_edit_id?: string | null;
   last_receipt_id?: string | null;
 }
@@ -69,6 +71,10 @@ interface PlayWriteResult {
     cancelled_in_review?: boolean;
     in_review_before?: Array<{ track: string; release_name: string; version_codes: number[] }> | null;
   } | null;
+  /** Present for play-halt and play-resume: the track release's status after the change. */
+  status?: string | null;
+  /** Present for play-halt and play-resume: the completed release Google serves on the track now. */
+  serving_version_codes?: number[];
   /** Present for play-release-notes. */
   release_notes?: {
     sent?: string[];
@@ -122,14 +128,6 @@ export function parseDeobfuscationKinds(value: string): string[] {
     throw new Error("--kinds must be a comma-separated list of: proguard, nativeCode");
   }
   return DEOBFUSCATION_KINDS.filter((kind) => requested.includes(kind));
-}
-
-function parsePlayVersionCode(value: string): number {
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    throw new Error("--to-version-code must be a positive integer");
-  }
-  return parsed;
 }
 
 /**
@@ -244,6 +242,54 @@ function parseRolloutPercent(value: string): number {
     throw new Error("--rollout-percent must be an integer from 0 to 100");
   }
   return parsed;
+}
+
+async function runRolloutStateCommand(
+  action: "halt" | "resume",
+  appIdOrSlug: string,
+  releaseId: string,
+  opts: { note: string; rolloutPercent?: string; json?: boolean },
+  command: Command,
+): Promise<void> {
+  let rolloutPercent: number | undefined;
+  if (opts.rolloutPercent !== undefined) {
+    rolloutPercent = parseRolloutPercent(opts.rolloutPercent);
+    if (rolloutPercent < 1) throw new Error("--rollout-percent must be an integer from 1 to 100");
+  }
+  const appId = await resolveAppId(appIdOrSlug);
+  const body: Record<string, unknown> = {
+    expected_revision: await fetchReleaseRevision(appId, releaseId),
+    approval: { note: opts.note },
+    ...(rolloutPercent !== undefined ? { rollout_percent: rolloutPercent } : {}),
+  };
+  let res: PlayWriteResult;
+  try {
+    res = await apiRequest<PlayWriteResult>(
+      `/api/apps/${appId}/releases/${releaseId}/distributions/play/${action}`,
+      { method: "POST", body, retryOnUnauthorized: false },
+    );
+  } catch (err) {
+    throw playWriteError(action, err, appIdOrSlug, releaseId);
+  }
+  if (opts.json || command.optsWithGlobals<{ json?: boolean }>().json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  console.log(action === "halt"
+    ? `Halted the Google Play rollout for release ${releaseId}.`
+    : `Resumed the Google Play rollout for release ${releaseId}.`);
+  console.log(`  receipt:     ${res.receipt_id}`);
+  console.log(`  play edit:   ${res.edit_id ?? "unavailable"}`);
+  console.log(`  track:       ${res.track ?? "(unknown)"}`);
+  console.log(`  versionCode: ${res.version_code ?? "unavailable"}`);
+  if (res.status) console.log(`  status:      ${res.status}`);
+  if (action === "resume" && res.rollout_percent != null) console.log(`  rollout:     ${res.rollout_percent}%`);
+  const serving = res.serving_version_codes ?? [];
+  if (action === "halt") {
+    console.log(serving.length
+      ? `  now serving: versionCode ${serving.join(", ")} to users who have not updated`
+      : "  now serving: no other completed release on this track");
+  }
 }
 
 function releaseRevision(raw: unknown): number {
@@ -808,6 +854,7 @@ export function registerReleaseCommands(program: Command): void {
       console.log(`  track:        ${play.track ?? "(none)"}`);
       console.log(`  versionCode:  ${play.version_code ?? "(none)"}`);
       console.log(`  rollout:      ${play.rollout_percent == null ? "(not started)" : `${play.rollout_percent}%`}`);
+      if (play.state && play.state !== "active") console.log(`  state:        ${play.state}`);
       console.log(`  last edit:    ${play.last_edit_id ?? "(none)"}`);
       console.log(`  last receipt: ${play.last_receipt_id ?? "(none)"}`);
     });
@@ -1043,8 +1090,8 @@ export function registerReleaseCommands(program: Command): void {
 
   releases
     .command("play-halt <appIdOrSlug> <releaseId>")
-    .description("Halt the staged Google Play rollout for a release (publisher role; no auto-retry).")
-    .requiredOption("--note <note>", "Approval note written into the promotion receipt's approvals (required, non-empty).")
+    .description("Pull a bad release from Google Play: halt its rollout on the track Hands promoted it to. A staged rollout stops where it is. A 100% release is halted too, and Google then offers the track's previous release to everyone who has not updated (not on internal testing, and not for the first release of a track). Devices that already installed it keep it; ship the fix with a higher versionCode via play-promote. Undo with play-resume (publisher role; no auto-retry).")
+    .requiredOption("--note <note>", "Why it is pulled; written into the receipt's approvals (required, non-empty).")
     .option("--json", "Output JSON.", false)
     .action(async (
       appIdOrSlug: string,
@@ -1052,70 +1099,22 @@ export function registerReleaseCommands(program: Command): void {
       opts: { note: string; json?: boolean },
       command: Command,
     ) => {
-      const appId = await resolveAppId(appIdOrSlug);
-      const body: Record<string, unknown> = {
-        expected_revision: await fetchReleaseRevision(appId, releaseId),
-        approval: { note: opts.note },
-      };
-      let res: PlayWriteResult;
-      try {
-        res = await apiRequest<PlayWriteResult>(
-          `/api/apps/${appId}/releases/${releaseId}/distributions/play/halt`,
-          { method: "POST", body, retryOnUnauthorized: false },
-        );
-      } catch (err) {
-        throw playWriteError("halt", err, appIdOrSlug, releaseId);
-      }
-      if (opts.json || command.optsWithGlobals<{ json?: boolean }>().json) {
-        console.log(JSON.stringify(res, null, 2));
-        return;
-      }
-      console.log(`Halted the Google Play rollout for release ${releaseId}.`);
-      console.log(`  receipt:     ${res.receipt_id}`);
-      console.log(`  play edit:   ${res.edit_id ?? "unavailable"}`);
-      console.log(`  track:       ${res.track ?? "(unknown)"}`);
-      console.log(`  versionCode: ${res.version_code ?? "unavailable"}`);
-      if (res.rollout_percent != null) console.log(`  rollout:     ${res.rollout_percent}%`);
+      await runRolloutStateCommand("halt", appIdOrSlug, releaseId, opts, command);
     });
 
   releases
-    .command("play-rollback <appIdOrSlug> <releaseId>")
-    .description("Republish a previous stable versionCode on Google Play (Play has no in-place downgrade; publisher role).")
-    .requiredOption("--to-version-code <versionCode>", "Previous stable versionCode to republish at a higher versionCode.")
-    .requiredOption("--note <note>", "Approval note written into the promotion receipt's approvals (required, non-empty).")
+    .command("play-resume <appIdOrSlug> <releaseId>")
+    .description("Resume a Google Play rollout halted with play-halt: at --rollout-percent, else at the percentage it was halted at, or 100% (publisher role; no auto-retry).")
+    .option("--rollout-percent <percent>", "Resume at this percentage (1-100; below 100 only on production and open testing).")
+    .requiredOption("--note <note>", "Approval note written into the receipt's approvals (required, non-empty).")
     .option("--json", "Output JSON.", false)
     .action(async (
       appIdOrSlug: string,
       releaseId: string,
-      opts: { toVersionCode: string; note: string; json?: boolean },
+      opts: { note: string; rolloutPercent?: string; json?: boolean },
       command: Command,
     ) => {
-      const toVersionCode = parsePlayVersionCode(opts.toVersionCode);
-      const appId = await resolveAppId(appIdOrSlug);
-      const body: Record<string, unknown> = {
-        to_version_code: toVersionCode,
-        expected_revision: await fetchReleaseRevision(appId, releaseId),
-        approval: { note: opts.note },
-      };
-      let res: PlayWriteResult;
-      try {
-        res = await apiRequest<PlayWriteResult>(
-          `/api/apps/${appId}/releases/${releaseId}/distributions/play/rollback`,
-          { method: "POST", body, retryOnUnauthorized: false },
-        );
-      } catch (err) {
-        throw playWriteError("rollback", err, appIdOrSlug, releaseId);
-      }
-      if (opts.json || command.optsWithGlobals<{ json?: boolean }>().json) {
-        console.log(JSON.stringify(res, null, 2));
-        return;
-      }
-      console.log(`Rolled back release ${releaseId} on Google Play to versionCode ${toVersionCode}.`);
-      console.log(`  receipt:     ${res.receipt_id}`);
-      console.log(`  play edit:   ${res.edit_id ?? "unavailable"}`);
-      console.log(`  track:       ${res.track ?? "(unknown)"}`);
-      console.log(`  versionCode: ${res.version_code ?? "unavailable"}`);
-      if (res.rollout_percent != null) console.log(`  rollout:     ${res.rollout_percent}%`);
+      await runRolloutStateCommand("resume", appIdOrSlug, releaseId, opts, command);
     });
 
   releases

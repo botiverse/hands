@@ -12,6 +12,7 @@ import type {
   StoreListingPushRpcInput,
   StoreListingReadRpcInput,
   TrackMaximumRpcInput,
+  SetRolloutStateRpcInput,
   UpdateReleaseNotesRpcInput,
   UploadDeobfuscationRpcInput,
 } from "./types";
@@ -57,6 +58,10 @@ export default class GooglePlayAdapter extends WorkerEntrypoint<PlayAdapterEnv> 
 
   updateReleaseNotes(input: UpdateReleaseNotesRpcInput) {
     return this.service.updateReleaseNotes(input, this.env);
+  }
+
+  setRolloutState(input: SetRolloutStateRpcInput) {
+    return this.service.setRolloutState(input, this.env);
   }
 
   uploadDeobfuscation(

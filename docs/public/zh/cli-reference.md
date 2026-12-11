@@ -444,6 +444,43 @@ hands releases play-upload-symbols raft-android <release> --kinds proguard \
 
 API：`POST /api/apps/:appId/releases/:releaseId/distributions/play/upload-symbols`，请求体 `{mode?: "dry_run" | "commit", kinds?, expected_revision, approval: {note}}`。参阅 OpenAPI。
 
+## 撤回有问题的版本
+
+版本发出去后发现有问题，各渠道能做的止损：
+
+| 发到哪里 | 怎么停 | 用户会怎样 |
+|---|---|---|
+| Hands 渠道（main、beta 等） | `hands releases cancel <app> <release>` | 客户端下次检查更新时重新拿到被它替换的上一个版本。 |
+| Google Play | `hands releases play-halt <app> <release>` | 不再有新安装或更新拿到它；Play 改为提供该轨道的上一个版本。 |
+| App Store，上线前 | `hands app-store withdraw <app> --version-name <v> --commit` | 没有影响：用户还拿不到它。 |
+| App Store，上线后 | App Store Connect | Hands 还没有对应命令。可以在 App Store Connect 里暂停分阶段发布，或者发修复版（可申请加急审核）。 |
+| AppGallery | AppGallery Connect | Hands 还不做 AppGallery 正式上架。 |
+
+没有任何商店能把已经装到设备上的版本收回，这些设备只能等更新的版本。
+
+### Google Play：暂停和恢复发布
+
+```bash
+# 停止分发（分阶段发布中或已 100% 全量都可以）
+hands releases play-halt raft-android <release> --note "启动崩溃"
+
+# 照常发布修复版，它会替换轨道上被暂停的版本
+hands releases play-promote raft-android <fixed-release> --track production --note "1.39.1 修复"
+
+# 或者把暂停的版本恢复（沿用原比例，或指定新比例）
+hands releases play-resume raft-android <release> --rollout-percent 10 --note "误报"
+```
+
+- `play-halt` 作用在 Hands 推送该版本时用的轨道上。分阶段发布会停在当前比例。100% 全量的版本也能暂停：之后还没更新的用户会拿到该轨道上一个全量版本，命令输出里的 `now serving` 会给出它的 versionCode。
+- Google 不允许暂停 **internal** 内部测试轨道上的全量版本（Hands 会先拒绝，返回 `rollout_state_conflict`），也不允许暂停某个轨道的**第一个**版本，因为没有可以回退的版本（Hands 原样转告 Google 的错误）。
+- 如果命令返回 `edit_state_unknown`，更改可能已经生效。再次执行前请先用 `play-status` 或 Play Console 确认。对已经暂停的版本执行暂停，Hands 会把它记为已暂停，不会改动 Play。
+- 提交方式是 `ERROR_IF_IN_REVIEW`：该应用有其他更改正在审核时会失败并返回 `edit_in_review`，Hands 不会取消那个审核。这种情况请在 Play Console 里暂停。
+- 暂停不经过推送版本时的验收和分发冻结检查，但仍需要已登录的人或 agent 具有 **publisher** 角色，并使用按包名加的 Play 编辑锁。`play-resume` 会把版本重新发出去，所以还要求验收通过、没有未关闭的分发冻结。
+- 每次执行都会写一条 `play-promotion` 回执（`halt` / `resume`）并发一张卡片。在恢复之前，该版本的 `play-status` 会显示 `state: halted`；修复版替换它之后也仍然这样显示。
+- 轨道上有已暂停的版本时，`play-promote` 照常可以推送，并把暂停的版本替换掉，所以修复版按平时的方式发布即可。轨道上有正在进行的分阶段发布时，推送仍会被拒绝。
+
+API：`POST /api/apps/:appId/releases/:releaseId/distributions/play/halt`，请求体 `{expected_revision, approval: {note}}`；`.../play/resume`，请求体 `{expected_revision, approval: {note}, rollout_percent?}`（见 OpenAPI）。
+
 ## Google Play 商店详情
 
 通过 Hands 更新 Play 商店详情文本（应用名称、简短和完整描述、宣传视频）及图片（截图、宣传图、图标），无需手动编辑 Play Console。Hands 保存应用 Google 凭据；命令行不会看到它。需要应用 **publisher** 角色及经过验证并启用的 Google Play 绑定。

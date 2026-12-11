@@ -76,9 +76,9 @@ interface PlayReadback {
 
 interface GateFailure {
   code: "gate_failed" | "edit_conflict" | "version_conflict" | "play_api_error" | "hold_active" | "forbidden"
-    | "edit_in_review" | "edit_state_unknown";
+    | "edit_in_review" | "edit_state_unknown" | "rollout_state_conflict";
   gate: "immutable_binding" | "acceptance_receipt" | "channel" | "version_code" | "edit_lock" | "live_hold" | "permission" | "release_notes" | "review_state"
-    | "deobfuscation_files" | null;
+    | "deobfuscation_files" | "rollout" | null;
   message: string;
   receipt_id?: string | null;
   /** Specific, stable reason within the gate (e.g. play_release_notes_too_long). */
@@ -878,7 +878,7 @@ async function failedPromotionReceipt(
   reason: string,
   details: unknown,
   options: {
-    action?: "promote" | "send-for-review" | "release-notes";
+    action?: "promote" | "send-for-review" | "release-notes" | "halt" | "resume";
     review?: Record<string, unknown>;
     releaseNotes?: Record<string, unknown>;
     notification?: Record<string, unknown>;
@@ -1554,7 +1554,7 @@ export async function handleSendPlayDistributionForReview(c: AdminContext) {
  *
  * promote is the only other way notes reach Play, and it cannot help once a
  * versionCode is on the track: it refuses a versionCode that is not above the
- * track maximum, and a completed release cannot be halted on Play. This edits the
+ * track maximum, and halting a release would pull it rather than fix its notes. This edits the
  * track release that carries the versionCode in place: same versionCodes, status,
  * userFraction and country targeting, other releases untouched; only its
  * releaseNotes become the changelog's (mapped exactly as promote maps them).
@@ -2193,34 +2193,247 @@ export async function handleListDistributions(c: Context<{ Bindings: Env }>) {
   });
 }
 
-async function unsupportedPlayMutation(c: AdminContext, action: "halt" | "rollback-republish") {
-  const actor = currentActorInfo(c);
-  let body: {
-    expected_revision?: number;
-    approval?: { note?: string };
-    to_version_code?: number;
-  };
+interface PlayRolloutStateInput {
+  expected_revision: number;
+  approval: { note: string };
+  rollout_percent?: number;
+}
+
+function normalizePlayRolloutStateInput(input: unknown, action: "halt" | "resume"): PlayRolloutStateInput {
+  if (!input || typeof input !== "object") throw new Error("request body required");
+  const body = input as { expected_revision?: unknown; approval?: { note?: unknown }; rollout_percent?: unknown };
+  const expectedRevision = positiveRevision(body.expected_revision);
+  if (expectedRevision === null) throw new Error("expected_revision must be a non-negative integer");
+  const note = typeof body.approval?.note === "string" ? body.approval.note.trim() : "";
+  if (!note) throw new Error("approval.note required");
+  if (body.rollout_percent === undefined || body.rollout_percent === null) {
+    return { expected_revision: expectedRevision, approval: { note } };
+  }
+  if (action === "halt") throw new Error("rollout_percent applies to resume only");
+  const percent = body.rollout_percent;
+  if (typeof percent !== "number" || !Number.isInteger(percent) || percent < 1 || percent > 100) {
+    throw new Error("rollout_percent must be an integer from 1 to 100");
+  }
+  return { expected_revision: expectedRevision, approval: { note }, rollout_percent: percent };
+}
+
+/**
+ * Halt or resume the Google Play rollout of a release Hands put on a track.
+ *
+ * halt: a staged (inProgress) or fully rolled out (completed) release stops being
+ * offered. For a completed release Google then serves the track's previous
+ * completed release to everyone who has not updated (not on internal testing, and
+ * not for the first release of a track). Users who already installed it keep it.
+ * resume: a halted release goes back to its staged fraction, the requested
+ * rollout_percent, or 100%.
+ *
+ * Halt is the stop button for a bad release, so it skips the gates that guard
+ * putting bytes on Play (acceptance, sealed AAB, live hold); it still needs an
+ * authenticated human or agent publisher, the release revision, a note, the
+ * release on that track through Hands, a verified binding for the package, and
+ * the package's Play edit lock. Resume puts the release back out, so it also
+ * needs a passing acceptance and no live hold. Halting a release that is already
+ * halted writes nothing on Play and records it as halted. Commit is ERROR_IF_IN_REVIEW: another change in review is a 409
+ * edit_in_review and is never cancelled. Every adapter outcome writes a
+ * play-promotion receipt (action halt/resume); success updates
+ * play_distribution_state (state halted/active, rollout_percent).
+ */
+async function handleSetPlayRolloutState(c: AdminContext, action: "halt" | "resume") {
+  const appId = c.req.param("appId") ?? "";
+  const releaseId = c.req.param("releaseId") ?? "";
+  let input: PlayRolloutStateInput;
   try {
-    body = await c.req.json();
-  } catch {
-    return fail(c, 403, { code: "forbidden", gate: "permission", message: `${action} requires a valid JSON approval body` });
+    input = normalizePlayRolloutStateInput(await c.req.json(), action);
+  } catch (error) {
+    return fail(c, 400, { code: "gate_failed", gate: "permission", message: (error as Error).message });
   }
-  if ((actor.type !== "human" && actor.type !== "agent") || positiveRevision(body.expected_revision) === null || !body.approval?.note?.trim()) {
-    return fail(c, 403, { code: "forbidden", gate: "permission", message: `${action} requires expected_revision and an authenticated human or agent submission note` });
+  const actorType = currentActorInfo(c).type;
+  if (actorType !== "human" && actorType !== "agent") {
+    return fail(c, 403, { code: "forbidden", gate: "permission", message: `Play ${action} requires an authenticated human or agent publisher` });
   }
-  if (action === "rollback-republish") {
-    const toVersionCode = Number(body.to_version_code);
-    if (!Number.isSafeInteger(toVersionCode) || toVersionCode <= 0) {
-      return fail(c, 400, { code: "gate_failed", gate: "version_code", message: "rollback-republish requires a positive to_version_code" });
+  const artifact = await getReleaseArtifact(c.env.DB, appId, releaseId);
+  if (!artifact) return fail(c, 400, { code: "gate_failed", gate: "channel", message: "release does not contain an Android AAB" });
+  if (artifact.release_revision !== input.expected_revision) {
+    return fail(c, 409, { code: "version_conflict", gate: null, message: `release revision is ${artifact.release_revision}, not ${input.expected_revision}` });
+  }
+  const state = await c.env.DB.prepare(
+    "SELECT track, version_code, state, rollout_percent FROM play_distribution_state WHERE app_id = ?1 AND release_id = ?2",
+  ).bind(appId, releaseId).first<{ track: PlayTrack; version_code: number; state: string; rollout_percent: number | null }>();
+  if (!state || state.version_code !== artifact.version_code) {
+    return fail(c, 400, { code: "gate_failed", gate: "channel", failure_code: "not_promoted_to_track", message: `release versionCode ${artifact.version_code} has not been promoted to Google Play through Hands` });
+  }
+  const track = state.track;
+  if (input.rollout_percent !== undefined && input.rollout_percent < 100 && track !== "production" && track !== "open") {
+    return fail(c, 400, { code: "gate_failed", gate: "rollout", message: "a partial rollout is supported only on the production and open testing tracks" });
+  }
+  if (action === "resume") {
+    // Resume puts the bytes back out, so the latest acceptance must still pass.
+    const acceptance = await latestAcceptance(c.env.DB, appId, releaseId, artifact.asset_id);
+    if (!acceptanceMatches(artifact, acceptance)) {
+      return fail(c, 400, { code: "gate_failed", gate: "acceptance_receipt", message: "latest Hands acceptance receipt does not pass for the exact AAB" });
     }
+    const hold = await c.env.DB.prepare(
+      "SELECT id FROM release_distribution_holds WHERE app_id = ?1 AND release_id = ?2 AND closed_at IS NULL LIMIT 1",
+    ).bind(appId, releaseId).first();
+    if (hold) return fail(c, 403, { code: "hold_active", gate: "live_hold", message: "release has an active distribution hold" });
   }
-  return fail(c, 502, { code: "play_api_error", gate: null, message: `${action} is fail-closed until the Google Play release service implements this operation` });
+  if (!c.env.PLAY_RELEASE_SERVICE) {
+    return fail(c, 502, { code: "play_api_error", gate: null, message: "Google Play release service is not configured" });
+  }
+  const playService = c.env.PLAY_RELEASE_SERVICE;
+  if (typeof playService.setRolloutState !== "function") {
+    return fail(c, 502, { code: "play_api_error", gate: null, message: `Google Play release service does not support ${action} yet; deploy the Play adapter first` });
+  }
+  let binding;
+  try {
+    binding = await getGooglePlayBinding(c.env.DB, appId, c.env.PLAY_CRED_ENC_KEYS);
+  } catch {
+    return fail(c, 502, { code: "play_api_error", gate: "permission", message: "Google Play credentials are unavailable for this app" });
+  }
+  if (!binding || !hasGooglePlayConfiguration(binding) || binding.enabled !== 1 || binding.verification_state !== "verified") {
+    return fail(c, 403, { code: "forbidden", gate: "permission", message: "Google Play must be bound, verified, and enabled for this app" });
+  }
+  if (binding.package_name !== artifact.package_name) {
+    return fail(c, 400, { code: "gate_failed", gate: "immutable_binding", message: "AAB package does not match this app's Google Play binding" });
+  }
+
+  const actor = currentActor(c);
+  const operationId = crypto.randomUUID();
+  const options = { action, notification: { action } };
+  if (!(await takeLock(c.env.DB, appId, artifact, operationId, actor))) {
+    return fail(c, 409, { code: "edit_conflict", gate: "edit_lock", message: "another Play edit is active for this package" });
+  }
+  return withPlayEditLock(c, operationId, async () => {
+    const reserved = await c.env.DB.prepare(
+      `UPDATE releases SET revision = revision + 1, updated_at = ?1
+       WHERE app_id = ?2 AND id = ?3 AND revision = ?4`,
+    ).bind(Date.now(), appId, releaseId, input.expected_revision).run();
+    if (Number(reserved.meta?.changes ?? 0) !== 1) {
+      return fail(c, 409, { code: "version_conflict", gate: null, message: "release changed before the Play edit was reserved" });
+    }
+    let reply;
+    try {
+      reply = await playService.setRolloutState!({
+        credential: binding.credential,
+        packageName: binding.package_name,
+        tracks: binding.tracks,
+        handsTrack: track,
+        action,
+        versionCode: artifact.version_code,
+        expectedSha256: artifact.file_hash,
+        operationId,
+        ...(input.rollout_percent !== undefined ? { rolloutPercent: input.rollout_percent } : {}),
+      });
+    } catch {
+      const receiptId = await failedPromotionReceipt(c, artifact, actor, track, input.approval.note, "play_api_error", { request: "failed" }, options);
+      return fail(c, 502, { code: "play_api_error", gate: null, message: `Play ${action} request failed`, receipt_id: receiptId });
+    }
+    if (!reply?.ok) {
+      const code = typeof reply?.error?.code === "string" && IDENTIFIER_RE.test(reply.error.code) ? reply.error.code : "unknown";
+      const cause = receiptCause(reply?.error?.cause);
+      const receiptId = await failedPromotionReceipt(c, artifact, actor, track, input.approval.note, "play_api_error", {
+        code,
+        ...(cause ? { cause } : {}),
+      }, options);
+      const message = reply?.error?.message ?? `Play ${action} failed`;
+      if (code === "play_edit_in_review" || code === "play_changes_not_sent_for_review" || code === "play_review_not_managed") {
+        return fail(c, 409, { code: "edit_in_review", gate: null, failure_code: code, message, receipt_id: receiptId, ...withPlayUpstream(reply?.error) });
+      }
+      if (code === "play_edit_state_unknown" || code === "play_commit_ambiguous") {
+        return fail(c, 502, { code: "edit_state_unknown", gate: null, failure_code: code, message, receipt_id: receiptId, ...withPlayUpstream(reply?.error) });
+      }
+      if (code === "play_rollout_already_halted" || code === "play_rollout_not_haltable" || code === "play_rollout_not_halted") {
+        return fail(c, 409, { code: "rollout_state_conflict", gate: null, failure_code: code, message, receipt_id: receiptId });
+      }
+      if (code === "play_release_not_on_track" || code === "play_bundle_not_on_play" || code === "aab_integrity_mismatch") {
+        return fail(c, 409, { code: "gate_failed", gate: "immutable_binding", failure_code: code, message, receipt_id: receiptId, ...withPlayUpstream(reply?.error) });
+      }
+      return fail(c, 502, { code: "play_api_error", gate: null, failure_code: code, message, receipt_id: receiptId, ...withPlayUpstream(reply?.error) });
+    }
+    const value = reply.value;
+    const readback: PlayReadback = {
+      edit_id: value.edit_id, package_name: value.package_name, version_code: value.version_code,
+      track: value.track, sha256: value.sha256,
+    };
+    const afterStatus = value.after?.status;
+    const expectedStatus = action === "halt" ? "halted" : ["inProgress", "completed"];
+    const statusMatches = typeof afterStatus === "string"
+      && (Array.isArray(expectedStatus) ? expectedStatus.includes(afterStatus) : afterStatus === expectedStatus);
+    if (typeof value.edit_id !== "string" || !value.edit_id || !playReadbackMatches(artifact, track, readback) || !statusMatches) {
+      const receiptId = await failedPromotionReceipt(c, artifact, actor, track, input.approval.note, "play_readback_mismatch", { readback }, options);
+      return fail(c, 502, { code: "play_api_error", gate: "immutable_binding", message: `Play ${action} answer did not match package/version/track/SHA-256/status`, receipt_id: receiptId });
+    }
+    const fraction = (raw: unknown) => typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : null;
+    const afterFraction = fraction(value.after?.user_fraction);
+    const rolloutPercent = afterStatus === "completed" ? 100
+      : afterFraction !== null ? Math.round(afterFraction * 100)
+        : afterStatus === "halted" && value.before?.status === "completed" ? 100 : state.rollout_percent;
+    const serving = Array.isArray(value.serving_version_codes)
+      ? value.serving_version_codes.filter((code): code is number => Number.isSafeInteger(code) && code > 0).slice(0, 10)
+      : [];
+    const status = (raw: unknown) => typeof raw === "string" && IDENTIFIER_RE.test(raw) ? raw : null;
+    const receiptId = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    await insertReceipt(c.env.DB, {
+      id: receiptId, appId, releaseId, kind: "play-promotion", verdict: "success",
+      artifact, action, track, editId: value.edit_id,
+      notification: { ...options.notification, serving_version_codes: serving },
+      payload: {
+        schema_version: 1,
+        kind: "play-promotion",
+        receipt_id: receiptId,
+        created_at: createdAt,
+        artifact: receiptArtifact(artifact),
+        source: receiptSource(artifact),
+        signing: { upload_key_cert_sha256: artifact.upload_key_cert_sha256 },
+        actor,
+        action,
+        approvals: [{ approver: actor, at: createdAt, scope: `${track}: ${input.approval.note}` }],
+        review: { requested: false, changes_not_sent_for_review: false, changes_in_review_behavior: "ERROR_IF_IN_REVIEW" },
+        play: {
+          edit_id: value.edit_id,
+          track,
+          play_version_code: artifact.version_code,
+          track_changed: true,
+          ...(rolloutPercent !== null ? { rollout_percent: rolloutPercent } : {}),
+          track_release_before: { status: status(value.before?.status), user_fraction: fraction(value.before?.user_fraction) },
+          track_release_after: { status: status(afterStatus), user_fraction: afterFraction },
+          serving_version_codes: serving,
+          api_readback: {
+            package: value.package_name,
+            version_code: value.version_code,
+            track: value.track,
+            sha256_match: true,
+          },
+        },
+        result: { status: "success" },
+      },
+      actor,
+    });
+    await c.env.DB.prepare(
+      `UPDATE play_distribution_state
+       SET state = ?1, rollout_percent = ?2, last_edit_id = ?3, last_receipt_id = ?4,
+           revision = revision + 1, updated_at = ?5
+       WHERE app_id = ?6 AND release_id = ?7`,
+    ).bind(action === "halt" ? "halted" : "active", rolloutPercent, value.edit_id, receiptId, Date.now(), appId, releaseId).run();
+    c.executionCtx.waitUntil(enqueueRecentDeliveries(c.env).catch(() => 0));
+    return c.json({
+      receipt_id: receiptId,
+      edit_id: value.edit_id,
+      track,
+      version_code: artifact.version_code,
+      revision: input.expected_revision + 1,
+      status: afterStatus,
+      rollout_percent: rolloutPercent,
+      serving_version_codes: serving,
+    });
+  });
 }
 
 export async function handleHaltPlayDistribution(c: AdminContext) {
-  return unsupportedPlayMutation(c, "halt");
+  return handleSetPlayRolloutState(c, "halt");
 }
 
-export async function handleRollbackPlayDistribution(c: AdminContext) {
-  return unsupportedPlayMutation(c, "rollback-republish");
+export async function handleResumePlayDistribution(c: AdminContext) {
+  return handleSetPlayRolloutState(c, "resume");
 }

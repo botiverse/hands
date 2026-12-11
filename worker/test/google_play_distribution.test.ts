@@ -23,7 +23,8 @@ import {
   handleCreateAcceptanceReceipt,
   handleListDistributions,
   handleListReleaseReceipts,
-  handleRollbackPlayDistribution,
+  handleHaltPlayDistribution,
+  handleResumePlayDistribution,
   handlePromotePlayDistribution,
   handleSendPlayDistributionForReview,
   handleUploadPlaySymbols,
@@ -309,7 +310,7 @@ describe("Android distribution OpenAPI", () => {
       "/api/apps/{appId}/releases/{releaseId}/distributions/play/upload-symbols",
       "/api/apps/{appId}/releases/{releaseId}/distributions/play/release-notes",
       "/api/apps/{appId}/releases/{releaseId}/distributions/play/halt",
-      "/api/apps/{appId}/releases/{releaseId}/distributions/play/rollback",
+      "/api/apps/{appId}/releases/{releaseId}/distributions/play/resume",
     ]) {
       expect(paths[path]).toBeDefined();
     }
@@ -455,7 +456,8 @@ function routeHarness(principal: "human" | "agent" = "human", role: "publisher" 
   app.post("/api/apps/:appId/releases/:releaseId/distributions/play/send-for-review", requireAppRole("publisher"), handleSendPlayDistributionForReview);
   app.post("/api/apps/:appId/releases/:releaseId/distributions/play/upload-symbols", requireAppRole("publisher"), handleUploadPlaySymbols);
   app.post("/api/apps/:appId/releases/:releaseId/distributions/play/release-notes", requireAppRole("publisher"), handleUpdatePlayReleaseNotes);
-  app.post("/api/apps/:appId/releases/:releaseId/distributions/play/rollback", handleRollbackPlayDistribution);
+  app.post("/api/apps/:appId/releases/:releaseId/distributions/play/halt", requireAppRole("publisher"), handleHaltPlayDistribution);
+  app.post("/api/apps/:appId/releases/:releaseId/distributions/play/resume", requireAppRole("publisher"), handleResumePlayDistribution);
   app.get("/api/apps/:appId/distributions/play/review-status", handleGetPlayReviewStatus);
   const request = (path: string, init?: RequestInit) =>
     app.fetch(new Request(`https://hands.test${path}`, init), env, executionContext);
@@ -759,6 +761,9 @@ function playAdapterStub(overrides: Partial<PlayAdapter> = {}): PlayAdapter {
     },
     updateReleaseNotes: async () => {
       throw new Error("unexpected updateReleaseNotes call");
+    },
+    setRolloutState: async () => {
+      throw new Error("unexpected setRolloutState call");
     },
     ...overrides,
   };
@@ -2067,25 +2072,6 @@ describe("Play promotion route", () => {
       .toEqual({ verdict: "failed-closed", id: failure.error.receipt_id });
   });
 
-  it.each(["human", "agent"] as const)("%s validates rollback to_version_code before the fail-closed adapter boundary", async (principal) => {
-    const harness = await readyRelease(principal);
-    const missing = await harness.request("/api/apps/app/releases/release/distributions/play/rollback", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ expected_revision: 1, approval: { note: "approved" } }),
-    });
-    expect(missing.status).toBe(400);
-    expect(await missing.json()).toMatchObject({ error: { gate: "version_code" } });
-
-    const valid = await harness.request("/api/apps/app/releases/release/distributions/play/rollback", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ expected_revision: 1, approval: { note: "approved" }, to_version_code: 40 }),
-    });
-    expect(valid.status).toBe(502);
-    expect(await valid.json()).toMatchObject({ error: { code: "play_api_error" } });
-  });
-
   it("fails before Play when the latest acceptance does not pass", async () => {
     const harness = await readyRelease();
     harness.sqlite.prepare("UPDATE releases SET revision = 2 WHERE id = 'release'").run();
@@ -2956,6 +2942,190 @@ describe("Play release-notes (What's new for a release already on a track)", () 
       const response = await updateNotes(h);
       expect(response.status).toBe(502);
       expect(receipts(h).at(-1)).toMatchObject({ action: "release-notes", verdict: "failed-closed" });
+    }
+  });
+});
+
+describe("Play halt and resume (pull a bad release, put it back)", () => {
+  type Harness = Awaited<ReturnType<typeof readyRelease>>;
+  type StateInput = Parameters<NonNullable<PlayAdapter["setRolloutState"]>>[0];
+  const json = { "content-type": "application/json" };
+
+  function receipts(h: Harness) {
+    return (h.sqlite.prepare(
+      "SELECT action, verdict, track, play_edit_id, payload_json FROM release_receipts WHERE kind='play-promotion' ORDER BY rowid",
+    ).all() as Array<{ action: string; verdict: string; track: string; play_edit_id: string | null; payload_json: string }>)
+      .map((row) => ({ ...row, payload: JSON.parse(row.payload_json) }));
+  }
+
+  async function promotedToProduction(principal: "human" | "agent" = "human"): Promise<Harness> {
+    const h = await readyRelease(principal);
+    h.env.PLAY_RELEASE_SERVICE = playAdapterStub({
+      promote: async (_input, stream) => {
+        const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+        return { ok: true, value: { edit_id: "edit-1", package_name: "build.raft.app", version_code: 42, track: "production",
+          sha256: sha(bytes), rollout_percent: 100, release_notes_languages: [] } };
+      },
+    });
+    const promoted = await h.request("/api/apps/app/releases/release/distributions/play/promote", {
+      method: "POST", headers: json,
+      body: JSON.stringify({ track: "production", expected_revision: 1, approval: { note: "ship" } }),
+    });
+    expect(promoted.status).toBe(200);
+    return h;
+  }
+
+  function call(h: Harness, action: "halt" | "resume", body: Record<string, unknown> = {}) {
+    return h.request(`/api/apps/app/releases/release/distributions/play/${action}`, {
+      method: "POST", headers: json,
+      body: JSON.stringify({ expected_revision: 2, approval: { note: "crash on start" }, ...body }),
+    });
+  }
+
+  const stateValue = (overrides: Record<string, unknown> = {}) => ({
+    edit_id: "edit-9", package_name: "build.raft.app", version_code: 42, track: "production" as const,
+    play_track: "production", sha256: sha(new TextEncoder().encode("exact-aab")), action: "halt" as const,
+    before: { status: "completed", user_fraction: null },
+    after: { status: "halted", user_fraction: null },
+    serving_version_codes: [41],
+    commit: { changes_in_review_behavior: "ERROR_IF_IN_REVIEW" as const, changes_not_sent_for_review: false as const },
+    ...overrides,
+  });
+
+  function distribution(h: Harness) {
+    return h.sqlite.prepare("SELECT state, rollout_percent, last_edit_id, track FROM play_distribution_state").get();
+  }
+
+  it.each(["human", "agent"] as const)("%s publisher halts a fully rolled out release and gets a receipt", async (principal) => {
+    const h = await promotedToProduction(principal);
+    let seen: StateInput | undefined;
+    h.env.PLAY_RELEASE_SERVICE = playAdapterStub({
+      setRolloutState: async (input) => {
+        seen = input;
+        expect(h.sqlite.prepare("SELECT COUNT(*) AS n FROM play_edit_locks").get()).toEqual({ n: 1 });
+        return { ok: true, value: stateValue() };
+      },
+    });
+    const response = await call(h, "halt");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      receipt_id: expect.any(String), edit_id: "edit-9", track: "production", version_code: 42, revision: 3,
+      status: "halted", rollout_percent: 100, serving_version_codes: [41],
+    });
+    expect(seen).toMatchObject({ packageName: "build.raft.app", handsTrack: "production", action: "halt", versionCode: 42, expectedSha256: sha(h.aab) });
+    expect(seen).not.toHaveProperty("rolloutPercent");
+    const receipt = receipts(h).at(-1)!;
+    expect(receipt).toMatchObject({ action: "halt", verdict: "success", track: "production", play_edit_id: "edit-9" });
+    expect(receipt.payload).toMatchObject({
+      action: "halt", actor: `raft:${principal}@test`, approvals: [{ scope: "production: crash on start" }],
+      play: { track_release_before: { status: "completed" }, track_release_after: { status: "halted" }, serving_version_codes: [41] },
+      result: { status: "success" },
+    });
+    expect(distribution(h)).toEqual({ state: "halted", rollout_percent: 100, last_edit_id: "edit-9", track: "production" });
+    expect(h.sqlite.prepare("SELECT COUNT(*) AS n FROM play_edit_locks").get()).toEqual({ n: 0 });
+  });
+
+  it("halts even while a distribution hold is open, but resume respects the hold", async () => {
+    const h = await promotedToProduction();
+    h.sqlite.prepare(`INSERT INTO release_distribution_holds (id, app_id, release_id, reason, opened_by, opened_at)
+      VALUES ('hold', 'app', 'release', 'bad build', 'raft:human@test', ?)`).run(Date.now());
+    h.env.PLAY_RELEASE_SERVICE = playAdapterStub({ setRolloutState: async () => ({ ok: true, value: stateValue() }) });
+    expect((await call(h, "halt")).status).toBe(200);
+    const resumed = await call(h, "resume", { expected_revision: 3 });
+    expect(resumed.status).toBe(403);
+    expect(await resumed.json()).toMatchObject({ error: { code: "hold_active", gate: "live_hold" } });
+  });
+
+  it("halts after acceptance turns to fail, but refuses to resume", async () => {
+    const h = await promotedToProduction();
+    h.sqlite.prepare(`INSERT INTO release_receipts
+      (id, app_id, release_id, kind, verdict, artifact_id, artifact_sha256,
+       artifact_size, package_name, source_commit, version_code, payload_json,
+       created_by, created_at)
+      SELECT '~later-fail', app_id, release_id, kind, 'fail', artifact_id,
+             artifact_sha256, artifact_size, package_name, source_commit,
+             version_code, '{}', 'human', created_at + 1
+      FROM release_receipts WHERE kind = 'acceptance'`).run();
+    h.env.PLAY_RELEASE_SERVICE = playAdapterStub({ setRolloutState: async () => ({ ok: true, value: stateValue() }) });
+    expect((await call(h, "halt")).status).toBe(200);
+    const resumed = await call(h, "resume", { expected_revision: 3 });
+    expect(resumed.status).toBe(400);
+    expect(await resumed.json()).toMatchObject({ error: { gate: "acceptance_receipt" } });
+  });
+
+  it("resumes at a requested percentage and marks the distribution active", async () => {
+    const h = await promotedToProduction();
+    let seen: StateInput | undefined;
+    h.env.PLAY_RELEASE_SERVICE = playAdapterStub({
+      setRolloutState: async (input) => {
+        seen = input;
+        return { ok: true, value: stateValue({ action: "resume", before: { status: "halted", user_fraction: null }, after: { status: "inProgress", user_fraction: 0.1 }, serving_version_codes: [41] }) };
+      },
+    });
+    const response = await call(h, "resume", { rollout_percent: 10 });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: "inProgress", rollout_percent: 10 });
+    expect(seen).toMatchObject({ action: "resume", rolloutPercent: 10 });
+    expect(distribution(h)).toMatchObject({ state: "active", rollout_percent: 10 });
+    expect(receipts(h).at(-1)).toMatchObject({ action: "resume", verdict: "success" });
+  });
+
+  it("refuses bad input and a release never promoted through Hands, before any Play call", async () => {
+    const h = await promotedToProduction();
+    h.env.PLAY_RELEASE_SERVICE = playAdapterStub();
+    expect((await call(h, "halt", { rollout_percent: 50 })).status).toBe(400);
+    expect((await call(h, "resume", { rollout_percent: 0 })).status).toBe(400);
+    expect((await call(h, "halt", { approval: { note: " " } })).status).toBe(400);
+    expect((await call(h, "halt", { expected_revision: 1 })).status).toBe(409);
+    h.sqlite.prepare("UPDATE play_distribution_state SET track = 'closed'").run();
+    expect(await (await call(h, "resume", { rollout_percent: 20 })).json()).toMatchObject({ error: { gate: "rollout" } });
+    h.sqlite.prepare("DELETE FROM play_distribution_state").run();
+    const response = await call(h, "halt");
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { gate: "channel", failure_code: "not_promoted_to_track" } });
+    h.sqlite.prepare("UPDATE app_members SET app_role='viewer' WHERE id='promotion-member'").run();
+    expect((await call(h, "halt")).status).toBe(403);
+  });
+
+  it("fails with play_api_error, without a receipt or revision bump, when the adapter predates the RPC", async () => {
+    const h = await promotedToProduction();
+    const stub = playAdapterStub();
+    delete (stub as Partial<PlayAdapter>).setRolloutState;
+    h.env.PLAY_RELEASE_SERVICE = stub;
+    const before = receipts(h).length;
+    expect((await call(h, "halt")).status).toBe(502);
+    expect(receipts(h)).toHaveLength(before);
+    expect(h.sqlite.prepare("SELECT revision FROM releases WHERE id='release'").get()).toEqual({ revision: 2 });
+  });
+
+  it.each([
+    ["play_edit_in_review", 409, "edit_in_review"],
+    ["play_rollout_not_haltable", 409, "rollout_state_conflict"],
+    ["play_rollout_already_halted", 409, "rollout_state_conflict"],
+    ["play_commit_ambiguous", 502, "edit_state_unknown"],
+    ["play_edit_state_unknown", 502, "edit_state_unknown"],
+    ["play_api_rejected", 502, "play_api_error"],
+  ] as const)("maps adapter %s to %i %s with a failed-closed halt receipt and no state change", async (failure, status, code) => {
+    const h = await promotedToProduction();
+    h.env.PLAY_RELEASE_SERVICE = playAdapterStub({
+      setRolloutState: async () => ({ ok: false, error: { status, code: failure, message: "adapter message" } }),
+    });
+    const before = distribution(h);
+    const response = await call(h, "halt");
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ error: { code, failure_code: failure, receipt_id: expect.any(String) } });
+    expect(receipts(h).at(-1)).toMatchObject({ action: "halt", verdict: "failed-closed" });
+    expect(distribution(h)).toEqual(before);
+    expect(h.sqlite.prepare("SELECT COUNT(*) AS n FROM play_edit_locks").get()).toEqual({ n: 0 });
+  });
+
+  it("fails closed when the adapter's answer names different bytes or a release that is not halted", async () => {
+    for (const value of [stateValue({ sha256: B }), stateValue({ after: { status: "completed", user_fraction: null } })]) {
+      const h = await promotedToProduction();
+      h.env.PLAY_RELEASE_SERVICE = playAdapterStub({ setRolloutState: async () => ({ ok: true, value }) });
+      expect((await call(h, "halt")).status).toBe(502);
+      expect(receipts(h).at(-1)).toMatchObject({ action: "halt", verdict: "failed-closed" });
+      expect(distribution(h)).toMatchObject({ state: "active" });
     }
   });
 });

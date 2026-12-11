@@ -209,7 +209,8 @@ function googleFixture(options: GoogleFixtureOptions = {}) {
           { status: 403 },
         );
       }
-      return Response.json({ id: "edit-1" });
+      // Google answers the commit with the committed edit's own id.
+      return Response.json({ id: /\/edits\/([^/:]+):commit/.exec(url)?.[1] ?? "edit-1" });
     }
     return Response.json({ error: "unexpected request" }, { status: 500 });
   });
@@ -839,6 +840,30 @@ describe("Google Play adapter RPC service", () => {
     ]);
   });
 
+  it("supersedes a halted release when the fix is promoted", async () => {
+    const fixture = googleFixture({ trackMaximum: 41, uploadVersionCode: 43 });
+    fixture.setTrack({ track: "production", releases: [
+      { versionCodes: ["42"], status: "halted" },
+      { versionCodes: ["41"], status: "completed" },
+    ] });
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    const promoted = await service.promote(promotion({ versionCode: 43, handsTrack: "production", rolloutPercent: 100 }), body(), null, environment());
+    expect(promoted.ok).toBe(true);
+    const put = fixture.requests.filter((request) => request.method === "PUT" && request.url.includes("/tracks/"));
+    expect((put[0]!.body as { releases: unknown[] }).releases).toEqual([{ versionCodes: ["43"], status: "completed" }]);
+  });
+
+  it("still refuses to promote beside a staged rollout", async () => {
+    const fixture = googleFixture({ trackMaximum: 41, uploadVersionCode: 43 });
+    fixture.setTrack({ track: "production", releases: [
+      { versionCodes: ["41"], status: "completed" },
+      { versionCodes: ["42"], status: "inProgress", userFraction: 0.2 },
+    ] });
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    expect(await service.promote(promotion({ versionCode: 43, handsTrack: "production", rolloutPercent: 100 }), body(), null, environment()))
+      .toMatchObject({ ok: false, error: { code: "play_rollout_conflict" } });
+  });
+
   it("promotes to open testing on Play's beta track with a staged rollout", async () => {
     const fixture = googleFixture({ trackMaximum: 41, uploadVersionCode: 42 });
     const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
@@ -1298,6 +1323,153 @@ describe("updateReleaseNotes (What's new for a release already on a track)", () 
     ]) {
       const result = await service.updateReleaseNotes(notesInput(bad) as never, environment());
       expect(result).toMatchObject({ ok: false });
+    }
+    expect(fixture.requests).toHaveLength(0);
+  });
+});
+
+describe("setRolloutState (halt or resume the release carrying versionCode)", () => {
+  function stateInput(overrides: Record<string, unknown> = {}) {
+    return {
+      ...binding, handsTrack: "production" as const, action: "halt" as const, versionCode: 42, expectedSha256: digest,
+      operationId: "operation-4", ...overrides,
+    };
+  }
+
+  function puts(fixture: ReturnType<typeof googleFixture>) {
+    return fixture.requests.filter((request) => request.method === "PUT" && request.url.includes("/tracks/"));
+  }
+
+  function commits(fixture: ReturnType<typeof googleFixture>) {
+    return fixture.requests.filter((request) => request.url.includes(":commit?")).map((request) => request.url.split("?")[1]);
+  }
+
+  it("halts a fully rolled out release, keeps the previous completed one, and reports what Play serves", async () => {
+    const fixture = googleFixture({ trackMaximum: 41 });
+    fixture.alreadyOnPlay(42, digest);
+    fixture.setTrack({ track: "production", releases: [
+      { name: "41", versionCodes: ["41"], status: "completed" },
+      { name: "42", versionCodes: ["42"], status: "completed", releaseNotes: [{ language: "en-US", text: "new" }] },
+    ] });
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    const result = await service.setRolloutState(stateInput(), environment());
+    expect(result).toEqual({ ok: true, value: {
+      edit_id: "edit-1",
+      package_name: PACKAGE,
+      version_code: 42,
+      track: "production",
+      play_track: "production",
+      sha256: digest,
+      action: "halt",
+      before: { status: "completed", user_fraction: null },
+      after: { status: "halted", user_fraction: null },
+      serving_version_codes: [41],
+      commit: { changes_in_review_behavior: "ERROR_IF_IN_REVIEW", changes_not_sent_for_review: false },
+    } });
+    expect(puts(fixture).map((request) => request.body)).toEqual([{ track: "production", releases: [
+      { name: "41", versionCodes: ["41"], status: "completed" },
+      { name: "42", versionCodes: ["42"], status: "halted", releaseNotes: [{ language: "en-US", text: "new" }] },
+    ] }]);
+    expect(commits(fixture)).toEqual(["changesInReviewBehavior=ERROR_IF_IN_REVIEW"]);
+  });
+
+  it("halts a staged rollout at its fraction and resumes it at the same or a new fraction", async () => {
+    const fixture = googleFixture({ trackMaximum: 41 });
+    fixture.alreadyOnPlay(42, digest);
+    fixture.setTrack({ track: "production", releases: [
+      { versionCodes: ["41"], status: "completed" },
+      { versionCodes: ["42"], status: "inProgress", userFraction: 0.2 },
+    ] });
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    expect(await service.setRolloutState(stateInput(), environment()))
+      .toMatchObject({ ok: true, value: { before: { status: "inProgress", user_fraction: 0.2 }, after: { status: "halted", user_fraction: 0.2 } } });
+    expect(fixture.track().releases?.[1]).toEqual({ versionCodes: ["42"], status: "halted", userFraction: 0.2 });
+
+    expect(await service.setRolloutState(stateInput({ action: "resume" }), environment()))
+      .toMatchObject({ ok: true, value: { after: { status: "inProgress", user_fraction: 0.2 } } });
+    expect(fixture.track().releases).toEqual([
+      { versionCodes: ["41"], status: "completed" },
+      { versionCodes: ["42"], status: "inProgress", userFraction: 0.2 },
+    ]);
+
+    await service.setRolloutState(stateInput(), environment());
+    expect(await service.setRolloutState(stateInput({ action: "resume", rolloutPercent: 50 }), environment()))
+      .toMatchObject({ ok: true, value: { after: { status: "inProgress", user_fraction: 0.5 } } });
+  });
+
+  it("resumes a halted release to 100% as the only completed release", async () => {
+    const fixture = googleFixture({ trackMaximum: 41 });
+    fixture.alreadyOnPlay(42, digest);
+    fixture.setTrack({ track: "production", releases: [
+      { versionCodes: ["42"], status: "halted" },
+      { versionCodes: ["41"], status: "completed" },
+    ] });
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    expect(await service.setRolloutState(stateInput({ action: "resume" }), environment()))
+      .toMatchObject({ ok: true, value: { before: { status: "halted" }, after: { status: "completed", user_fraction: null }, serving_version_codes: [42] } });
+    expect(fixture.track().releases).toEqual([{ versionCodes: ["42"], status: "completed" }]);
+  });
+
+  it.each([
+    { releases: [{ versionCodes: ["42"], status: "draft" }], action: "halt", code: "play_rollout_not_haltable" },
+    { releases: [{ versionCodes: ["42"], status: "completed" }], action: "resume", code: "play_rollout_not_halted" },
+    { releases: [{ versionCodes: ["41"], status: "completed" }], action: "halt", code: "play_release_not_on_track" },
+  ])("refuses $action from the wrong state ($code) without a PUT or commit", async ({ releases, action, code }) => {
+    const fixture = googleFixture({ trackMaximum: 41 });
+    fixture.alreadyOnPlay(42, digest);
+    fixture.setTrack({ track: "production", releases: releases as never });
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    expect(await service.setRolloutState(stateInput({ action }), environment()))
+      .toMatchObject({ ok: false, error: { status: 409, code } });
+    expect(puts(fixture)).toHaveLength(0);
+    expect(commits(fixture)).toEqual([]);
+    expect(fixture.requests.at(-1)?.method).toBe("DELETE");
+  });
+
+  it("reports an already halted release as halted without writing", async () => {
+    const fixture = googleFixture({ trackMaximum: 41 });
+    fixture.alreadyOnPlay(42, digest);
+    fixture.setTrack({ track: "production", releases: [
+      { versionCodes: ["42"], status: "halted" },
+      { versionCodes: ["41"], status: "completed" },
+    ] });
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    expect(await service.setRolloutState(stateInput(), environment())).toMatchObject({ ok: true, value: {
+      before: { status: "halted" }, after: { status: "halted" }, serving_version_codes: [41],
+    } });
+    expect(puts(fixture)).toHaveLength(0);
+    expect(commits(fixture)).toEqual([]);
+    expect(fixture.requests.at(-1)?.method).toBe("DELETE");
+  });
+
+  it("refuses to halt a completed release on internal testing", async () => {
+    const fixture = googleFixture({ trackMaximum: 42 });
+    fixture.alreadyOnPlay(42, digest);
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    expect(await service.setRolloutState(stateInput({ handsTrack: "internal" }), environment()))
+      .toMatchObject({ ok: false, error: { status: 409, code: "play_rollout_not_haltable" } });
+    expect(puts(fixture)).toHaveLength(0);
+  });
+
+  it("reports another change in review as play_edit_in_review and never cancels it", async () => {
+    const fixture = googleFixture({ trackMaximum: 42, failCommitOf: "edit-1" });
+    fixture.alreadyOnPlay(42, digest);
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    const result = await service.setRolloutState(stateInput(), environment());
+    expect(result).toMatchObject({ ok: false, error: { status: 409, code: "play_edit_in_review" } });
+    expect(String((result as { error?: { message?: string } }).error?.message)).toContain("the rollout was not changed");
+    expect(fixture.requests.some((request) => /CANCEL_IN_REVIEW/.test(request.url))).toBe(false);
+  });
+
+  it("validates input before OAuth", async () => {
+    const fixture = googleFixture();
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    for (const bad of [
+      { action: "rollback" }, { versionCode: 0 }, { expectedSha256: "nope" }, { operationId: "" },
+      { rolloutPercent: 50 }, { action: "resume", rolloutPercent: 0 }, { action: "resume", rolloutPercent: 101 },
+      { action: "resume", rolloutPercent: 20, handsTrack: "closed" },
+    ]) {
+      expect(await service.setRolloutState(stateInput(bad) as never, environment())).toMatchObject({ ok: false });
     }
     expect(fixture.requests).toHaveLength(0);
   });
