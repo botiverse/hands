@@ -296,6 +296,9 @@ export function releaseEditStateRejection(
   return error;
 }
 
+/** Internal signal: halt found the release already halted; no write is needed. */
+class AlreadyHalted extends Error {}
+
 export class GooglePlayClient {
   constructor(
     private readonly accessToken: string,
@@ -1375,6 +1378,7 @@ export class GooglePlayClient {
     const editId = await this.createEdit(request.packageName);
     let before: TrackRelease | undefined;
     let wanted: { status: "halted" | "inProgress" | "completed"; userFraction: number | null } | undefined;
+    let alreadyHalted: TrackResource | null = null;
     try {
       const onPlay = await this.bundleAlreadyOnPlay(request.packageName, editId, request);
       if (!onPlay) {
@@ -1394,7 +1398,10 @@ export class GooglePlayClient {
       const fraction = typeof current.userFraction === "number" && Number.isFinite(current.userFraction) ? current.userFraction : null;
       if (request.action === "halt") {
         if (current.status === "halted") {
-          throw new PlayAdapterError(409, "play_rollout_already_halted", "This release is already halted on the track");
+          // Halted already (an earlier halt whose answer was lost, or Play Console):
+          // nothing to write. Report it as halted so Hands records the real state.
+          alreadyHalted = track;
+          throw new AlreadyHalted();
         }
         if (current.status !== "inProgress" && current.status !== "completed") {
           throw new PlayAdapterError(409, "play_rollout_not_haltable",
@@ -1433,7 +1440,11 @@ export class GooglePlayClient {
         { method: "PUT", body: JSON.stringify({ track: request.playTrack, releases: next }) },
       );
     } catch (error) {
-      await this.cleanupOrThrow(request.packageName, editId, error);
+      if (!(error instanceof AlreadyHalted)) await this.cleanupOrThrow(request.packageName, editId, error);
+    }
+    if (alreadyHalted) {
+      await this.deleteEdit(request.packageName, editId).catch(() => undefined);
+      return this.rolloutStateResult(request, editId, before!, before!, alreadyHalted);
     }
     let committedId: string | null;
     try {
@@ -1451,17 +1462,38 @@ export class GooglePlayClient {
         "Google Play answered the commit in a way Hands does not recognise; the rollout change is not reported as committed. Check the app in Play Console before running it again.",
         { stage: "commit_edit", provider_cause: "MALFORMED_RESPONSE", tried: editStatePatternsTried() });
     }
-    const afterTrack = await this.readTrack(request.packageName, request.playTrack);
+    // The commit went through: from here a failure means the state is unknown, not
+    // that nothing changed (a retry of a landed halt finds the release halted).
+    let afterTrack: TrackResource;
+    try {
+      afterTrack = await this.readTrack(request.packageName, request.playTrack);
+    } catch {
+      throw new PlayAdapterError(502, "play_edit_state_unknown",
+        "Google Play committed the rollout change but the track could not be read back; check the rollout in Play Console or run play-status before running it again",
+        { stage: "readback" });
+    }
     const after = (afterTrack.releases ?? []).find((candidate) =>
       candidate.versionCodes?.some((value) => exactVersionCode(value) === request.versionCode));
     const afterFraction = typeof after?.userFraction === "number" ? after.userFraction : null;
     if (!after || after.status !== wanted!.status || (wanted!.userFraction !== null && afterFraction !== wanted!.userFraction)) {
-      throw new PlayAdapterError(502, "play_readback_mismatch",
-        "Google Play track readback did not show the requested rollout state", { stage: "readback" });
+      throw new PlayAdapterError(502, "play_edit_state_unknown",
+        "Google Play committed the rollout change but the track readback did not show the requested state; check the rollout in Play Console before running it again",
+        { stage: "readback" });
     }
-    const status = (release: TrackRelease | undefined) => typeof release?.status === "string"
+    return this.rolloutStateResult(request, editId, before!, after, afterTrack);
+  }
+
+  private rolloutStateResult(
+    request: SetRolloutStateRequest,
+    editId: string,
+    before: TrackRelease,
+    after: TrackRelease,
+    track: TrackResource,
+  ): SetRolloutStateResult {
+    const status = (release: TrackRelease) => typeof release.status === "string"
       && ["statusUnspecified", "draft", "inProgress", "halted", "completed"].includes(release.status) ? release.status : null;
-    const serving = (afterTrack.releases ?? [])
+    const fraction = (release: TrackRelease) => typeof release.userFraction === "number" ? release.userFraction : null;
+    const serving = (track.releases ?? [])
       .filter((release) => release.status === "completed")
       .flatMap((release) => (release.versionCodes ?? []).map(exactVersionCode))
       .filter((value): value is number => value !== null);
@@ -1473,11 +1505,8 @@ export class GooglePlayClient {
       play_track: request.playTrack,
       sha256: request.expectedSha256,
       action: request.action,
-      before: {
-        status: status(before),
-        user_fraction: typeof before!.userFraction === "number" ? before!.userFraction : null,
-      },
-      after: { status: status(after), user_fraction: afterFraction },
+      before: { status: status(before), user_fraction: fraction(before) },
+      after: { status: status(after), user_fraction: fraction(after) },
       serving_version_codes: serving,
       commit: { changes_in_review_behavior: "ERROR_IF_IN_REVIEW", changes_not_sent_for_review: false },
     };

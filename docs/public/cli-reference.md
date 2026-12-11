@@ -713,19 +713,24 @@ hands releases play-resume raft-android <release> --rollout-percent 10 --note "f
   rollout stops at its percentage. A 100% release is halted too: Google then
   offers the previous 100% release of that track to everyone who has not
   updated, and the output names that versionCode under `now serving`.
-- Google refuses to halt a 100% release on the **internal** testing track and
-  the **first** release of a track (there is nothing to fall back to). Hands
-  returns `rollout_state_conflict` with the reason.
+- Google refuses to halt a 100% release on the **internal** testing track
+  (Hands refuses first, with `rollout_state_conflict`) and the **first**
+  release of a track, where there is nothing to fall back to (Hands passes on
+  Google's error).
+- If the command reports `edit_state_unknown`, the change may have landed.
+  Check `play-status` or Play Console before running it again. Halting a
+  release that is already halted records it as halted and changes nothing on
+  Play.
 - The commit is `ERROR_IF_IN_REVIEW`: while another change for the app is in
   review it fails with `edit_in_review`, and Hands does not cancel that review.
   In that case halt in Play Console.
 - Halting skips the acceptance and distribution-hold checks that guard pushing
   a release out; it still needs the **publisher** role as a signed-in human or
-  agent, and the per-package Play edit lock. `play-resume` also respects an open
-  distribution hold.
+  agent, and the per-package Play edit lock. `play-resume` puts the release back
+  out, so it also needs a passing acceptance and no open distribution hold.
 - Each run writes a `play-promotion` receipt (`halt` / `resume`) and posts a
-  card. `play-status` shows `state: halted` until it is resumed or
-  replaced.
+  card. `play-status` for the release shows `state: halted` until it is
+  resumed; it keeps showing that after a fix replaces it on the track.
 - `play-promote` accepts a track that has a halted release and drops the halted
   one, so the fix ships the normal way. A track with a staged rollout in
   progress is still refused.

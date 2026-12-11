@@ -3036,6 +3036,23 @@ describe("Play halt and resume (pull a bad release, put it back)", () => {
     expect(await resumed.json()).toMatchObject({ error: { code: "hold_active", gate: "live_hold" } });
   });
 
+  it("halts after acceptance turns to fail, but refuses to resume", async () => {
+    const h = await promotedToProduction();
+    h.sqlite.prepare(`INSERT INTO release_receipts
+      (id, app_id, release_id, kind, verdict, artifact_id, artifact_sha256,
+       artifact_size, package_name, source_commit, version_code, payload_json,
+       created_by, created_at)
+      SELECT '~later-fail', app_id, release_id, kind, 'fail', artifact_id,
+             artifact_sha256, artifact_size, package_name, source_commit,
+             version_code, '{}', 'human', created_at + 1
+      FROM release_receipts WHERE kind = 'acceptance'`).run();
+    h.env.PLAY_RELEASE_SERVICE = playAdapterStub({ setRolloutState: async () => ({ ok: true, value: stateValue() }) });
+    expect((await call(h, "halt")).status).toBe(200);
+    const resumed = await call(h, "resume", { expected_revision: 3 });
+    expect(resumed.status).toBe(400);
+    expect(await resumed.json()).toMatchObject({ error: { gate: "acceptance_receipt" } });
+  });
+
   it("resumes at a requested percentage and marks the distribution active", async () => {
     const h = await promotedToProduction();
     let seen: StateInput | undefined;
@@ -3086,6 +3103,7 @@ describe("Play halt and resume (pull a bad release, put it back)", () => {
     ["play_rollout_not_haltable", 409, "rollout_state_conflict"],
     ["play_rollout_already_halted", 409, "rollout_state_conflict"],
     ["play_commit_ambiguous", 502, "edit_state_unknown"],
+    ["play_edit_state_unknown", 502, "edit_state_unknown"],
     ["play_api_rejected", 502, "play_api_error"],
   ] as const)("maps adapter %s to %i %s with a failed-closed halt receipt and no state change", async (failure, status, code) => {
     const h = await promotedToProduction();

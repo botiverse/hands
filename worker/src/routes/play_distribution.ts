@@ -2231,8 +2231,9 @@ function normalizePlayRolloutStateInput(input: unknown, action: "halt" | "resume
  * putting bytes on Play (acceptance, sealed AAB, live hold); it still needs an
  * authenticated human or agent publisher, the release revision, a note, the
  * release on that track through Hands, a verified binding for the package, and
- * the package's Play edit lock. Resume puts the release back out, so a live hold
- * blocks it. Commit is ERROR_IF_IN_REVIEW: another change in review is a 409
+ * the package's Play edit lock. Resume puts the release back out, so it also
+ * needs a passing acceptance and no live hold. Halting a release that is already
+ * halted writes nothing on Play and records it as halted. Commit is ERROR_IF_IN_REVIEW: another change in review is a 409
  * edit_in_review and is never cancelled. Every adapter outcome writes a
  * play-promotion receipt (action halt/resume); success updates
  * play_distribution_state (state halted/active, rollout_percent).
@@ -2266,6 +2267,11 @@ async function handleSetPlayRolloutState(c: AdminContext, action: "halt" | "resu
     return fail(c, 400, { code: "gate_failed", gate: "rollout", message: "a partial rollout is supported only on the production and open testing tracks" });
   }
   if (action === "resume") {
+    // Resume puts the bytes back out, so the latest acceptance must still pass.
+    const acceptance = await latestAcceptance(c.env.DB, appId, releaseId, artifact.asset_id);
+    if (!acceptanceMatches(artifact, acceptance)) {
+      return fail(c, 400, { code: "gate_failed", gate: "acceptance_receipt", message: "latest Hands acceptance receipt does not pass for the exact AAB" });
+    }
     const hold = await c.env.DB.prepare(
       "SELECT id FROM release_distribution_holds WHERE app_id = ?1 AND release_id = ?2 AND closed_at IS NULL LIMIT 1",
     ).bind(appId, releaseId).first();

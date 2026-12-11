@@ -1411,7 +1411,6 @@ describe("setRolloutState (halt or resume the release carrying versionCode)", ()
   });
 
   it.each([
-    { releases: [{ versionCodes: ["42"], status: "halted" }], action: "halt", code: "play_rollout_already_halted" },
     { releases: [{ versionCodes: ["42"], status: "draft" }], action: "halt", code: "play_rollout_not_haltable" },
     { releases: [{ versionCodes: ["42"], status: "completed" }], action: "resume", code: "play_rollout_not_halted" },
     { releases: [{ versionCodes: ["41"], status: "completed" }], action: "halt", code: "play_release_not_on_track" },
@@ -1422,6 +1421,22 @@ describe("setRolloutState (halt or resume the release carrying versionCode)", ()
     const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
     expect(await service.setRolloutState(stateInput({ action }), environment()))
       .toMatchObject({ ok: false, error: { status: 409, code } });
+    expect(puts(fixture)).toHaveLength(0);
+    expect(commits(fixture)).toEqual([]);
+    expect(fixture.requests.at(-1)?.method).toBe("DELETE");
+  });
+
+  it("reports an already halted release as halted without writing", async () => {
+    const fixture = googleFixture({ trackMaximum: 41 });
+    fixture.alreadyOnPlay(42, digest);
+    fixture.setTrack({ track: "production", releases: [
+      { versionCodes: ["42"], status: "halted" },
+      { versionCodes: ["41"], status: "completed" },
+    ] });
+    const service = createPlayAdapterService({ fetchImpl: fixture.fetchImpl, nowSeconds: () => NOW });
+    expect(await service.setRolloutState(stateInput(), environment())).toMatchObject({ ok: true, value: {
+      before: { status: "halted" }, after: { status: "halted" }, serving_version_codes: [41],
+    } });
     expect(puts(fixture)).toHaveLength(0);
     expect(commits(fixture)).toEqual([]);
     expect(fixture.requests.at(-1)?.method).toBe("DELETE");

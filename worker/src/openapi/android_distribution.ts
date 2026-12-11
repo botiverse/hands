@@ -466,14 +466,14 @@ export function registerAndroidDistributionRoutes(): RouteConfigList {
     tags: ["Android distribution"],
     summary: "Halt the Google Play rollout of a release (pull a bad release)",
     description:
-      "Halts the track release Hands promoted for this release (the track comes from play_distribution_state). A staged (inProgress) release stops at its fraction. A fully rolled out (completed) release is halted too: Google then serves the track's previous completed release to users who have not updated (Google refuses this on internal testing and for the first release of a track; users who already installed the release keep it). Gates: authenticated human or agent publisher, expected_revision, approval note, the release promoted through Hands, verified/enabled binding for the package, and the package Play edit lock. Acceptance, sealed-AAB and live-hold gates are not applied: halting only stops distribution. Commit is changesInReviewBehavior=ERROR_IF_IN_REVIEW; another change in review is 409 edit_in_review and is never cancelled. A readback must show the release halted. Appends a play-promotion receipt with action halt and sets play_distribution_state.state=halted.",
+      "Halts the track release Hands promoted for this release (the track comes from play_distribution_state). A staged (inProgress) release stops at its fraction. A fully rolled out (completed) release is halted too: Google then serves the track's previous completed release to users who have not updated (Google refuses this on internal testing and for the first release of a track; users who already installed the release keep it). Gates: authenticated human or agent publisher, expected_revision, approval note, the release promoted through Hands, verified/enabled binding for the package, and the package Play edit lock. Acceptance, sealed-AAB and live-hold gates are not applied: halting only stops distribution. Commit is changesInReviewBehavior=ERROR_IF_IN_REVIEW; another change in review is 409 edit_in_review and is never cancelled. A readback must show the release halted; a failed readback after the commit is 502 edit_state_unknown. Appends a play-promotion receipt with action halt and sets play_distribution_state.state=halted.",
     security: auth,
     request: { params: AppReleaseParams, body: { content: json(PlayApprovalInput), required: true } },
     responses: {
       200: success("Halted and read back; {receipt_id, edit_id, track, version_code, revision, status, rollout_percent, serving_version_codes} (serving_version_codes: the completed release Google now serves on the track).", GenericObject),
       400: error("A gate failed (not promoted through Hands, binding)."),
       403: error("Authenticated publisher or binding gate failed."),
-      409: error("Release revision or edit lock conflicts, another change is in review (edit_in_review), or the release is not in a haltable state (rollout_state_conflict: already halted, draft, or completed on internal testing)."),
+      409: error("Release revision or edit lock conflicts, another change is in review (edit_in_review), or the release is not in a haltable state (rollout_state_conflict: draft, or completed on internal testing). A release that is already halted is recorded as halted (200) without a Play write."),
       502: error("Server-side Play adapter failed or is too old, readback did not match, or Google's answer was unrecognised (edit_state_unknown); see receipt_id."),
     },
   });
@@ -483,7 +483,7 @@ export function registerAndroidDistributionRoutes(): RouteConfigList {
     tags: ["Android distribution"],
     summary: "Resume a halted Google Play rollout",
     description:
-      "Resumes the halted track release of this release: at rollout_percent when given (below 100 only on production and open testing), otherwise at the fraction it was halted at, or 100% when it had none. At 100% the release becomes the track's completed release again. Same gates as halt, plus the live-hold gate. Appends a play-promotion receipt with action resume and sets play_distribution_state.state=active.",
+      "Resumes the halted track release of this release: at rollout_percent when given (below 100 only on production and open testing), otherwise at the fraction it was halted at, or 100% when it had none. At 100% the release becomes the track's completed release again. Same gates as halt, plus the acceptance and live-hold gates. Appends a play-promotion receipt with action resume and sets play_distribution_state.state=active.",
     security: auth,
     request: { params: AppReleaseParams, body: { content: json(PlayResumeInput), required: true } },
     responses: {

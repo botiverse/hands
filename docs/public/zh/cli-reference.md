@@ -472,10 +472,11 @@ hands releases play-resume raft-android <release> --rollout-percent 10 --note "�
 ```
 
 - `play-halt` 作用在 Hands 推送该版本时用的轨道上。分阶段发布会停在当前比例。100% 全量的版本也能暂停：之后还没更新的用户会拿到该轨道上一个全量版本，命令输出里的 `now serving` 会给出它的 versionCode。
-- Google 不允许暂停 **internal** 内部测试轨道上的全量版本，也不允许暂停某个轨道的**第一个**版本（没有可以回退的版本）。这两种情况 Hands 会返回 `rollout_state_conflict` 并说明原因。
+- Google 不允许暂停 **internal** 内部测试轨道上的全量版本（Hands 会先拒绝，返回 `rollout_state_conflict`），也不允许暂停某个轨道的**第一个**版本，因为没有可以回退的版本（Hands 原样转告 Google 的错误）。
+- 如果命令返回 `edit_state_unknown`，更改可能已经生效。再次执行前请先用 `play-status` 或 Play Console 确认。对已经暂停的版本执行暂停，Hands 会把它记为已暂停，不会改动 Play。
 - 提交方式是 `ERROR_IF_IN_REVIEW`：该应用有其他更改正在审核时会失败并返回 `edit_in_review`，Hands 不会取消那个审核。这种情况请在 Play Console 里暂停。
-- 暂停不经过推送版本时的验收和分发冻结检查，但仍需要已登录的人或 agent 具有 **publisher** 角色，并使用按包名加的 Play 编辑锁。`play-resume` 会遵守未关闭的分发冻结。
-- 每次执行都会写一条 `play-promotion` 回执（`halt` / `resume`）并发一张卡片。在恢复或被替换之前，`play-status` 会显示 `state: halted`。
+- 暂停不经过推送版本时的验收和分发冻结检查，但仍需要已登录的人或 agent 具有 **publisher** 角色，并使用按包名加的 Play 编辑锁。`play-resume` 会把版本重新发出去，所以还要求验收通过、没有未关闭的分发冻结。
+- 每次执行都会写一条 `play-promotion` 回执（`halt` / `resume`）并发一张卡片。在恢复之前，该版本的 `play-status` 会显示 `state: halted`；修复版替换它之后也仍然这样显示。
 - 轨道上有已暂停的版本时，`play-promote` 照常可以推送，并把暂停的版本替换掉，所以修复版按平时的方式发布即可。轨道上有正在进行的分阶段发布时，推送仍会被拒绝。
 
 API：`POST /api/apps/:appId/releases/:releaseId/distributions/play/halt`，请求体 `{expected_revision, approval: {note}}`；`.../play/resume`，请求体 `{expected_revision, approval: {note}, rollout_percent?}`（见 OpenAPI）。
