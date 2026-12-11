@@ -453,7 +453,8 @@ API：`POST /api/apps/:appId/releases/:releaseId/distributions/play/upload-symbo
 | Hands 渠道（main、beta 等） | `hands releases cancel <app> <release>` | 客户端下次检查更新时重新拿到被它替换的上一个版本。 |
 | Google Play | `hands releases play-halt <app> <release>` | 不再有新安装或更新拿到它；Play 改为提供该轨道的上一个版本。 |
 | App Store，上线前 | `hands app-store withdraw <app> --version-name <v> --commit` | 没有影响：用户还拿不到它。 |
-| App Store，上线后 | App Store Connect | Hands 还没有对应命令。可以在 App Store Connect 里暂停分阶段发布，或者发修复版（可申请加急审核）。 |
+| App Store，上线后，开了分阶段发布 | `hands app-store phased-release <app> --version-name <v> --pause --commit` | 自动更新不再推送它（最多暂停 30 天）。新下载和手动更新仍然拿到它。 |
+| App Store，上线后，没开分阶段发布 | App Store Connect | 没有可以暂停的东西：发修复版（可申请加急审核），或者把应用下架。 |
 | AppGallery | AppGallery Connect | Hands 还不做 AppGallery 正式上架。 |
 
 没有任何商店能把已经装到设备上的版本收回，这些设备只能等更新的版本。
@@ -480,6 +481,30 @@ hands releases play-resume raft-android <release> --rollout-percent 10 --note "�
 - 轨道上有已暂停的版本时，`play-promote` 照常可以推送，并把暂停的版本替换掉，所以修复版按平时的方式发布即可。轨道上有正在进行的分阶段发布时，推送仍会被拒绝。
 
 API：`POST /api/apps/:appId/releases/:releaseId/distributions/play/halt`，请求体 `{expected_revision, approval: {note}}`；`.../play/resume`，请求体 `{expected_revision, approval: {note}, rollout_percent?}`（见 OpenAPI）。
+
+### App Store：分阶段发布
+
+Apple 可以在 7 天内把更新逐步推给开启了自动更新的用户（1%、2%、5%、10%、20%、50%、100%）。只有开了分阶段发布的版本，上线后才能暂停，所以要在发布前开启。
+
+```bash
+# 发布前（提交后或审核通过后）开启
+hands app-store phased-release raft-ios --version-name 1.40.0 --enable --commit
+
+# 查看状态：INACTIVE（上线时开始）、ACTIVE（第 N 天，共 7 天）、PAUSED、COMPLETE
+hands app-store phased-release raft-ios --version-name 1.40.0
+
+# 暂停有问题的版本；恢复，或者立即推给所有人
+hands app-store phased-release raft-ios --version-name 1.40.0 --pause --commit
+hands app-store phased-release raft-ios --version-name 1.40.0 --resume --commit
+hands app-store phased-release raft-ios --version-name 1.40.0 --complete --commit
+```
+
+- 不加 `--commit` 时只是预演，会打印计划变成的状态。
+- 版本上线后再 `--enable` 会被拒绝（`VERSION_ALREADY_RELEASED`）。没开分阶段发布就上线的版本，`--pause` 会返回 `NO_PHASED_RELEASE`。
+- 暂停累计最多 30 天，之后 Apple 会自动恢复。暂停只影响自动更新，用户仍然可以下载这个版本或者手动更新到它。
+- 需要应用的 **publisher** 角色。每次更改都会读回校验并记入审计日志。
+
+API：`POST /api/apps/:appId/app-store/phased-release`，请求体 `{version_string, action: show|enable|pause|resume|complete, mode: dry_run|commit}`（见 OpenAPI）。
 
 ## Google Play 商店详情
 

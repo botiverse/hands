@@ -690,7 +690,8 @@ What each channel can undo once a bad version is out:
 | Hands channel (main, beta, ...) | `hands releases cancel <app> <release>` | Clients get the release it replaced again on their next update check. |
 | Google Play | `hands releases play-halt <app> <release>` | No new installs or updates of it; Play offers the track's previous release instead. |
 | App Store, before it goes live | `hands app-store withdraw <app> --version-name <v> --commit` | Nothing: it never reached users. |
-| App Store, after it goes live | App Store Connect | Hands has no command yet. Pause a phased release there, or ship a fix (expedited review). |
+| App Store, after it goes live, with phased release | `hands app-store phased-release <app> --version-name <v> --pause --commit` | Automatic updates stop handing it out (up to 30 days). New downloads and manual updates still get it. |
+| App Store, after it goes live, without phased release | App Store Connect | Nothing to pause: ship a fix (expedited review), or remove the app from sale. |
 | AppGallery | AppGallery Connect | Hands does not publish to AppGallery production yet. |
 
 No store takes a version off devices that already installed it. Those devices
@@ -738,6 +739,39 @@ hands releases play-resume raft-android <release> --rollout-percent 10 --note "f
 API: `POST /api/apps/:appId/releases/:releaseId/distributions/play/halt` with
 `{expected_revision, approval: {note}}`, and `.../play/resume` with
 `{expected_revision, approval: {note}, rollout_percent?}` (see OpenAPI).
+
+### App Store: phased release
+
+Apple can roll an update out to users with automatic updates over 7 days
+(1%, 2%, 5%, 10%, 20%, 50%, 100%). Only a version that has phased release can
+be paused after it goes live, so turn it on before releasing.
+
+```bash
+# Before release (after submit, or once approved): turn it on
+hands app-store phased-release raft-ios --version-name 1.40.0 --enable --commit
+
+# Show the state: INACTIVE (starts at release), ACTIVE (day N of 7), PAUSED, COMPLETE
+hands app-store phased-release raft-ios --version-name 1.40.0
+
+# Stop a bad version; resume it, or give it to everyone now
+hands app-store phased-release raft-ios --version-name 1.40.0 --pause --commit
+hands app-store phased-release raft-ios --version-name 1.40.0 --resume --commit
+hands app-store phased-release raft-ios --version-name 1.40.0 --complete --commit
+```
+
+- Without `--commit` a change is a dry run that prints the planned state.
+- `--enable` is refused once the version is live (`VERSION_ALREADY_RELEASED`).
+  `--pause` on a version released without phased release fails with
+  `NO_PHASED_RELEASE`.
+- A pause can last 30 days in total; Apple then resumes it. Pausing affects
+  only automatic updates. Anyone can still download the version or update to it
+  by hand.
+- Needs the app **publisher** role. Each change is read back and written to the
+  audit log.
+
+API: `POST /api/apps/:appId/app-store/phased-release` with
+`{version_string, action: show|enable|pause|resume|complete, mode: dry_run|commit}`
+(see OpenAPI).
 
 ## Google Play Store Listing
 
