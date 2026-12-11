@@ -237,6 +237,7 @@ import {
   handleSetAppStoreReleaseNotes,
   handleSubmitAppStoreVersion,
   handleWithdrawAppStoreVersion,
+  handleAppStorePhasedRelease,
 } from "./routes/app_store_release";
 import { handlePushAppStoreLocalizations, handlePushAppStoreScreenshots } from "./routes/app_store_metadata";
 import { handlePushAppInfo } from "./routes/app_store_app_info";
@@ -1616,6 +1617,7 @@ bindAdmin("get", "/api/apps/:appId/app-store/versions/:versionId/screenshots", r
 bindAdmin("post", "/api/apps/:appId/app-store/versions/:versionId/submit", requireAppRole("publisher"), handleSubmitAppStoreVersion);
 bindAdmin("post", "/api/apps/:appId/app-store/versions/:versionId/release", requireAppRole("publisher"), handleReleaseAppStoreVersion);
 bindAdmin("post", "/api/apps/:appId/app-store/withdraw", requireAppRole("publisher"), handleWithdrawAppStoreVersion);
+bindAdmin("post", "/api/apps/:appId/app-store/phased-release", requireAppRole("publisher"), handleAppStorePhasedRelease);
 bindAdmin("get", "/api/apps/:appId/app-store/status", requireAppRole("viewer"), handleGetAppStoreReleaseStatus);
 // Raw App Store Connect API call with the app's stored key; admins only, non-GET audited.
 bindAdmin("post", "/api/apps/:appId/app-store/api", requireAppRole("admin"), handleAscPassthrough);

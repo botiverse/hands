@@ -2184,3 +2184,66 @@ export async function reorderScreenshots(
     data: orderedIds.map((id) => ({ type: "appScreenshots", id })),
   });
 }
+
+// ---------- Phased release (7-day automatic update rollout) ----------
+
+export type AscPhasedReleaseState = "INACTIVE" | "ACTIVE" | "PAUSED" | "COMPLETE";
+
+export interface AscPhasedRelease {
+  id: string;
+  state: AscPhasedReleaseState | null;
+  startDate: string | null;
+  currentDayNumber: number | null;
+  totalPauseDuration: number | null;
+}
+
+function toPhasedRelease(raw: { id?: unknown; attributes?: Record<string, unknown> } | null | undefined): AscPhasedRelease | null {
+  if (!raw || typeof raw.id !== "string") return null;
+  const attributes = raw.attributes ?? {};
+  const state = attributes.phasedReleaseState;
+  return {
+    id: raw.id,
+    state: state === "INACTIVE" || state === "ACTIVE" || state === "PAUSED" || state === "COMPLETE" ? state : null,
+    startDate: typeof attributes.startDate === "string" ? attributes.startDate : null,
+    currentDayNumber: typeof attributes.currentDayNumber === "number" ? attributes.currentDayNumber : null,
+    totalPauseDuration: typeof attributes.totalPauseDuration === "number" ? attributes.totalPauseDuration : null,
+  };
+}
+
+/** The version's phased release, or null when it has none. */
+export async function getPhasedRelease(creds: AscApiCredentials, versionId: string): Promise<AscPhasedRelease | null> {
+  try {
+    const res = await ascRequest<{ data?: { id?: unknown; attributes?: Record<string, unknown> } | null }>(
+      creds, "GET", `/v1/appStoreVersions/${encodeURIComponent(versionId)}/appStoreVersionPhasedRelease`,
+    );
+    return toPhasedRelease(res?.data);
+  } catch (error) {
+    if (error instanceof AscApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** Turn on phased release for a version that is not live yet (starts INACTIVE; it begins when the version goes live). */
+export async function createPhasedRelease(creds: AscApiCredentials, versionId: string): Promise<AscPhasedRelease | null> {
+  const res = await ascRequest<{ data?: { id?: unknown; attributes?: Record<string, unknown> } }>(creds, "POST", "/v1/appStoreVersionPhasedReleases", {
+    data: {
+      type: "appStoreVersionPhasedReleases",
+      attributes: { phasedReleaseState: "INACTIVE" },
+      relationships: { appStoreVersion: { data: { type: "appStoreVersions", id: versionId } } },
+    },
+  });
+  return toPhasedRelease(res?.data);
+}
+
+/** Pause (PAUSED), resume (ACTIVE) or finish (COMPLETE: every user gets it now) a phased release. */
+export async function updatePhasedRelease(
+  creds: AscApiCredentials,
+  phasedReleaseId: string,
+  state: "ACTIVE" | "PAUSED" | "COMPLETE",
+): Promise<AscPhasedRelease | null> {
+  const res = await ascRequest<{ data?: { id?: unknown; attributes?: Record<string, unknown> } }>(
+    creds, "PATCH", `/v1/appStoreVersionPhasedReleases/${encodeURIComponent(phasedReleaseId)}`,
+    { data: { type: "appStoreVersionPhasedReleases", id: phasedReleaseId, attributes: { phasedReleaseState: state } } },
+  );
+  return toPhasedRelease(res?.data);
+}

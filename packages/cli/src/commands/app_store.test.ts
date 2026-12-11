@@ -136,6 +136,26 @@ describe("hands app-store", () => {
     expect(committed.calls.at(-1)).toMatchObject({ method: "POST", path: `/api/apps/${APP_ID}/app-store/withdraw`, body: { version_id: "ver-117" } });
   });
 
+  it("phased-release shows by default, sends one action, and is a dry run unless --commit", async () => {
+    const path = `/api/apps/${APP_ID}/app-store/phased-release`;
+    const live = { version_string: "1.39.0", version_state: "READY_FOR_SALE", phased_release: { state: "ACTIVE", current_day: 3, total_pause_days: 0 } };
+    const shown = await run(["app-store", "phased-release", APP_ID, "--version-name", "1.39.0"], () => live);
+    expect(shown.calls.at(-1)).toMatchObject({ method: "POST", path, body: { version_string: "1.39.0", action: "show", mode: "dry_run" } });
+    expect(shown.out[0]).toBe("1.39.0 (READY_FOR_SALE): phased release ACTIVE, day 3 of 7");
+
+    const dry = await run(["app-store", "phased-release", APP_ID, "--version-name", "1.39.0", "--pause"], () => ({ ...live, planned_state: "PAUSED", changed: false }));
+    expect(dry.calls.at(-1)).toMatchObject({ body: { action: "pause", mode: "dry_run" } });
+    expect(dry.out.at(-1)).toContain("Dry run: would set it to PAUSED");
+
+    const paused = await run(["app-store", "phased-release", APP_ID, "--version-name", "1.39.0", "--pause", "--commit"],
+      () => ({ ...live, phased_release: { state: "PAUSED", current_day: 3 }, changed: true, readback_confirmed: true }));
+    expect(paused.calls.at(-1)).toMatchObject({ body: { action: "pause", mode: "commit" } });
+    expect(paused.out[0]).toContain("phased release PAUSED");
+
+    await expect(run(["app-store", "phased-release", APP_ID, "--version-name", "1.39.0", "--pause", "--resume"]))
+      .rejects.toThrow("pass at most one of --enable, --pause, --resume, --complete");
+  });
+
   it("release is a dry run unless --commit, and sends the exact version/build confirmation", async () => {
     const path = `/api/apps/${APP_ID}/app-store/versions/ver-117/release`;
     const dry = await run(["app-store", "release", APP_ID, "ver-117", "--version-name", "1.17.0", "--build", "b-17"], () => ({

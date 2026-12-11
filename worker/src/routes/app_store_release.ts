@@ -23,6 +23,10 @@ import {
   attachBuildToVersion,
   cancelReviewSubmission,
   createAppStoreVersion,
+  createPhasedRelease,
+  getPhasedRelease,
+  updatePhasedRelease,
+  type AscPhasedRelease,
   createAppStoreVersionReleaseRequest,
   findAppStoreVersion,
   findAppStoreVersionById,
@@ -1027,6 +1031,115 @@ export async function handleGetAppStoreReleaseStatus(c: AdminContext) {
       build_attached: version.buildRelationshipReturned ? version.buildId !== null : null,
       pending_submission: pending ? { id: pending.id, state: pending.state } : null,
     });
+  } catch (error) {
+    return fail(c, error);
+  }
+}
+
+type PhasedReleaseAction = "show" | "enable" | "pause" | "resume" | "complete";
+
+function phasedView(phased: AscPhasedRelease | null) {
+  return phased
+    ? { id: phased.id, state: phased.state, start_date: phased.startDate, current_day: phased.currentDayNumber, total_pause_days: phased.totalPauseDuration }
+    : null;
+}
+
+/**
+ * Phased release of one App Store version: Apple gives an update to a growing
+ * share of users with automatic updates over 7 days, and it can be paused (up to
+ * 30 days in total) when something is wrong. New downloads and manual updates
+ * always get the live version.
+ *
+ *   show      read only
+ *   enable    turn it on for a version that is not live yet (INACTIVE; it starts
+ *             when the version goes live). Refused once the version is released.
+ *   pause     ACTIVE -> PAUSED
+ *   resume    PAUSED -> ACTIVE
+ *   complete  ACTIVE/PAUSED -> COMPLETE (every user gets it now)
+ *
+ * Writes need mode "commit"; otherwise the planned change is returned. Every
+ * committed change is read back and audited.
+ */
+export async function handleAppStorePhasedRelease(c: AdminContext) {
+  const appId = c.req.param("appId") ?? "";
+  const body = (await c.req.json().catch(() => ({}))) as { version_string?: unknown; platform?: unknown; action?: unknown; mode?: unknown };
+  const versionString = typeof body.version_string === "string" ? body.version_string.trim() : "";
+  const platform = typeof body.platform === "string" && body.platform.trim() ? body.platform.trim() : "IOS";
+  const action = body.action ?? "show";
+  if (!versionString) return c.json({ error: "version_string is required", code: "VERSION_STRING_REQUIRED" }, 400);
+  if (action !== "show" && action !== "enable" && action !== "pause" && action !== "resume" && action !== "complete") {
+    return c.json({ error: "action must be show, enable, pause, resume or complete", code: "INVALID_ACTION" }, 400);
+  }
+  const mode = body.mode === "commit" ? "commit" : "dry_run";
+  try {
+    const creds = await loadCredentials(c, appId);
+    const ascAppId = await ascAppIdFor(c, appId);
+    const version = await findAppStoreVersion(creds, ascAppId, versionString, platform);
+    if (!version) return c.json({ error: "version not found", code: "VERSION_NOT_FOUND" }, 404);
+    const versionState = stateOf(version);
+    const stateClass = classifyVersionState(version);
+    const current = await getPhasedRelease(creds, version.id);
+    const base = { version_id: version.id, version_string: version.versionString, version_state: versionState, mode };
+    if (action === "show") return c.json({ ...base, action, phased_release: phasedView(current) });
+
+    const refuse = (code: string, error: string) => c.json({ ...base, action, phased_release: phasedView(current), error, code }, 409);
+    let target: "INACTIVE" | "ACTIVE" | "PAUSED" | "COMPLETE";
+    if (action === "enable") {
+      if (current) return c.json({ ...base, action, phased_release: phasedView(current), changed: false });
+      if (stateClass === "released") return refuse("VERSION_ALREADY_RELEASED", "phased release can only be turned on before the version goes live");
+      if (stateClass === "unknown") return refuse("VERSION_STATE_UNKNOWN", `version state ${versionState ?? "unknown"} is not one Hands writes to`);
+      target = "INACTIVE";
+    } else {
+      if (!current) return refuse("NO_PHASED_RELEASE", "this version has no phased release, so there is nothing to pause. If it is live it went to everyone at once: ship a fix instead.");
+      const allowed: Record<"pause" | "resume" | "complete", { from: string[]; to: "ACTIVE" | "PAUSED" | "COMPLETE" }> = {
+        pause: { from: ["ACTIVE"], to: "PAUSED" },
+        resume: { from: ["PAUSED"], to: "ACTIVE" },
+        complete: { from: ["ACTIVE", "PAUSED"], to: "COMPLETE" },
+      };
+      const rule = allowed[action];
+      if (current.state === rule.to) return c.json({ ...base, action, phased_release: phasedView(current), changed: false });
+      if (!current.state || !rule.from.includes(current.state)) {
+        return refuse("PHASED_RELEASE_STATE_CONFLICT", `cannot ${action} a phased release that is ${current.state ?? "in an unknown state"}${current.state === "INACTIVE" ? " (it starts when the version goes live)" : ""}`);
+      }
+      target = rule.to;
+    }
+    if (mode !== "commit") {
+      return c.json({ ...base, action, phased_release: phasedView(current), planned_state: target, changed: false });
+    }
+    let written: AscPhasedRelease | null;
+    try {
+      if (action === "enable") written = await createPhasedRelease(creds, version.id);
+      else written = await updatePhasedRelease(creds, current!.id, target as "ACTIVE" | "PAUSED" | "COMPLETE");
+    } catch (error) {
+      // Apple may have applied the change even when the call errors; keep a trace.
+      await insertAuditLog(c.env.DB, c, {
+        app_id: appId,
+        action: `app_store.phased_release_${action}_failed`,
+        payload: { version_id: version.id, version_string: version.versionString, before: current?.state ?? null, target },
+      }).catch(() => null);
+      throw error;
+    }
+    let after: AscPhasedRelease | null = null;
+    let readbackError: string | null = null;
+    try {
+      after = await getPhasedRelease(creds, version.id);
+    } catch (error) {
+      readbackError = error instanceof Error ? error.message : String(error);
+    }
+    const confirmed = after !== null && after.state === target;
+    await insertAuditLog(c.env.DB, c, {
+      app_id: appId,
+      action: `app_store.phased_release_${action}`,
+      payload: { version_id: version.id, version_string: version.versionString, before: current?.state ?? null, after: after?.state ?? written?.state ?? null },
+    }).catch(() => null);
+    return c.json({
+      ...base,
+      action,
+      changed: true,
+      readback_confirmed: confirmed,
+      phased_release: phasedView(after ?? written),
+      ...(readbackError ? { readback_error: readbackError } : {}),
+    }, confirmed ? 200 : 202);
   } catch (error) {
     return fail(c, error);
   }

@@ -45,6 +45,13 @@ const NotesInput = z.object({
   notes: z.record(z.string(), z.string()).openapi({ description: "Locale-to-What's New text." }),
 }).passthrough().openapi("AppStoreReleaseNotesInput");
 
+const PhasedReleaseInput = z.object({
+  version_string: z.string().min(1),
+  platform: z.string().optional(),
+  action: z.enum(["show", "enable", "pause", "resume", "complete"]).optional().openapi({ description: "show (default) reads; enable turns phased release on before the version goes live; pause, resume and complete change a live phased release." }),
+  mode: z.enum(["dry_run", "commit"]).optional().openapi({ description: "Default dry_run: report the planned state without writing. commit writes and reads back." }),
+}).openapi("AppStorePhasedReleaseInput");
+
 const WithdrawInput = z.object({
   version_id: z.string().optional(),
   submission_id: z.string().optional(),
@@ -258,6 +265,24 @@ export function registerAppStoreRoutes(): RouteConfigList {
       400: error("version_id or submission_id is required."),
       403: error("App publisher role is required."),
       404: error("No pending submission for that version, or the id does not belong to this app."),
+      502: error("Apple rejected the request."),
+    },
+  });
+  routes.push({
+    method: "post",
+    path: "/api/apps/{appId}/app-store/phased-release",
+    tags: ["App Store"],
+    summary: "Read or change a version's phased release",
+    description: "Phased release gives an update to a growing share of users with automatic updates over 7 days; it can be paused (30 days in total) when the version is bad. enable creates it (INACTIVE) for a version that is not live yet; pause (ACTIVE to PAUSED), resume (PAUSED to ACTIVE) and complete (everyone now) change a live one. A version released without it cannot be paused (409 NO_PHASED_RELEASE). Asking for the state it already has returns changed=false. Writes need mode commit, are read back (202 when the readback does not confirm) and audited.",
+    security: auth,
+    request: { params: AppIdParam, body: { content: json(PhasedReleaseInput), required: true } },
+    responses: {
+      200: success("{version_id, version_string, version_state, mode, action, phased_release: {id, state, start_date, current_day, total_pause_days} | null, changed, planned_state?, readback_confirmed?}.", GenericObject),
+      202: success("Apple accepted the change but the readback did not confirm it yet.", GenericObject),
+      400: error("version_string is required, or the action is invalid."),
+      403: error("App publisher role is required."),
+      404: error("Version not found."),
+      409: error("The change is not possible from the current state (VERSION_ALREADY_RELEASED, NO_PHASED_RELEASE, PHASED_RELEASE_STATE_CONFLICT, VERSION_STATE_UNKNOWN)."),
       502: error("Apple rejected the request."),
     },
   });

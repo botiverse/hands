@@ -12,14 +12,14 @@ import {
  * external, hard-to-undo effect, so the cases that matter are the ones where it must
  * REFUSE.
  */
-async function makeContext(body: unknown, opts: { query?: Record<string, string> } = {}) {
+async function makeContext(body: unknown, opts: { query?: Record<string, string>; statements?: Array<{ sql: string; args: unknown[] }> } = {}) {
   const appId = "app-1";
   // Answer per statement instead of returning one object for every query: a blanket
   // stub makes a query against a column that does not exist look fine (that is how
   // `SELECT bundle_id, asc_app_id FROM apps` stayed green while failing in production).
   const db = {
     prepare: (sql: string) => ({
-      bind: () => ({
+      bind: (...args: unknown[]) => (opts.statements?.push({ sql, args }), {
         first: async () => {
           // `asc_app_id` is not a column anywhere; the route resolves it from Apple.
           // These guard tests do not exercise that lookup, so the app row carries a
@@ -391,5 +391,133 @@ describe("App Store error body", () => {
     expect(bare).not.toHaveProperty("provider_code");
     expect(bare).not.toHaveProperty("provider_source");
     expect(bare).not.toHaveProperty("provider_errors");
+  });
+});
+
+describe("App Store phased release", () => {
+  function stubApple(opts: { versionState: string; phased: null | { state: string }; after?: string; failWrite?: boolean; failReadback?: boolean }) {
+    const writes: Array<{ url: string; method: string; body: any }> = [];
+    let phased = opts.phased ? { ...opts.phased } : null;
+    vi.stubGlobal("fetch", vi.fn(async (url: unknown, init?: RequestInit) => {
+      const u = String(url); const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (method !== "GET") writes.push({ url: u, method, body });
+      if (method !== "GET" && opts.failWrite) return new Response(JSON.stringify({ errors: [{ title: "boom" }] }), { status: 500 });
+      if (method === "GET" && writes.length > 0 && opts.failReadback && u.endsWith("/appStoreVersionPhasedRelease")) {
+        return new Response(JSON.stringify({ errors: [{ title: "boom" }] }), { status: 500 });
+      }
+      if (u.includes("/appStoreVersions?")) {
+        return new Response(JSON.stringify({ data: [{ id: "ver-1", attributes: {
+          versionString: "1.39.0", platform: "IOS", appVersionState: opts.versionState, appStoreState: opts.versionState } }] }));
+      }
+      if (u.endsWith("/appStoreVersions/ver-1/appStoreVersionPhasedRelease")) {
+        return new Response(JSON.stringify({ data: phased ? { id: "pr-1", type: "appStoreVersionPhasedReleases",
+          attributes: { phasedReleaseState: phased.state, currentDayNumber: 2, totalPauseDuration: 0 } } : null }));
+      }
+      if (method === "POST" && u.endsWith("/v1/appStoreVersionPhasedReleases")) {
+        phased = { state: "INACTIVE" };
+        return new Response(JSON.stringify({ data: { id: "pr-1", attributes: { phasedReleaseState: "INACTIVE" } } }), { status: 201 });
+      }
+      if (method === "PATCH" && u.endsWith("/v1/appStoreVersionPhasedReleases/pr-1")) {
+        phased = { state: opts.after ?? body.data.attributes.phasedReleaseState };
+        return new Response(JSON.stringify({ data: { id: "pr-1", attributes: { phasedReleaseState: phased.state } } }));
+      }
+      return new Response(JSON.stringify({ errors: [{ title: `unexpected ${method} ${u}` }] }), { status: 500 });
+    }));
+    return writes;
+  }
+  const call = async (body: Record<string, unknown>, statements?: Array<{ sql: string; args: unknown[] }>) => {
+    const { handleAppStorePhasedRelease } = await import("../src/routes/app_store_release");
+    const res = await handleAppStorePhasedRelease(await makeContext({ version_string: "1.39.0", ...body }, statements ? { statements } : {}));
+    return { status: res.status, body: (await res.json()) as any };
+  };
+
+  it("shows the state without writing", async () => {
+    const writes = stubApple({ versionState: "READY_FOR_SALE", phased: { state: "ACTIVE" } });
+    const { status, body } = await call({});
+    expect(status).toBe(200);
+    expect(body.phased_release).toMatchObject({ id: "pr-1", state: "ACTIVE", current_day: 2 });
+    expect(writes).toHaveLength(0);
+  });
+
+  it("pauses a live phased release only with commit, and reads it back", async () => {
+    let writes = stubApple({ versionState: "READY_FOR_SALE", phased: { state: "ACTIVE" } });
+    const dry = await call({ action: "pause" });
+    expect(dry.body).toMatchObject({ mode: "dry_run", planned_state: "PAUSED", changed: false });
+    expect(writes).toHaveLength(0);
+
+    writes = stubApple({ versionState: "READY_FOR_SALE", phased: { state: "ACTIVE" } });
+    const done = await call({ action: "pause", mode: "commit" });
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({ changed: true, readback_confirmed: true, phased_release: { state: "PAUSED" } });
+    expect(writes).toEqual([{ url: expect.stringContaining("/v1/appStoreVersionPhasedReleases/pr-1"), method: "PATCH",
+      body: { data: { type: "appStoreVersionPhasedReleases", id: "pr-1", attributes: { phasedReleaseState: "PAUSED" } } } }]);
+  });
+
+  it("resumes and completes from the right states; asking for the current state changes nothing", async () => {
+    stubApple({ versionState: "READY_FOR_SALE", phased: { state: "PAUSED" } });
+    expect((await call({ action: "resume", mode: "commit" })).body).toMatchObject({ phased_release: { state: "ACTIVE" } });
+    stubApple({ versionState: "READY_FOR_SALE", phased: { state: "PAUSED" } });
+    expect((await call({ action: "complete", mode: "commit" })).body).toMatchObject({ phased_release: { state: "COMPLETE" } });
+    const writes = stubApple({ versionState: "READY_FOR_SALE", phased: { state: "PAUSED" } });
+    expect((await call({ action: "pause", mode: "commit" })).body).toMatchObject({ changed: false });
+    expect(writes).toHaveLength(0);
+  });
+
+  it("refuses to pause a version released without phased release, or one that has not started", async () => {
+    let writes = stubApple({ versionState: "READY_FOR_SALE", phased: null });
+    let res = await call({ action: "pause", mode: "commit" });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("NO_PHASED_RELEASE");
+    expect(writes).toHaveLength(0);
+    writes = stubApple({ versionState: "PENDING_DEVELOPER_RELEASE", phased: { state: "INACTIVE" } });
+    res = await call({ action: "pause", mode: "commit" });
+    expect(res.body.code).toBe("PHASED_RELEASE_STATE_CONFLICT");
+    expect(writes).toHaveLength(0);
+  });
+
+  it("enables phased release before release, and refuses once the version is live", async () => {
+    const writes = stubApple({ versionState: "PENDING_DEVELOPER_RELEASE", phased: null });
+    const res = await call({ action: "enable", mode: "commit" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ changed: true, phased_release: { state: "INACTIVE" } });
+    expect(writes[0]).toMatchObject({ method: "POST", body: { data: { type: "appStoreVersionPhasedReleases",
+      attributes: { phasedReleaseState: "INACTIVE" }, relationships: { appStoreVersion: { data: { type: "appStoreVersions", id: "ver-1" } } } } } });
+
+    const liveWrites = stubApple({ versionState: "READY_FOR_SALE", phased: null });
+    const live = await call({ action: "enable", mode: "commit" });
+    expect(live.status).toBe(409);
+    expect(live.body.code).toBe("VERSION_ALREADY_RELEASED");
+    expect(liveWrites).toHaveLength(0);
+  });
+
+  it("reports 202 when Apple's answer is not confirmed by the readback", async () => {
+    stubApple({ versionState: "READY_FOR_SALE", phased: { state: "ACTIVE" }, after: "ACTIVE" });
+    const res = await call({ action: "pause", mode: "commit" });
+    expect(res.status).toBe(202);
+    expect(res.body.readback_confirmed).toBe(false);
+  });
+
+  it("reports 202 when the write went through but the readback failed", async () => {
+    stubApple({ versionState: "READY_FOR_SALE", phased: { state: "ACTIVE" }, failReadback: true });
+    const res = await call({ action: "pause", mode: "commit" });
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({ changed: true, readback_confirmed: false });
+    expect(res.body.readback_error).toBeTruthy();
+  });
+
+  it("audits a write that Apple rejected", async () => {
+    stubApple({ versionState: "READY_FOR_SALE", phased: { state: "ACTIVE" }, failWrite: true });
+    const statements: Array<{ sql: string; args: unknown[] }> = [];
+    const res = await call({ action: "pause", mode: "commit" }, statements);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    const audit = statements.find((s) => /audit/i.test(s.sql));
+    expect(audit?.args).toContain("app_store.phased_release_pause_failed");
+  });
+
+  it("validates input", async () => {
+    stubApple({ versionState: "READY_FOR_SALE", phased: null });
+    expect((await call({ action: "halt" })).status).toBe(400);
+    expect((await call({ version_string: "" })).status).toBe(400);
   });
 });

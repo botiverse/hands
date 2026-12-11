@@ -461,7 +461,7 @@ export function formatAnalytics(b: AppStoreBreakdown): string {
 }
 
 export function registerAppStoreCommands(program: Command): void {
-  const group = program.command("app-store").description("App Store release through Hands: prepare, listing text, screenshots, preflight, submit, withdraw, release, status, Detailed analytics breakdowns (analytics), and raw App Store Connect API calls (api). Writes need --commit.");
+  const group = program.command("app-store").description("App Store release through Hands: prepare, listing text, screenshots, preflight, submit, withdraw, release, phased release, status, Detailed analytics breakdowns (analytics), and raw App Store Connect API calls (api). Writes need --commit.");
 
   group
     .command("status <appIdOrSlug>")
@@ -750,5 +750,49 @@ export function registerAppStoreCommands(program: Command): void {
       }
       const result = await apiRequest<any>(`/api/apps/${appId}/app-store/withdraw`, { method: "POST", body: { version_id: current.version_id }, retryOnUnauthorized: false });
       console.log(json ? JSON.stringify(result, null, 2) : `Withdrew review submission ${result.submission_id} for ${current.version_string}.`);
+    });
+
+  group
+    .command("phased-release <appIdOrSlug>")
+    .description("Show or change a version's phased release (Apple rolls an update out to users with automatic updates over 7 days). --enable before the version goes live; --pause to stop a bad version (up to 30 days), --resume, or --complete to give it to everyone now. A version released without phased release cannot be paused. Changes are a dry run unless --commit.")
+    .requiredOption("--version-name <version>", "Marketing version, e.g. 1.39.0.")
+    .option("--platform <platform>", "IOS (default) or MAC_OS.")
+    .option("--enable", "Turn phased release on (before release).", false)
+    .option("--pause", "Pause an active phased release.", false)
+    .option("--resume", "Resume a paused phased release.", false)
+    .option("--complete", "Release to all users now.", false)
+    .option("--commit", "Really make the change.", false)
+    .option("--json", "Output JSON.", false)
+    .action(async (appIdOrSlug: string, opts: {
+      versionName: string; platform?: string; enable?: boolean; pause?: boolean; resume?: boolean; complete?: boolean; commit?: boolean; json?: boolean;
+    }) => {
+      const actions = (["enable", "pause", "resume", "complete"] as const).filter((name) => opts[name]);
+      if (actions.length > 1) throw new Error("pass at most one of --enable, --pause, --resume, --complete");
+      const action = actions[0] ?? "show";
+      const appId = await resolveAppId(appIdOrSlug);
+      const result = await apiRequest<any>(`/api/apps/${appId}/app-store/phased-release`, {
+        method: "POST",
+        body: {
+          version_string: opts.versionName,
+          ...(opts.platform ? { platform: opts.platform } : {}),
+          action,
+          mode: opts.commit ? "commit" : "dry_run",
+        },
+        retryOnUnauthorized: false,
+      });
+      if (jsonRequested(program, opts.json)) { console.log(JSON.stringify(result, null, 2)); return; }
+      const phased = result.phased_release;
+      const describe = phased
+        ? `${phased.state ?? "unknown"}${phased.current_day != null ? `, day ${phased.current_day} of 7` : ""}${phased.total_pause_days ? `, paused ${phased.total_pause_days} day(s) so far` : ""}`
+        : "off (add --enable --commit before release; a live version without it went to everyone at once)";
+      console.log(`${result.version_string} (${result.version_state ?? "unknown state"}): phased release ${describe}`);
+      if (action === "show") return;
+      if (result.planned_state && !opts.commit) {
+        console.log(`Dry run: would set it to ${result.planned_state}. Run again with --commit.`);
+      } else if (result.changed === false) {
+        console.log("Already in that state; nothing changed.");
+      } else if (result.readback_confirmed === false) {
+        console.log("Apple accepted the change but has not confirmed it yet; check again with `hands app-store phased-release`.");
+      }
     });
 }
