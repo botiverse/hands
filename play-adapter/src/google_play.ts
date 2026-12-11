@@ -30,6 +30,8 @@ import type {
   TrackRelease,
   TrackResource,
   ReleaseSummary,
+  SetRolloutStateRequest,
+  SetRolloutStateResult,
   UpdateReleaseNotesRequest,
   UpdateReleaseNotesResult,
   UploadDeobfuscationRequest,
@@ -251,14 +253,15 @@ function hashingBody(
  */
 export function releaseEditStateRejection(
   error: unknown,
-  what: "release" | "send_for_review" | "deobfuscation" | "release_notes",
+  what: "release" | "send_for_review" | "deobfuscation" | "release_notes" | "rollout_state",
 ): unknown {
   if (!(error instanceof PlayAdapterError) || error.code !== "play_api_rejected") return error;
   const cause = error.cause_detail?.provider_cause;
   const subject = what === "release"
     ? "the release edit was not committed"
     : what === "deobfuscation" ? "the deobfuscation files were not committed"
-      : what === "release_notes" ? "the release notes were not updated" : "nothing was sent for review";
+      : what === "release_notes" ? "the release notes were not updated"
+        : what === "rollout_state" ? "the rollout was not changed" : "nothing was sent for review";
   if (cause === "EDIT_IN_REVIEW") {
     return new PlayAdapterError(409, "play_edit_in_review",
       `Another change for this app is in review on Google Play (Hands commits with ERROR_IF_IN_REVIEW and never cancels it); ${subject}. Wait for the review to finish, then run it again.`,
@@ -279,7 +282,7 @@ export function releaseEditStateRejection(
   }
   if (!cause || cause === "OTHER") {
     return new PlayAdapterError(502, "play_edit_state_unknown",
-      `Google Play answered the commit in a way Hands does not recognise; ${what === "send_for_review" ? "it is not reported as sent for review" : what === "deobfuscation" ? "the deobfuscation files are not reported as committed" : what === "release_notes" ? "the release notes are not reported as updated" : "the release is not reported as committed"}. Check the app in Play Console before running it again.`,
+      `Google Play answered the commit in a way Hands does not recognise; ${what === "send_for_review" ? "it is not reported as sent for review" : what === "deobfuscation" ? "the deobfuscation files are not reported as committed" : what === "release_notes" ? "the release notes are not reported as updated" : what === "rollout_state" ? "the rollout change is not reported as committed" : "the release is not reported as committed"}. Check the app in Play Console before running it again.`,
       {
         stage: "commit_edit",
         provider_cause: "OTHER",
@@ -783,8 +786,8 @@ export class GooglePlayClient {
     if (request.versionCode <= currentMax || request.versionCode > 2_100_000_000) {
       throw new PlayAdapterError(409, "play_version_conflict", "AAB versionCode must exceed the live track maximum and be at most 2100000000");
     }
-    if ((current.releases ?? []).some((release) => release.status === "inProgress" || release.status === "halted")) {
-      throw new PlayAdapterError(409, "play_rollout_conflict", "The track already has a staged or halted release");
+    if ((current.releases ?? []).some((release) => release.status === "inProgress")) {
+      throw new PlayAdapterError(409, "play_rollout_conflict", "The track already has a staged release");
     }
     // Google Play rejects a track body carrying more than one `completed` release:
     // "Track has more than one completed release". Carrying every existing release
@@ -795,9 +798,13 @@ export class GooglePlayClient {
     // preserved alongside it; they remain in Play's release history regardless. Only
     // `completed` is dropped: `draft` and `inProgress` are rejected earlier by the
     // conflict check above, and any other status is not ours to rewrite.
+    //
+    // A `halted` release (a bad version pulled with setRolloutState) is superseded
+    // by the new one, which is how the fix ships after a halt; it is dropped too.
     const nextRelease = requestedRelease(request);
     const carried = (current.releases ?? [])
       .map(cleanRelease)
+      .filter((release) => release.status !== "halted")
       .filter((release) => !(nextRelease.status === "completed" && release.status === "completed"));
     await this.requestJson<TrackResource>(
       `${this.editRoot(request.packageName, editId)}/tracks/${encodeURIComponent(request.playTrack)}`,
@@ -1257,7 +1264,7 @@ export class GooglePlayClient {
    *
    * This is how notes reach a version that was promoted without them: promote
    * refuses a versionCode that is not above the track maximum, and halting a
-   * completed release is not possible on Play. The notes become exactly the
+   * release would pull it rather than fix its notes. The notes become exactly the
    * requested list (languages not listed are removed from that release). The
    * readback must show the same status/userFraction as before and exactly the
    * requested notes; anything else is play_readback_mismatch. Failures before the
@@ -1344,6 +1351,149 @@ export class GooglePlayClient {
       release_notes_languages: afterNotes.map((note) => note.language),
       commit: { changes_in_review_behavior: "ERROR_IF_IN_REVIEW", changes_not_sent_for_review: false },
     };
+  }
+
+  /**
+   * Halt or resume the track release that carries versionCode.
+   *
+   *   edits.insert -> edits.bundles.list (versionCode held with the accepted
+   *   sha256) -> tracks.get -> tracks.update (only that release's status and
+   *   userFraction change) -> edits.commit (ERROR_IF_IN_REVIEW) -> fresh edit:
+   *   tracks.get readback -> edits.delete
+   *
+   * halt: inProgress keeps its userFraction; completed is halted without one and
+   * Play then serves the previous completed release of the track (it refuses the
+   * halt when there is none, e.g. the first release of a track, and on internal
+   * testing). resume: halted becomes inProgress at the requested fraction, or
+   * completed at 100%; resuming to completed drops the other completed release
+   * from the body (the serving fallback), as a track holds one completed release.
+   * The readback must show the requested status and fraction. Failures before the
+   * commit delete the edit. Never CANCEL_IN_REVIEW_AND_SUBMIT.
+   */
+  async setRolloutState(request: SetRolloutStateRequest): Promise<SetRolloutStateResult> {
+    this.lastBundleLookup = null;
+    const editId = await this.createEdit(request.packageName);
+    let before: TrackRelease | undefined;
+    let wanted: { status: "halted" | "inProgress" | "completed"; userFraction: number | null } | undefined;
+    try {
+      const onPlay = await this.bundleAlreadyOnPlay(request.packageName, editId, request);
+      if (!onPlay) {
+        throw new PlayAdapterError(409, "play_bundle_not_on_play",
+          "Google Play holds no bundle for this versionCode; promote it first");
+      }
+      const track = await this.getTrack(request.packageName, editId, request.playTrack);
+      const releases = track.releases ?? [];
+      const index = releases.findIndex((release) =>
+        release.versionCodes?.some((value) => exactVersionCode(value) === request.versionCode));
+      if (index < 0) {
+        throw new PlayAdapterError(409, "play_release_not_on_track",
+          "The requested Play track has no release with this versionCode; the rollout was not changed");
+      }
+      const current = releases[index]!;
+      before = current;
+      const fraction = typeof current.userFraction === "number" && Number.isFinite(current.userFraction) ? current.userFraction : null;
+      if (request.action === "halt") {
+        if (current.status === "halted") {
+          throw new PlayAdapterError(409, "play_rollout_already_halted", "This release is already halted on the track");
+        }
+        if (current.status !== "inProgress" && current.status !== "completed") {
+          throw new PlayAdapterError(409, "play_rollout_not_haltable",
+            `Only a staged (inProgress) or fully rolled out (completed) release can be halted; this one is ${current.status ?? "of unknown status"}`);
+        }
+        if (current.status === "completed" && request.handsTrack === "internal") {
+          throw new PlayAdapterError(409, "play_rollout_not_haltable",
+            "Google Play does not halt a fully rolled out release on the internal testing track");
+        }
+        wanted = { status: "halted", userFraction: current.status === "inProgress" ? fraction : null };
+      } else {
+        if (current.status !== "halted") {
+          throw new PlayAdapterError(409, "play_rollout_not_halted",
+            `Only a halted release can be resumed; this one is ${current.status ?? "of unknown status"}`);
+        }
+        const percent = request.rolloutPercent ?? (fraction !== null ? Math.round(fraction * 10_000) / 100 : 100);
+        wanted = percent >= 100
+          ? { status: "completed", userFraction: null }
+          : { status: "inProgress", userFraction: request.rolloutPercent !== null ? request.rolloutPercent / 100 : fraction };
+        if (wanted.status === "inProgress" && request.handsTrack !== "production" && request.handsTrack !== "open") {
+          throw new PlayAdapterError(400, "rollout_track_invalid", "Partial rollout is supported only on the production and open testing tracks");
+        }
+      }
+      const target = wanted;
+      const next = releases.map(cleanRelease)
+        .map((release, position) => {
+          if (position !== index) return release;
+          const { userFraction: _dropped, ...rest } = release;
+          return target.userFraction !== null
+            ? { ...rest, status: target.status, userFraction: target.userFraction }
+            : { ...rest, status: target.status };
+        })
+        .filter((release, position) => position === index || !(target.status === "completed" && release.status === "completed"));
+      await this.requestJson<TrackResource>(
+        `${this.editRoot(request.packageName, editId)}/tracks/${encodeURIComponent(request.playTrack)}`,
+        { method: "PUT", body: JSON.stringify({ track: request.playTrack, releases: next }) },
+      );
+    } catch (error) {
+      await this.cleanupOrThrow(request.packageName, editId, error);
+    }
+    let committedId: string | null;
+    try {
+      committedId = await this.commitEdit(request.packageName, editId);
+    } catch (error) {
+      if (error instanceof PlayAdapterError && error.code === "play_api_unavailable") {
+        throw new PlayAdapterError(502, "play_commit_ambiguous",
+          "Google Play did not answer the commit; check the rollout in Play Console before running it again", { stage: "commit_edit" });
+      }
+      await this.deleteEdit(request.packageName, editId).catch(() => undefined);
+      throw releaseEditStateRejection(error, "rollout_state");
+    }
+    if (committedId !== null && committedId !== editId) {
+      throw new PlayAdapterError(502, "play_edit_state_unknown",
+        "Google Play answered the commit in a way Hands does not recognise; the rollout change is not reported as committed. Check the app in Play Console before running it again.",
+        { stage: "commit_edit", provider_cause: "MALFORMED_RESPONSE", tried: editStatePatternsTried() });
+    }
+    const afterTrack = await this.readTrack(request.packageName, request.playTrack);
+    const after = (afterTrack.releases ?? []).find((candidate) =>
+      candidate.versionCodes?.some((value) => exactVersionCode(value) === request.versionCode));
+    const afterFraction = typeof after?.userFraction === "number" ? after.userFraction : null;
+    if (!after || after.status !== wanted!.status || (wanted!.userFraction !== null && afterFraction !== wanted!.userFraction)) {
+      throw new PlayAdapterError(502, "play_readback_mismatch",
+        "Google Play track readback did not show the requested rollout state", { stage: "readback" });
+    }
+    const status = (release: TrackRelease | undefined) => typeof release?.status === "string"
+      && ["statusUnspecified", "draft", "inProgress", "halted", "completed"].includes(release.status) ? release.status : null;
+    const serving = (afterTrack.releases ?? [])
+      .filter((release) => release.status === "completed")
+      .flatMap((release) => (release.versionCodes ?? []).map(exactVersionCode))
+      .filter((value): value is number => value !== null);
+    return {
+      edit_id: editId,
+      package_name: request.packageName,
+      version_code: request.versionCode,
+      track: request.handsTrack,
+      play_track: request.playTrack,
+      sha256: request.expectedSha256,
+      action: request.action,
+      before: {
+        status: status(before),
+        user_fraction: typeof before!.userFraction === "number" ? before!.userFraction : null,
+      },
+      after: { status: status(after), user_fraction: afterFraction },
+      serving_version_codes: serving,
+      commit: { changes_in_review_behavior: "ERROR_IF_IN_REVIEW", changes_not_sent_for_review: false },
+    };
+  }
+
+  /** Read one whole track in a throwaway edit. */
+  private async readTrack(packageName: string, playTrack: string): Promise<TrackResource> {
+    const editId = await this.createEdit(packageName);
+    let track: TrackResource;
+    try {
+      track = await this.getTrack(packageName, editId, playTrack);
+    } catch (error) {
+      await this.cleanupOrThrow(packageName, editId, error);
+    }
+    await this.deleteEdit(packageName, editId);
+    return track!;
   }
 
   /** Read one track in a throwaway edit and return the release carrying versionCode. */

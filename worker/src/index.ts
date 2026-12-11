@@ -319,7 +319,7 @@ import {
   handleSendPlayDistributionForReview,
   handleUpdatePlayReleaseNotes,
   handleUploadPlaySymbols,
-  handleRollbackPlayDistribution,
+  handleResumePlayDistribution,
 } from "./routes/play_distribution";
 import {
   handleGetPlayStoreListing,
@@ -1302,9 +1302,9 @@ bindAdmin("post", "/api/apps/:appId/releases/:releaseId/distributions/play/halt"
   requireAppRole("publisher"),
   handleHaltPlayDistribution,
 );
-bindAdmin("post", "/api/apps/:appId/releases/:releaseId/distributions/play/rollback",
+bindAdmin("post", "/api/apps/:appId/releases/:releaseId/distributions/play/resume",
   requireAppRole("publisher"),
-  handleRollbackPlayDistribution,
+  handleResumePlayDistribution,
 );
 bindAdmin("get", "/api/apps/:appId/releases/:releaseId/receipts",
   requireAppRole("viewer"),

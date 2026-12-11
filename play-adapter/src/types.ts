@@ -191,6 +191,54 @@ export interface UpdateReleaseNotesResult {
 }
 
 /**
+ * setRolloutState: halt or resume the track release that carries versionCode.
+ *
+ * halt:   an inProgress (staged) or completed (fully rolled out) release becomes
+ *         halted. A halted completed release stops being offered; Play serves the
+ *         previous completed release of the track instead (the "serving fallback").
+ * resume: a halted release becomes inProgress at rolloutPercent (< 100) or
+ *         completed (100). Without rolloutPercent it resumes at the fraction it was
+ *         halted at, or completed when it had none.
+ */
+export interface SetRolloutStateRpcInput extends TrackMaximumRpcInput {
+  action: "halt" | "resume";
+  versionCode: number;
+  /** sha256 of the accepted AAB; the bundle Play holds for versionCode must match. */
+  expectedSha256: string;
+  operationId: string;
+  /** resume only: 1-100. */
+  rolloutPercent?: number | null;
+}
+
+export interface SetRolloutStateRequest {
+  packageName: string;
+  handsTrack: HandsTrack;
+  playTrack: string;
+  action: "halt" | "resume";
+  versionCode: number;
+  expectedSha256: string;
+  operationId: string;
+  rolloutPercent: number | null;
+}
+
+export interface SetRolloutStateResult {
+  edit_id: string;
+  package_name: string;
+  version_code: number;
+  track: HandsTrack;
+  play_track: string;
+  sha256: string;
+  action: "halt" | "resume";
+  /** The release as read in the edit before the change. */
+  before: { status: string | null; user_fraction: number | null };
+  /** The release as read back from Play after the commit. */
+  after: { status: string | null; user_fraction: number | null };
+  /** After a halt: the completed release Play now serves on the track, if any. */
+  serving_version_codes: number[];
+  commit: { changes_in_review_behavior: "ERROR_IF_IN_REVIEW"; changes_not_sent_for_review: false };
+}
+
+/**
  * uploadDeobfuscation: attach deobfuscation files to a versionCode Play ALREADY
  * holds, in one edit of its own. Nothing else is written in that edit (no track,
  * rollout, bundle or release notes).

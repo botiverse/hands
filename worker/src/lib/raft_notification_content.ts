@@ -399,6 +399,8 @@ function marketMessage(event: string, payload: Payload, build: Payload, app: str
     label = action === "upload-symbols" ? (success ? "Symbols uploaded" : "Symbols upload failed or was blocked")
       : action === "send-for-review" ? (success ? "Review request sent" : "Review request failed or was blocked")
       : action === "release-notes" ? (success ? "Release notes updated" : "Release notes update failed or was blocked")
+      : action === "halt" ? (success ? "Rollout halted" : "Halting the rollout failed or was blocked")
+      : action === "resume" ? (success ? "Rollout resumed" : "Resuming the rollout failed or was blocked")
       : action && action !== "promote" ? (success ? "Operation completed" : "Operation failed or was blocked")
       : success && payload.review_requested === false ? "Release saved; not sent for review"
       : success ? "Release submitted" : "Release submission failed or was blocked";
@@ -426,7 +428,7 @@ function marketMessage(event: string, payload: Payload, build: Payload, app: str
     if (previous && previous !== state) lines.push(`Previously: ${safePreview(marketStateLabel(event, previous) ?? previous, 160)}`);
   }
   if (isReceipt && action && action !== "promote" && action !== "send-for-review" && action !== "upload-symbols"
-      && action !== "release-notes") {
+      && action !== "release-notes" && action !== "halt" && action !== "resume") {
     lines.push(`Action: ${safePreview(action, 160)}`);
   }
   if (isReceipt && event === "google_play:submission_succeeded" && (!action || action === "promote" || action === "send-for-review")
@@ -436,7 +438,14 @@ function marketMessage(event: string, payload: Payload, build: Payload, app: str
     if (reason && /^[a-z0-9_]{1,80}$/i.test(reason)) lines.push(`Reason code: ${safePreview(reason, 80)}`);
     lines.push(...playFailureNotificationLines(payload));
   }
-  if (isPlay && typeof payload.rollout_percent === "number" && Number.isFinite(payload.rollout_percent)
+  if (isReceipt && action === "halt" && event === "google_play:submission_succeeded") {
+    const serving = Array.isArray(payload.serving_version_codes)
+      ? payload.serving_version_codes.filter((code): code is number => typeof code === "number" && Number.isSafeInteger(code) && code > 0).slice(0, 5)
+      : [];
+    lines.push(serving.length
+      ? `Users who have not updated now get build ${serving.join(", ")}.`
+      : "No longer offered to new users or updates.");
+  } else if (isPlay && typeof payload.rollout_percent === "number" && Number.isFinite(payload.rollout_percent)
       && payload.rollout_percent >= 0 && payload.rollout_percent <= 100) {
     lines.push(`${isReceipt ? "Requested rollout" : "Reported rollout"}: ${payload.rollout_percent}%`);
   }

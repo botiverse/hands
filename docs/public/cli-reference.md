@@ -648,7 +648,7 @@ with `{mode?: "dry_run" | "commit", kinds?, expected_revision, approval: {note}}
 `play-promote` sends the release changelog as Play release notes ("What's new"),
 but only when it promotes. When a version was promoted without a changelog (or
 with the wrong one), promote cannot fix it: it refuses a versionCode that is not
-above the track maximum, and a completed release cannot be halted on Play.
+above the track maximum, and halting it (`play-halt`) would pull it rather than fix its notes.
 `play-release-notes` replaces the notes of the track release that already
 carries the release's versionCode, and changes nothing else.
 
@@ -680,6 +680,59 @@ hands releases play-release-notes raft-android <release> --note "add 1.23 notes"
 
 API: `POST /api/apps/:appId/releases/:releaseId/distributions/play/release-notes`
 with `{track, expected_revision, approval: {note}}` (see OpenAPI).
+
+## Pulling a bad release
+
+What each channel can undo once a bad version is out:
+
+| Where it shipped | Stop it | What users see |
+|---|---|---|
+| Hands channel (main, beta, ...) | `hands releases cancel <app> <release>` | Clients get the release it replaced again on their next update check. |
+| Google Play | `hands releases play-halt <app> <release>` | No new installs or updates of it; Play offers the track's previous release instead. |
+| App Store, before it goes live | `hands app-store withdraw <app> --version-name <v> --commit` | Nothing: it never reached users. |
+| App Store, after it goes live | App Store Connect | Hands has no command yet. Pause a phased release there, or ship a fix (expedited review). |
+| AppGallery | AppGallery Connect | Hands does not publish to AppGallery production yet. |
+
+No store takes a version off devices that already installed it. Those devices
+need a newer build.
+
+### Google Play: halt and resume a rollout
+
+```bash
+# Stop distributing the release (staged or 100%)
+hands releases play-halt raft-android <release> --note "crash on start"
+
+# Ship the fix as usual; it replaces the halted release on the track
+hands releases play-promote raft-android <fixed-release> --track production --note "1.39.1 fix"
+
+# Or put the halted release back (same percentage, or a new one)
+hands releases play-resume raft-android <release> --rollout-percent 10 --note "false alarm"
+```
+
+- `play-halt` works on the track Hands promoted the release to. A staged
+  rollout stops at its percentage. A 100% release is halted too: Google then
+  offers the previous 100% release of that track to everyone who has not
+  updated, and the output names that versionCode under `now serving`.
+- Google refuses to halt a 100% release on the **internal** testing track and
+  the **first** release of a track (there is nothing to fall back to). Hands
+  returns `rollout_state_conflict` with the reason.
+- The commit is `ERROR_IF_IN_REVIEW`: while another change for the app is in
+  review it fails with `edit_in_review`, and Hands does not cancel that review.
+  In that case halt in Play Console.
+- Halting skips the acceptance and distribution-hold checks that guard pushing
+  a release out; it still needs the **publisher** role as a signed-in human or
+  agent, and the per-package Play edit lock. `play-resume` also respects an open
+  distribution hold.
+- Each run writes a `play-promotion` receipt (`halt` / `resume`) and posts a
+  card. `play-status` shows `state: halted` until it is resumed or
+  replaced.
+- `play-promote` accepts a track that has a halted release and drops the halted
+  one, so the fix ships the normal way. A track with a staged rollout in
+  progress is still refused.
+
+API: `POST /api/apps/:appId/releases/:releaseId/distributions/play/halt` with
+`{expected_revision, approval: {note}}`, and `.../play/resume` with
+`{expected_revision, approval: {note}, rollout_percent?}` (see OpenAPI).
 
 ## Google Play Store Listing
 

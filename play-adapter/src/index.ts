@@ -41,6 +41,9 @@ import type {
   StatsReadRpcInput,
   SymbolsRpcInput,
   TrackMaximumRpcInput,
+  SetRolloutStateRequest,
+  SetRolloutStateResult,
+  SetRolloutStateRpcInput,
   UpdateReleaseNotesRequest,
   UpdateReleaseNotesResult,
   UpdateReleaseNotesRpcInput,
@@ -239,6 +242,38 @@ function sendForReviewInput(input: SendForReviewRpcInput): SendForReviewRequest 
     operationId,
   };
 }
+/** setRolloutState input: rolloutPercent only on resume, 1-100. */
+function setRolloutStateInput(input: SetRolloutStateRpcInput): SetRolloutStateRequest {
+  const track = trackInput(input);
+  const versionCode = positiveInteger(input.versionCode);
+  const expectedSha256 = typeof input.expectedSha256 === "string" ? input.expectedSha256.toLowerCase() : "";
+  const operationId = typeof input.operationId === "string" ? input.operationId : "";
+  const action = input.action;
+  const rolloutPercent = input.rolloutPercent === undefined || input.rolloutPercent === null ? null : positiveInteger(input.rolloutPercent);
+  if (
+    (action !== "halt" && action !== "resume")
+    || versionCode === null || versionCode > 2_100_000_000
+    || !SHA256.test(expectedSha256) || !OPERATION_ID.test(operationId)
+    || (input.rolloutPercent !== undefined && input.rolloutPercent !== null && (rolloutPercent === null || rolloutPercent > 100))
+    || (action === "halt" && rolloutPercent !== null)
+  ) {
+    throw new PlayAdapterError(400, "rollout_state_request_invalid", "Hands rollout state request is invalid");
+  }
+  if (rolloutPercent !== null && rolloutPercent < 100 && track.handsTrack !== "production" && track.handsTrack !== "open") {
+    throw new PlayAdapterError(400, "rollout_track_invalid", "Partial rollout is supported only on the production and open testing tracks");
+  }
+  return {
+    packageName: track.packageName,
+    handsTrack: track.handsTrack,
+    playTrack: track.playTrack,
+    action,
+    versionCode,
+    expectedSha256,
+    operationId,
+    rolloutPercent,
+  };
+}
+
 /** updateReleaseNotes input: the notes are required and validated like promote's. */
 function updateReleaseNotesInput(input: UpdateReleaseNotesRpcInput): UpdateReleaseNotesRequest {
   const track = trackInput(input);
@@ -672,6 +707,22 @@ export function createPlayAdapterService(options: AdapterOptions = {}) {
         const request = updateReleaseNotesInput(input);
         const resolved = await client(input, env);
         return { ok: true, value: await resolved.client.updateReleaseNotes(request) };
+      } catch (error) {
+        return failure(error, operationId);
+      }
+    },
+
+    /**
+     * Halt or resume the track release carrying versionCode; only its status and
+     * userFraction change. Commit is ERROR_IF_IN_REVIEW, then a readback.
+     */
+    async setRolloutState(input: SetRolloutStateRpcInput, env: PlayAdapterEnv): Promise<AdapterResult<SetRolloutStateResult>> {
+      const operationId = OPERATION_ID.test(input?.operationId ?? "") ? input.operationId : null;
+      try {
+        // Validate before OAuth: a malformed request never reaches Google.
+        const request = setRolloutStateInput(input);
+        const resolved = await client(input, env);
+        return { ok: true, value: await resolved.client.setRolloutState(request) };
       } catch (error) {
         return failure(error, operationId);
       }

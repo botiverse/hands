@@ -2887,27 +2887,31 @@ describe("play distribution commands", () => {
     }
   });
 
-  it("halts and rolls back with expected_revision; rollback sends to_version_code", async () => {
+  it("halts and resumes with expected_revision; resume sends rollout_percent only when given", async () => {
     const harness = await startPlayHarness();
     try {
-      await harness.run("releases", "play-halt", "raft-android", "release-1", "--note", "pause rollout");
-      await harness.run(
-        "releases", "play-rollback", "raft-android", "release-1",
-        "--to-version-code", "41", "--note", "regression",
-      );
+      await harness.run("releases", "play-halt", "raft-android", "release-1", "--note", "crash on start");
+      await harness.run("releases", "play-resume", "raft-android", "release-1", "--note", "fixed server side");
+      await harness.run("releases", "play-resume", "raft-android", "release-1", "--rollout-percent", "10", "--note", "slowly");
       const posts = harness.requests.filter((request) => request.method === "POST");
       expect(posts).toEqual([
         {
           method: "POST",
           url: "/api/apps/app-1/releases/release-1/distributions/play/halt",
-          body: { expected_revision: 7, approval: { note: "pause rollout" } },
+          body: { expected_revision: 7, approval: { note: "crash on start" } },
         },
         {
           method: "POST",
-          url: "/api/apps/app-1/releases/release-1/distributions/play/rollback",
-          body: { to_version_code: 41, expected_revision: 7, approval: { note: "regression" } },
+          url: "/api/apps/app-1/releases/release-1/distributions/play/resume",
+          body: { expected_revision: 7, approval: { note: "fixed server side" } },
+        },
+        {
+          method: "POST",
+          url: "/api/apps/app-1/releases/release-1/distributions/play/resume",
+          body: { expected_revision: 7, approval: { note: "slowly" }, rollout_percent: 10 },
         },
       ]);
+      expect(harness.logs[0]).toContain("Halted the Google Play rollout for release release-1.");
     } finally {
       await harness.close();
     }
@@ -2973,7 +2977,7 @@ describe("play distribution commands", () => {
     }
   });
 
-  it("rejects invalid --track, --rollout-percent, and --to-version-code before any request", async () => {
+  it("rejects invalid --track and --rollout-percent before any request", async () => {
     const harness = await startPlayHarness();
     try {
       await expect(harness.run(
@@ -2983,8 +2987,8 @@ describe("play distribution commands", () => {
         "releases", "play-promote", "raft-android", "release-1", "--track", "closed", "--rollout-percent", "101", "--note", "n",
       )).rejects.toThrow("--rollout-percent must be an integer from 0 to 100");
       await expect(harness.run(
-        "releases", "play-rollback", "raft-android", "release-1", "--to-version-code", "0", "--note", "n",
-      )).rejects.toThrow("--to-version-code must be a positive integer");
+        "releases", "play-resume", "raft-android", "release-1", "--rollout-percent", "0", "--note", "n",
+      )).rejects.toThrow("--rollout-percent must be an integer from 1 to 100");
       expect(harness.requests).toHaveLength(0);
     } finally {
       await harness.close();
@@ -3001,7 +3005,7 @@ describe("play distribution commands", () => {
         "releases", "play-halt", "raft-android", "release-1",
       )).rejects.toThrow("required option '--note <note>' not specified");
       await expect(harness.run(
-        "releases", "play-rollback", "raft-android", "release-1", "--to-version-code", "41",
+        "releases", "play-resume", "raft-android", "release-1",
       )).rejects.toThrow("required option '--note <note>' not specified");
       expect(harness.requests).toHaveLength(0);
     } finally {

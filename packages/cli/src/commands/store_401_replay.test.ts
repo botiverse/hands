@@ -73,7 +73,7 @@ describe("store CLI reactive 401 handling (local fake network)", () => {
       { name: "Play promote", args: ["releases", "play-promote", APP, "release1", "--track", "internal", "--note", "test"], target: "/promote", directCommit: true, intrinsicWrite: true },
       { name: "Play send for review", args: ["releases", "play-send-for-review", APP, "release1", "--note", "test"], target: "/send-for-review", directCommit: true, intrinsicWrite: true },
       { name: "Play halt", args: ["releases", "play-halt", APP, "release1", "--note", "test"], target: "/halt", directCommit: true, intrinsicWrite: true },
-      { name: "Play rollback", args: ["releases", "play-rollback", APP, "release1", "--to-version-code", "1", "--note", "test"], target: "/rollback", directCommit: true, intrinsicWrite: true },
+      { name: "Play resume", args: ["releases", "play-resume", APP, "release1", "--note", "test"], target: "/resume", directCommit: true, intrinsicWrite: true },
       { name: "AGC market upload", args: ["agc", "upload-market", APP, "build1", "--package-name", "build.example"], target: "/agc-market-package", directCommit: true, intrinsicWrite: true },
       { name: "AGC market status records terminal transition", args: ["agc", "market-status", APP, "build1"], target: "/agc-market-package", directCommit: true, intrinsicWrite: true },
       { name: "AGC test upload", args: ["agc", "upload", APP, "build1", "--package-name", "build.example"], target: "/agc-invitation-test", directCommit: true, intrinsicWrite: true },

@@ -83,12 +83,14 @@ error `INSUFFICIENT_APP_ROLE`.
 - `GET /api/apps/:appId/releases/:releaseId/distributions/play`
 - `POST /api/apps/:appId/releases/:releaseId/distributions/play/promote`
 - `POST /api/apps/:appId/releases/:releaseId/distributions/play/halt`
-- `POST /api/apps/:appId/releases/:releaseId/distributions/play/rollback`
+- `POST /api/apps/:appId/releases/:releaseId/distributions/play/resume`
 
-Rollback input includes `expected_revision`, human `approval.note`, and a
-positive `to_version_code`. P0 validates that public request shape and then
-returns the typed fail-closed adapter-not-implemented result without a Play
-write.
+Halt and resume take `expected_revision` and `approval.note` (resume also an
+optional `rollout_percent`). Halt sets the release on its Hands-promoted track to
+`halted`, staged or completed; for a completed release Google serves the track's
+previous completed release instead, which is the rollback (Play has no in-place
+downgrade). Resume sets it back to `inProgress` or `completed`. There is no
+separate rollback endpoint.
 
 Reads require `viewer`; writes require `publisher`. Acceptance binds a verdict
 to the exact sealed AAB and advances the release revision with compare-and-set.
