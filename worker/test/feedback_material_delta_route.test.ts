@@ -551,6 +551,84 @@ describe("feedback material delta production routes", () => {
     expect([nonText.item.client_kind, nonText.detail.client_version]).toEqual([null, null]);
   });
 
+  it("returns 404 for attachments the requesting reporter may not see", async () => {
+    const { sqlite, env, executionCtx } = environment();
+    const integrationId = "11111111-1111-4111-8111-111111111111";
+    const ownerId = "r".repeat(32);
+    const otherReporterId = "s".repeat(32);
+    const ownTicketId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const otherTicketId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const visibleId = "c1c1c1c1-c1c1-4c1c-8c1c-c1c1c1c1c1c1";
+    const internalId = "c2c2c2c2-c2c2-4c2c-8c2c-c2c2c2c2c2c2";
+    const otherTicketAttachmentId = "c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3";
+    const credential = generateDeployToken();
+    sqlite.prepare(
+      `INSERT INTO app_reporter_integrations (id, app_id, name, created_at, updated_at)
+       VALUES (?, 'app-a', 'inbox', 1, 1)`,
+    ).run(integrationId);
+    sqlite.prepare(
+      `INSERT INTO app_deploy_tokens
+       (id, app_id, name, token_prefix, token_hash, app_role, scopes_json,
+        created_by_actor, created_at, reporter_integration_id)
+       VALUES ('reporter-token', 'app-a', 'reporter', ?, ?, NULL, '["feedback:read"]', 'test', 1, ?)`,
+    ).run(credential.token_prefix, await hashDeployToken(credential.token), integrationId);
+    const insertTicket = sqlite.prepare(
+      `INSERT INTO feedback_tickets
+       (id, app_id, kind, status, message, metadata_json, reporter_id,
+        reporter_integration_id, created_at, updated_at)
+       VALUES (?, 'app-a', 'feedback', 'open', 'ticket', '{}', ?, ?, 1, 1)`,
+    );
+    insertTicket.run(ownTicketId, ownerId, integrationId);
+    insertTicket.run(otherTicketId, otherReporterId, integrationId);
+    const insertAttachment = sqlite.prepare(
+      `INSERT INTO feedback_attachments
+       (id, ticket_id, r2_key, filename, content_type, size_bytes, origin, visibility, created_at)
+       VALUES (?, ?, ?, 'file.txt', 'text/plain', 3, 'submission', ?, 2)`,
+    );
+    for (const [id, ticketId, visibility] of [
+      [visibleId, ownTicketId, "reporter"],
+      [internalId, ownTicketId, "internal"],
+      [otherTicketAttachmentId, otherTicketId, "reporter"],
+    ]) {
+      const key = `feedback/app-a/${ticketId}/${id}`;
+      insertAttachment.run(id, ticketId, key, visibility);
+      await env.APK_BUCKET.put(key, new Uint8Array([1, 2, 3]).buffer);
+    }
+    const download = (reporterId: string, ticketId: string, attachmentId: string) =>
+      handleDownloadReporterAttachment({
+        env,
+        executionCtx,
+        req: {
+          param: (name: string) => ({ appId: "app-a", ticketId, attachmentId })[name],
+          header: (name: string) => name.toLowerCase() === "authorization"
+            ? `Bearer ${credential.token}`
+            : name === "X-Hands-Reporter-Id" ? reporterId : undefined,
+          query: () => undefined,
+        },
+        header: () => undefined,
+        json: (data: unknown, status = 200) => Response.json(data, { status }),
+      } as any);
+
+    // The owner can read its own reporter-visible attachment, so each 404
+    // below comes from the ownership or visibility check, not the setup.
+    expect((await download(ownerId, ownTicketId, visibleId)).status).toBe(200);
+    // Another reporter on the same integration asks for the owner's ticket.
+    const otherReporter = await download(otherReporterId, ownTicketId, visibleId);
+    expect(otherReporter.status).toBe(404);
+    // The owner asks for an internal attachment on its own ticket.
+    const internal = await download(ownerId, ownTicketId, internalId);
+    expect(internal.status).toBe(404);
+    // The owner names its own ticket but another reporter's attachment id.
+    const crossTicket = await download(ownerId, ownTicketId, otherTicketAttachmentId);
+    expect(crossTicket.status).toBe(404);
+    // All three are indistinguishable from a missing ticket.
+    const missing = await download(ownerId, ownTicketId, "c4c4c4c4-c4c4-4c4c-8c4c-c4c4c4c4c4c4");
+    const missingBody = await missing.json();
+    for (const response of [otherReporter, internal, crossTicket]) {
+      expect(await response.json()).toEqual(missingBody);
+    }
+  });
+
   it("pages snapshot deltas without omission and rejects every foreign cursor family", async () => {
     const { sqlite, env } = environment(false);
     const insert = sqlite.prepare(
