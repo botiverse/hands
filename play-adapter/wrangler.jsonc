@@ -6,6 +6,11 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
+  // Streaming a release bundle (and its mapping) to Play runs for minutes; the
+  // default 30 s CPU budget was exceeded mid-upload on a 1.40.0 promotion.
+  "limits": {
+    "cpu_ms": 300000
+  },
   "observability": {
     "enabled": true,
     "logs": {

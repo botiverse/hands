@@ -193,29 +193,66 @@ function cleanImage(value: unknown): PlayImageRef {
   return { id, sha256: /^[0-9a-f]{64}$/.test(sha) ? sha : null };
 }
 
+interface StreamingSha256 {
+  update(chunk: Uint8Array): Promise<void>;
+  finish(): Promise<Uint8Array>;
+}
+
+/**
+ * SHA-256 over a stream of chunks. On Workers this is the runtime's native
+ * crypto.DigestStream: hashing a release bundle in JavaScript cost most of the
+ * adapter's CPU budget and pushed large promotions past the Worker CPU limit.
+ * Elsewhere (Node tests) it falls back to @noble/hashes. update() resolves once
+ * the chunk is hashed, so a caller can hand the same chunk downstream afterwards
+ * without the hash racing a consumer that takes ownership of its buffer.
+ */
+export function streamingSha256(
+  DigestStreamImpl: (new (algorithm: string) => WritableStream<ArrayBufferView> & { digest: Promise<ArrayBuffer> }) | undefined =
+    (globalThis as { crypto?: { DigestStream?: new (algorithm: string) => WritableStream<ArrayBufferView> & { digest: Promise<ArrayBuffer> } } }).crypto?.DigestStream,
+): StreamingSha256 {
+  if (!DigestStreamImpl) {
+    const hasher = sha256.create();
+    return {
+      update: async (chunk) => { hasher.update(chunk); },
+      finish: async () => hasher.digest(),
+    };
+  }
+  const digestStream = new DigestStreamImpl("SHA-256");
+  const writer = digestStream.getWriter();
+  return {
+    update: (chunk) => writer.write(chunk),
+    async finish() {
+      await writer.close();
+      return new Uint8Array(await digestStream.digest);
+    },
+  };
+}
+
 function hashingBody(
   body: ReadableStream<Uint8Array>,
   maxBytes: number,
   limits = { tooLargeCode: "aab_too_large", tooLargeMessage: "AAB exceeds the configured maximum size", incompleteCode: "aab_integrity_mismatch", incompleteMessage: "Google Play did not consume the complete AAB stream" },
 ) {
-  const hasher = sha256.create();
+  const hasher = streamingSha256();
   let size = 0;
   let finished = false;
   let result: { size: number; sha256: string } | null = null;
+  let digestBytes: Uint8Array | null = null;
   let control: TransformStreamDefaultController<Uint8Array> | null = null;
   const stream = body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     start(controller) {
       control = controller;
     },
-    transform(chunk, controller) {
+    async transform(chunk, controller) {
       size += chunk.byteLength;
       if (size > maxBytes) {
         throw new PlayAdapterError(413, limits.tooLargeCode, limits.tooLargeMessage);
       }
-      hasher.update(chunk);
+      await hasher.update(chunk);
       controller.enqueue(chunk);
     },
-    flush() {
+    async flush() {
+      digestBytes = await hasher.finish();
       finished = true;
     },
   }));
@@ -235,7 +272,7 @@ function hashingBody(
         throw new PlayAdapterError(409, limits.incompleteCode, limits.incompleteMessage);
       }
       // Memoised: the resumable path checks before its final chunk and again after.
-      result ??= { size, sha256: bytesToHex(hasher.digest()) };
+      result ??= { size, sha256: bytesToHex(digestBytes!) };
       return result;
     },
   };
