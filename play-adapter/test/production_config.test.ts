@@ -36,6 +36,8 @@ test("production config keeps the adapter private and renders the exact bounded 
     assert.deepEqual(config.vars, {
       MAX_AAB_SIZE_BYTES: "209715200",
     });
+    // A bundle promotion outlasts the default 30 s CPU budget; keep the raised limit.
+    assert.deepEqual(config.limits, { cpu_ms: 300000 });
     assert.doesNotMatch(JSON.stringify(config), /SERVICE_ACCOUNT|ALLOWED_PACKAGE|CLOSED_TRACK/);
   } finally {
     fixture.cleanup();
