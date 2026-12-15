@@ -39,6 +39,7 @@ import {
 import { computeInventory } from "./inventory/index.js";
 import { withRequestMapping } from "./inventory/mapping.js";
 import { selectNativeSymbolCandidate } from "./native-symbols.js";
+import { readTextSegment, type TextSegment } from "./macho.js";
 import { registerSigningRoutes } from "./signing.js";
 import { parsePatchCompression, xzArgs } from "./patch-compression.js";
 import { downloadMapping, filterMapping, indexMapping, openMapping, RetraceError, traceNames } from "./retrace.js";
@@ -338,6 +339,12 @@ app.post("/symbolicate-native", async (c) => {
       return id;
     };
 
+    const segments = new Map<string, TextSegment | undefined>();
+    const textSegment = async (path: string) => {
+      if (!segments.has(path)) segments.set(path, await readTextSegment(path).catch(() => undefined));
+      return segments.get(path);
+    };
+
     const results: Array<{ index: number; resolved?: string; error?: string }> = [];
     for (const frame of frames) {
       const soname = String(frame.soname ?? "").split("/").pop() ?? "";
@@ -393,13 +400,12 @@ app.post("/symbolicate-native", async (c) => {
  * `offset` is the address minus the image's runtime load address (hex) and
  * `image` is the binary/image name. Extracts the zip, indexes the DWARF
  * Mach-O binaries (`*.dSYM/Contents/Resources/DWARF/*`) by basename, and
- * resolves each frame with llvm-symbolizer at `IOS_TEXT_VMADDR + offset`.
+ * resolves each frame with llvm-symbolizer at `<__TEXT vmaddr> + offset`.
  * Returns { frames: [{ index, resolved | error }] }.
  *
- * IOS_TEXT_VMADDR is the standard arm64 iOS PIE __TEXT base (0x100000000),
- * which is the link-time base every app main executable's offsets are
- * relative to. (Reading it per-binary is a robustness follow-up; system
- * frameworks usually ship no dSYM and fall back to name+offset anyway.)
+ * The __TEXT vmaddr is read from each DWARF binary: the main executable links
+ * it at 0x100000000, frameworks/dylibs at 0. IOS_TEXT_VMADDR is only the
+ * fallback when the binary's load commands cannot be read.
  */
 const IOS_TEXT_VMADDR = 0x100000000n;
 app.post("/symbolicate-dsym", async (c) => {
@@ -439,6 +445,12 @@ app.post("/symbolicate-dsym", async (c) => {
     };
     await walk(outDir);
 
+    const segments = new Map<string, TextSegment | undefined>();
+    const textSegment = async (path: string) => {
+      if (!segments.has(path)) segments.set(path, await readTextSegment(path).catch(() => undefined));
+      return segments.get(path);
+    };
+
     const results: Array<{ index: number; resolved?: string; error?: string }> = [];
     for (const frame of frames) {
       const image = String(frame.image ?? "").split("/").pop() ?? "";
@@ -455,11 +467,19 @@ app.post("/symbolicate-dsym", async (c) => {
         results.push({ index: frame.index, error: `bad offset: ${frame.offset}` });
         continue;
       }
-      const staticAddr = "0x" + (IOS_TEXT_VMADDR + offsetBig).toString(16);
+      const segment = await textSegment(dwarfPath);
+      const staticAddr = "0x" + ((segment?.vmaddr ?? IOS_TEXT_VMADDR) + offsetBig).toString(16);
       try {
         const { stdout } = await execFileAsync(
           "llvm-symbolizer",
-          ["--obj=" + dwarfPath, "--output-style=GNU", "--demangle", "--functions=linkage", staticAddr],
+          [
+            "--obj=" + dwarfPath,
+            ...(segment?.fat ? ["--default-arch=arm64"] : []),
+            "--output-style=GNU",
+            "--demangle",
+            "--functions=linkage",
+            staticAddr,
+          ],
           { maxBuffer: 4 * 1024 * 1024 },
         );
         const lines = stdout.trim().split("\n").filter(Boolean);
