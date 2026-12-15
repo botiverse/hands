@@ -149,6 +149,7 @@ Hands 中的上传校验通过，仅证明文件和所声明的摘要一致，�
 - 已上传过的文件不再发送：同一 release 的成功回执（promote 的 `mapping`/`symbols`，或 upload-symbols 的 `files`）已记录同一 sha256 与大小的文件时，该文件跳过，并在应答的 `already_uploaded:[{type, sha256, size_bytes, prior_receipt_id}]` 里列出。全部跳过时不开 Play edit、不改 revision、不写回执。原因：Google 在该 versionCode 的 bundle 加入时就固定了 deobfuscation 文件，再传会以 `VERSION_CODE_CONFLICT`（"the Deobfuscation File can't be modified"）拒绝（2026-11-24 生产实测，build.raft.app 12900012）。
 - commit：调用 adapter 前 revision +1（与 send-for-review 相同）；Worker 直接把 R2 流交给 adapter（不 tee、不在 Worker 里二次哈希，避免数百 MB 的 mapping 在 Worker 内存里缓冲；完整性由 adapter 在提交前核对）。成功回执复用 `kind:"play-promotion"`、`action:"upload-symbols"`、`track` 为空，含 `files:[{type, sha256, size_bytes, uploaded:true, provider_ack}]`、`play:{edit_id, play_version_code, version_on_play:true, track_changed:false, commit, provider_uploads}`；任何失败都写 failed-closed 回执。返回 `{mode:"commit", receipt_id, edit_id, version_code, files, revision}`。
 - 错误：另有更改在审核 → 409 `edit_in_review`/`play_edit_in_review`（edit 已删除，稍后重跑）；提交无应答或无法识别 → 502 `edit_state_unknown`（`play_commit_ambiguous` / `play_edit_state_unknown`），先到 Play Console 的「App bundle 浏览器」核对；上传传输层失败 → 502 `play_api_error`，`failure_code` 为 `play_upload_too_large` / `play_upload_session_failed` / `play_upload_interrupted` / `play_upload_incomplete`（见上文 resumable 上传说明）；其他 Google 拒绝 → 502 `play_api_error`。
+- **adapter 自身没有完成**（适用于所有经 Play adapter 的路由：promote、send-for-review、release notes、halt/resume、deobfuscation、store listing、`hands play api`）：adapter RPC 抛异常而非返回 `{ok:false}`，说明是 Hands 侧失败而不是 Google 拒绝。返回 502 `play_api_error`，`failure_code` 为 `play_adapter_cpu_limit`（被 Cloudflare 以超 CPU 时间停止）/ `play_adapter_memory_limit`（超内存）/ `play_adapter_no_response`（未应答即断开）/ `play_adapter_timeout` / `play_adapter_exception`（其他，`message` 附脱敏后的异常文本），`message` 写明原因；回执只记 `failure_code`，不记异常原文。adapter 可能在任一步被停止（包括提交之后），重跑前先在 Play Console 核对该版本的状态。
 - 通知：仍产生 `google_play:submission_succeeded/failed`，payload 带 `action:"upload-symbols"`，成功时 `state_label` 为「符号文件已上传到 Google Play（未改动轨道）」，`track` 为 null。
 - 可安全重跑：同一 versionCode 同一类型的文件再次上传会替换旧文件。
 
@@ -170,7 +171,7 @@ Hands 中的上传校验通过，仅证明文件和所声明的摘要一致，�
 - **部署顺序（唯一依据，以此为准）：0084 迁移 → Play adapter → Worker → CLI。** 原因：新 Worker 中 promote 的加锁语句会读取 `play_store_listing_locks`，没有 0084 时 promote 会以 `no such table: play_store_listing_locks` 失败，因此迁移必须先于 Worker。
   1. 先应用 0084 迁移（只新增表）。必须在 Worker 之前：新 Worker 的 promote 加锁语句会读取 `play_store_listing_locks`，表不存在时 promote 会以 `no such table` 失败。部署工作流会先执行迁移，并在发布 Worker 前自动读回生产库核对。
   2. 再部署 Play adapter（新增 `readStoreListings` / `pushStoreListings`，旧 Worker 不调用它们）。
-  3. 再部署 Worker。若 adapter 仍是旧版本，Worker 返回 `play_adapter_unavailable`，不会写任何东西到 Play。
+  3. 再部署 Worker。若 adapter 仍是旧版本，Worker 返回 `play_adapter_exception`（附 adapter 抛出的错误），不会写任何东西到 Play。
   4. 最后发布 CLI（`hands store-listing`）。
 
 ## 常见问题

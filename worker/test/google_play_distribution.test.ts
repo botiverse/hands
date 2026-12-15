@@ -1500,6 +1500,28 @@ describe("Play promotion route", () => {
     expect(calls).toBe(0);
   });
 
+  it("reports why the adapter stopped when the promote RPC throws", async () => {
+    const harness = await readyRelease();
+    harness.env.PLAY_RELEASE_SERVICE = playAdapterStub({
+      readTrackMaximum: async () => ({ ok: true, value: { max_version_code: 41 } }),
+      promote: async (_input, bundle) => {
+        await bundle.cancel().catch(() => undefined);
+        throw new Error("Worker exceeded CPU time limit.");
+      },
+    });
+    const res = await promoteInternal(harness);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ error: {
+      code: "play_api_error",
+      failure_code: "play_adapter_cpu_limit",
+      message: "Play edit request failed: the Hands Play adapter was stopped by Cloudflare for exceeding its CPU time limit",
+    } });
+    const failed = harness.sqlite.prepare("SELECT verdict, payload_json FROM release_receipts WHERE kind='play-promotion'").get() as { verdict: string; payload_json: string };
+    expect(failed.verdict).toBe("failed-closed");
+    expect(failed.payload_json).toContain("play_adapter_cpu_limit");
+    expect(failed.payload_json).not.toContain("exceeded CPU time limit");
+  });
+
   it("fails closed with a receipt when stored mapping bytes were tampered", async () => {
     const harness = await readyRelease();
     attachSealedMapping(harness, { storedBytes: new TextEncoder().encode("tampered") });

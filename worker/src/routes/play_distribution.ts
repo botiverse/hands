@@ -10,6 +10,7 @@ import { reclaimStalePlayEditLock } from "../lib/play_edit_lock";
 import { getGooglePlayBinding, hasGooglePlayConfiguration } from "../lib/google_play_bindings";
 import { playFailureNotificationFields } from "../lib/play_failure_notification";
 import { upstreamFromPlayCause, withPlayUpstream, type UpstreamDetail } from "../lib/upstream_error";
+import { playAdapterFailureBody } from "../lib/play_adapter_failure";
 import { PLAY_RELEASES_LIST, markExhausted, record, take } from "../lib/upstream_quota";
 import { PlayReleaseNotesError, playCharCount, playReleaseNotesFromChangelog, type PlayReleaseNotesResult } from "../lib/play_release_notes";
 
@@ -1025,8 +1026,8 @@ export async function handlePromotePlayDistribution(c: AdminContext) {
         tracks: binding.tracks,
         handsTrack: input.track,
       });
-    } catch {
-      return fail(c, 502, { code: "play_api_error", gate: null, message: "Play track read request failed" });
+    } catch (error) {
+      return fail(c, 502, { code: "play_api_error", gate: null, ...playAdapterFailureBody("Play track read request failed", error) });
     }
     if (!trackResult?.ok) {
       return fail(c, 502, { code: "play_api_error", gate: null, message: trackResult?.error?.message ?? "Play track read failed" });
@@ -1184,8 +1185,9 @@ export async function handlePromotePlayDistribution(c: AdminContext) {
       return fail(c, 400, { code: "gate_failed", gate: "immutable_binding", message: "stored R8/ProGuard mapping stream could not be verified", receipt_id: receiptId });
     }
     if (uploadResult.status === "rejected") {
-      const receiptId = await failedPromotionReceipt(c, artifact, actor, input.track, input.approval.note, "play_api_error", { request: "failed" }, promoteReceipt);
-      return fail(c, 502, { code: "play_api_error", gate: null, message: "Play edit request failed", receipt_id: receiptId });
+      const failure = playAdapterFailureBody("Play edit request failed", uploadResult.reason);
+      const receiptId = await failedPromotionReceipt(c, artifact, actor, input.track, input.approval.note, "play_api_error", { request: "failed", failure_code: failure.failure_code }, promoteReceipt);
+      return fail(c, 502, { code: "play_api_error", gate: null, ...failure, receipt_id: receiptId });
     }
     const local = localResult.value;
     const uploadResponse = uploadResult.value;
@@ -1458,10 +1460,11 @@ export async function handleSendPlayDistributionForReview(c: AdminContext) {
         expectedSha256: artifact.file_hash,
         operationId,
       });
-    } catch {
+    } catch (error) {
       await countLifecycleReads(1);
-      const receiptId = await failedPromotionReceipt(c, artifact, actor, input.track, input.approval.note, "play_api_error", { request: "failed" }, options);
-      return fail(c, 502, { code: "play_api_error", gate: null, message: "Play send-for-review request failed", receipt_id: receiptId });
+      const failure = playAdapterFailureBody("Play send-for-review request failed", error);
+      const receiptId = await failedPromotionReceipt(c, artifact, actor, input.track, input.approval.note, "play_api_error", { request: "failed", failure_code: failure.failure_code }, options);
+      return fail(c, 502, { code: "play_api_error", gate: null, ...failure, receipt_id: receiptId });
     }
     await countLifecycleReads(reply?.ok ? 2 : 1);
     if (!reply?.ok) {
@@ -1669,9 +1672,10 @@ export async function handleUpdatePlayReleaseNotes(c: AdminContext) {
         operationId,
         releaseNotes: releaseNotes.notes,
       });
-    } catch {
-      const receiptId = await failedPromotionReceipt(c, artifact, actor, input.track, input.approval.note, "play_api_error", { request: "failed" }, options);
-      return fail(c, 502, { code: "play_api_error", gate: null, message: "Play release notes request failed", receipt_id: receiptId });
+    } catch (error) {
+      const failure = playAdapterFailureBody("Play release notes request failed", error);
+      const receiptId = await failedPromotionReceipt(c, artifact, actor, input.track, input.approval.note, "play_api_error", { request: "failed", failure_code: failure.failure_code }, options);
+      return fail(c, 502, { code: "play_api_error", gate: null, ...failure, receipt_id: receiptId });
     }
     if (!reply?.ok) {
       const code = typeof reply?.error?.code === "string" && IDENTIFIER_RE.test(reply.error.code) ? reply.error.code : "unknown";
@@ -2031,8 +2035,8 @@ export async function handleUploadPlaySymbols(c: AdminContext) {
       let reply;
       try {
         reply = await playService.uploadDeobfuscation({ ...adapterInput, mode: "dry_run" });
-      } catch {
-        return fail(c, 502, { code: "play_api_error", gate: null, message: "Play deobfuscation dry-run request failed" });
+      } catch (error) {
+        return fail(c, 502, { code: "play_api_error", gate: null, ...playAdapterFailureBody("Play deobfuscation dry-run request failed", error) });
       }
       if (!reply?.ok) {
         const code = typeof reply?.error?.code === "string" && IDENTIFIER_RE.test(reply.error.code) ? reply.error.code : "unknown";
@@ -2089,9 +2093,10 @@ export async function handleUploadPlaySymbols(c: AdminContext) {
         bodies.proguard ?? null,
         bodies.nativeCode ?? null,
       );
-    } catch {
-      const receiptId = await failed("play_api_error", { request: "failed" });
-      return fail(c, 502, { code: "play_api_error", gate: null, message: "Play deobfuscation upload request failed", receipt_id: receiptId });
+    } catch (error) {
+      const failure = playAdapterFailureBody("Play deobfuscation upload request failed", error);
+      const receiptId = await failed("play_api_error", { request: "failed", failure_code: failure.failure_code });
+      return fail(c, 502, { code: "play_api_error", gate: null, ...failure, receipt_id: receiptId });
     }
     if (!reply?.ok) {
       const code = typeof reply?.error?.code === "string" && IDENTIFIER_RE.test(reply.error.code) ? reply.error.code : "unknown";
@@ -2324,9 +2329,10 @@ async function handleSetPlayRolloutState(c: AdminContext, action: "halt" | "resu
         operationId,
         ...(input.rollout_percent !== undefined ? { rolloutPercent: input.rollout_percent } : {}),
       });
-    } catch {
-      const receiptId = await failedPromotionReceipt(c, artifact, actor, track, input.approval.note, "play_api_error", { request: "failed" }, options);
-      return fail(c, 502, { code: "play_api_error", gate: null, message: `Play ${action} request failed`, receipt_id: receiptId });
+    } catch (error) {
+      const failure = playAdapterFailureBody(`Play ${action} request failed`, error);
+      const receiptId = await failedPromotionReceipt(c, artifact, actor, track, input.approval.note, "play_api_error", { request: "failed", failure_code: failure.failure_code }, options);
+      return fail(c, 502, { code: "play_api_error", gate: null, ...failure, receipt_id: receiptId });
     }
     if (!reply?.ok) {
       const code = typeof reply?.error?.code === "string" && IDENTIFIER_RE.test(reply.error.code) ? reply.error.code : "unknown";

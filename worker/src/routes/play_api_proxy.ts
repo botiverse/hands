@@ -24,6 +24,7 @@ import { ensureAppRole, insertAuditLog } from "../lib/permissions";
 import { reclaimStalePlayEditLock } from "../lib/play_edit_lock";
 import { getGooglePlayBinding, hasGooglePlayConfiguration, type GooglePlayBinding } from "../lib/google_play_bindings";
 import { withPlayUpstream } from "../lib/upstream_error";
+import { playAdapterFailureBody } from "../lib/play_adapter_failure";
 
 
 type AdminContext = Context<AdminEnv & { Bindings: Env }>;
@@ -380,10 +381,11 @@ export async function handleProxyPlayApi(c: AdminContext) {
         query: mergedQuery,
         ...(input.body !== undefined ? { body: input.body } : {}),
       });
-    } catch {
+    } catch (error) {
+      const failure = playAdapterFailureBody("Google Play API request failed", error);
       reply = {
         ok: false as const,
-        error: { status: 502, code: "play_adapter_unavailable", message: "Google Play API request failed" },
+        error: { status: 502, code: failure.failure_code, message: failure.message },
       };
     }
 
