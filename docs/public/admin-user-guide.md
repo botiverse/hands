@@ -295,11 +295,21 @@ The Feedback tab is a lightweight ticket system for reports submitted from the a
   settings → Webhooks) to get paged instead of polling the console. A
   `crash:new_group` payload carries `exception` (the first exception line) and
   up to three `top_frames`, deobfuscated when the build's R8 mapping was
-  uploaded, and the Raft notice shows them as the cause. Alerts are decided
-  after symbolication has finished, so a deobfuscated crash is announced
-  under its final group; when symbolication cannot run or fails, the alert
-  uses the SDK's signature. An alert whose background run was interrupted is
-  sent by the next scheduled sweep (within about ten minutes).
+  uploaded, and the Raft notice shows them as the cause. An Android Java
+  exception's alert is decided after retrace has finished, so a deobfuscated
+  crash is announced under its final group; when retrace cannot run or fails,
+  or has not finished after ten minutes, the alert uses the SDK's signature.
+  Every other crash (native signals, iOS, HarmonyOS, ANRs, system kills) keeps
+  the group it arrived with, so its alert is sent at once, without waiting for
+  symbolication. An alert whose background run was interrupted is sent by the
+  next scheduled sweep (within about ten minutes); one still pending after six
+  hours is dropped rather than sent late.
+- `crash:new_in_version` fires for the first fatal crash of a signature in a
+  version (version code), even when the signature itself is old, so a release
+  regression such as a generic `SIGSEGV@` surfaces on its first report. It
+  fires once per app, version and signature; non-fatal crashes and kills from
+  outside the process do not raise it. The payload carries the ticket,
+  signature, version, `device_model` and `os_version`.
 
 Crash tickets (`kind=crash`, submitted automatically by the SDK's crash
 reporter) get a grouping **signature** (exception class + top app frame) and a

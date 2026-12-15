@@ -951,21 +951,24 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
   // symbolication_status fields. See dispatchSymbolication.
   if (kind === "crash" || kind === "error") {
     const logKey = attachmentRows.length > 0 ? attachmentRows[0]!.r2Key : null;
-    // The alert is decided after symbolication, never before: a retraced
-    // Android exception may move to another group, and announcing the
-    // obfuscated one would call an existing group new. If this background
-    // work is cut short, the ticket keeps its pending alert and the cron sweep
-    // finishes both (sweepPendingCrashAlerts).
-    const work = dispatchSymbolication(
+    // A retraced Android exception may move to another group, so its alert is
+    // decided after symbolication: announcing the obfuscated group would call
+    // an existing group new. Every other crash keeps the group it arrived with,
+    // so its alert goes out first and never waits on a symbolication that may
+    // be slow or die. If this background work is cut short, the ticket keeps
+    // its pending alert and the cron sweep finishes it (sweepPendingCrashAlerts).
+    const symbolicate = () => dispatchSymbolication(
       c.env,
       { id: app.id, platform: app.platform },
       ticketId,
       versionCode,
       metadata,
       logKey,
-    )
-      .catch(() => {})
-      .then(() => (crashAlertEligible ? decideCrashAlert(c.env, ticketId) : undefined))
+    ).catch(() => {});
+    const decide = () => (crashAlertEligible ? decideCrashAlert(c.env, ticketId) : Promise.resolve());
+    const work = (crashAlertWaitsForSymbolication(app.platform, metadata)
+      ? symbolicate().then(decide)
+      : decide().then(symbolicate))
       .catch(() => {});
     try {
       c.executionCtx.waitUntil(work);
@@ -1092,13 +1095,14 @@ export async function decideCrashAlert(env: Env, ticketId: string): Promise<void
     const t = await env.DB.prepare(
       `SELECT t.app_id, t.kind, t.signature, t.metadata_json, t.message, t.version_name,
               t.version_code, t.created_at, t.symbolicated_stack, t.symbolication_status,
-              a.slug AS app_slug, a.org_id
+              t.device_model, t.os_version, a.slug AS app_slug, a.org_id
        FROM feedback_tickets t JOIN apps a ON a.id = t.app_id
        WHERE t.id = ?1 AND t.crash_alert_pending_since IS NOT NULL`,
     ).bind(ticketId).first<{
       app_id: string; kind: string; signature: string | null; metadata_json: string | null;
       message: string; version_name: string | null; version_code: number | null; created_at: number;
       symbolicated_stack: string | null; symbolication_status: string | null;
+      device_model: string | null; os_version: string | null;
       app_slug: string; org_id: string | null;
     }>();
     if (!t) return;
@@ -1122,6 +1126,8 @@ export async function decideCrashAlert(env: Env, ticketId: string): Promise<void
         versionCode: t.version_code,
         createdAt: t.created_at,
         stack: t.symbolication_status === "symbolicated" ? t.symbolicated_stack : null,
+        deviceModel: t.device_model,
+        osVersion: t.os_version,
       });
     }
     await env.DB.prepare(
@@ -1150,6 +1156,8 @@ async function emitCrashAlert(
     createdAt: number;
     /** The deobfuscated stack, when symbolication produced one. */
     stack: string | null;
+    deviceModel?: string | null;
+    osVersion?: string | null;
   },
 ) {
   const { appId, kind, signature, metadata, ticketId, message, versionName, versionCode, createdAt } = input;
@@ -1168,8 +1176,34 @@ async function emitCrashAlert(
     message: message.slice(0, 300),
     version_name: versionName,
     version_code: versionCode,
+    ...(input.deviceModel ? { device_model: input.deviceModel.slice(0, 120) } : {}),
+    ...(input.osVersion ? { os_version: input.osVersion.slice(0, 60) } : {}),
     ...(summary ? { exception: summary.exception, top_frames: summary.frames } : {}),
   };
+  // The first fatal crash of a signature in a version: a release regression
+  // even when the signature is old (a generic native signal such as
+  // "SIGSEGV@" was seen long ago, so it is never a new group). Once per
+  // (app, version, signature); kills from outside the process are not crashes.
+  if (kind === "crash" && !nonFatal && !signalKill && versionCode !== null) {
+    const inVersion = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM feedback_tickets t
+       WHERE app_id = ?1 AND signature = ?2 AND version_code = ?3 AND id != ?4
+         AND created_at <= ?5
+         AND kind = 'crash' AND NOT ${NON_FATAL_CRASH_SQL}
+         AND ${feedbackBuildScopeClause("standard")}`,
+    )
+      .bind(appId, signature, versionCode, ticketId, createdAt)
+      .first<{ n: number }>();
+    if ((inVersion?.n ?? 0) === 0) {
+      await emitWebhookEvent(env, {
+        orgId,
+        appId,
+        event: "crash:new_in_version",
+        eventId: `crash:new_in_version:${appId}:${versionCode}:${signature}`,
+        body: base,
+      });
+    }
+  }
   // A fatal ticket announces its group the first time the signature is seen
   // fatally, even if non-fatal tickets came first; a non-fatal ticket only
   // when the signature has never been seen at all.
@@ -1245,33 +1279,84 @@ async function emitCrashAlert(
 
 /** A pending alert older than this lost its in-request run (which ends within 30 s). */
 const CRASH_ALERT_SWEEP_AGE_MS = 3 * 60_000;
+/**
+ * Even an alert that waits for its group (a retraced Android exception) is
+ * sent after this long, on the group it has: a symbolication that never
+ * settles must not hold the alert forever.
+ */
+const CRASH_ALERT_MAX_WAIT_MS = 10 * 60_000;
+/**
+ * A real-time alert this late is noise (the crash is already on the
+ * dashboard): the sweep drops it instead of sending it.
+ */
+const CRASH_ALERT_STALE_MS = 6 * 60 * 60_000;
+
+/**
+ * Whether a ticket's crash alert waits for symbolication. Only a retraced
+ * Android Java exception changes its group (regroupFromRetrace); native
+ * signals, iOS, HarmonyOS, ANRs and system kills keep the signature they
+ * arrived with, so their alert never waits.
+ */
+export function crashAlertWaitsForSymbolication(
+  platform: string | null | undefined,
+  metadata: Record<string, unknown>,
+): boolean {
+  if (platform != null && platform !== "android") return false;
+  if (crashTypeOf(metadata) !== "exception") return false;
+  return metadata["crash_reason"] !== "signal";
+}
 const CRASH_ALERT_SWEEP_BATCH = 20;
 
 /**
  * Cron safety net for crash alerts whose background run was cut short (the
  * Worker keeps waitUntil work for 30 s after the response; a slow retrace can
- * outlast it). Finishes symbolication when it never settled, then decides the
- * alert, so the decision is still made on the final group.
+ * outlast it, and a symbolication that runs out of memory kills it).
+ *
+ * Alerts that do not wait for their group (see
+ * crashAlertWaitsForSymbolication), and any alert pending longer than
+ * CRASH_ALERT_MAX_WAIT_MS, are decided first, for the whole batch, before any
+ * symbolication is re-run: re-running it is what can fail or kill this
+ * invocation, and alerts must not depend on it. A decided alert clears its
+ * pending mark, so the sweep re-symbolicates such a ticket at most once. The
+ * rest finish symbolication first, so their decision is made on the final group.
  */
 export async function sweepPendingCrashAlerts(env: Env, now = Date.now()): Promise<number> {
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.app_id, t.version_code, t.metadata_json, t.symbolication_status, a.platform
+    `SELECT t.id, t.app_id, t.version_code, t.metadata_json, t.symbolication_status,
+            t.crash_alert_pending_since, a.platform
      FROM feedback_tickets t JOIN apps a ON a.id = t.app_id
      WHERE t.crash_alert_pending_since IS NOT NULL AND t.crash_alert_pending_since <= ?1
      ORDER BY t.crash_alert_pending_since
      LIMIT ?2`,
   ).bind(now - CRASH_ALERT_SWEEP_AGE_MS, CRASH_ALERT_SWEEP_BATCH).all<{
     id: string; app_id: string; version_code: number | null; metadata_json: string | null;
-    symbolication_status: string | null; platform: string | null;
+    symbolication_status: string | null; crash_alert_pending_since: number; platform: string | null;
   }>();
-  for (const t of results ?? []) {
+  const tickets = (results ?? []).map((t) => {
+    let metadata: Record<string, unknown> = {};
+    try {
+      metadata = JSON.parse(t.metadata_json || "{}") as Record<string, unknown>;
+    } catch {
+      metadata = {};
+    }
+    const decideFirst = !crashAlertWaitsForSymbolication(t.platform, metadata)
+      || t.crash_alert_pending_since <= now - CRASH_ALERT_MAX_WAIT_MS;
+    return { ...t, metadata, decideFirst, stale: false };
+  });
+  for (const t of tickets) {
+    if (t.crash_alert_pending_since <= now - CRASH_ALERT_STALE_MS) {
+      console.warn(`[crash-alert] dropped stale pending alert for ticket ${t.id}`);
+      await env.DB.prepare(
+        "UPDATE feedback_tickets SET crash_alert_pending_since = NULL WHERE id = ?1",
+      ).bind(t.id).run();
+      t.decideFirst = false;
+      t.stale = true;
+      continue;
+    }
+    if (t.decideFirst) await decideCrashAlert(env, t.id);
+  }
+  for (const t of tickets) {
     if (t.symbolication_status === null || t.symbolication_status === "pending") {
-      let metadata: Record<string, unknown> = {};
-      try {
-        metadata = JSON.parse(t.metadata_json || "{}") as Record<string, unknown>;
-      } catch {
-        metadata = {};
-      }
       const log = await env.DB.prepare(
         "SELECT r2_key FROM feedback_attachments WHERE ticket_id = ?1 ORDER BY created_at, id LIMIT 1",
       ).bind(t.id).first<{ r2_key: string }>();
@@ -1280,13 +1365,13 @@ export async function sweepPendingCrashAlerts(env: Env, now = Date.now()): Promi
         { id: t.app_id, platform: t.platform },
         t.id,
         t.version_code,
-        metadata,
+        t.metadata,
         log?.r2_key ?? null,
       ).catch(() => {});
     }
-    await decideCrashAlert(env, t.id);
+    if (!t.decideFirst && !t.stale) await decideCrashAlert(env, t.id);
   }
-  return results?.length ?? 0;
+  return tickets.length;
 }
 
 type CrashMergeInput = {
@@ -1588,7 +1673,10 @@ async function mergeCrashSubmission(
     await c.env.DB.prepare(
       "UPDATE feedback_tickets SET crash_alert_pending_since = ?1 WHERE id = ?2",
     ).bind(now, existing.id).run();
-    const decide = (symbolicating ?? Promise.resolve())
+    const waitFor = crashAlertWaitsForSymbolication(app.platform, finalMetadata)
+      ? (symbolicating ?? Promise.resolve())
+      : Promise.resolve();
+    const decide = waitFor
       .then(() => decideCrashAlert(c.env, existing.id))
       .catch(() => {});
     try {
@@ -2436,19 +2524,23 @@ export async function symbolicateNativeCrashTicket(
 
     const zipObj = await env.APK_BUCKET.get(symbols.r2_key);
     if (!zipObj) return;
-    const zipBytes = await zipObj.arrayBuffer();
 
     const { getRandom } = await import("@cloudflare/containers");
     const container = await getRandom(env.APK_PARSER, 1);
+    // Streamed, never buffered: symbol archives outgrow the Worker's 128 MB
+    // memory (raft-ios dSYMs are ~130 MB), and a buffered read kills the whole
+    // invocation, including the cron run that retries it.
     const res = await container.fetch(
       new Request("http://container/symbolicate-native", {
         method: "POST",
-        body: zipBytes,
+        body: zipObj.body,
         headers: {
           "content-type": "application/zip",
+          "content-length": String(zipObj.size),
           "X-Quiver-Frames": JSON.stringify(frames),
         },
-      }),
+        duplex: "half",
+      } as RequestInit),
     );
     if (!res.ok) {
       await appendSymbolication(
@@ -2770,19 +2862,23 @@ export async function symbolicateDsymCrashTicket(
 
     const zipObj = await env.APK_BUCKET.get(dsym.r2_key);
     if (!zipObj) return;
-    const zipBytes = await zipObj.arrayBuffer();
 
     const { getRandom } = await import("@cloudflare/containers");
     const container = await getRandom(env.APK_PARSER, 1);
+    // Streamed, never buffered: symbol archives outgrow the Worker's 128 MB
+    // memory (raft-ios dSYMs are ~130 MB), and a buffered read kills the whole
+    // invocation, including the cron run that retries it.
     const res = await container.fetch(
       new Request("http://container/symbolicate-dsym", {
         method: "POST",
-        body: zipBytes,
+        body: zipObj.body,
         headers: {
           "content-type": "application/zip",
+          "content-length": String(zipObj.size),
           "X-Quiver-Frames": JSON.stringify(containerFrames),
         },
-      }),
+        duplex: "half",
+      } as RequestInit),
     );
     if (!res.ok) return;
     const parsed = (await res.json()) as {

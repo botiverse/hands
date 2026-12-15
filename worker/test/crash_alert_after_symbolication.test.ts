@@ -14,11 +14,13 @@ import { describe, expect, it, vi } from "vitest";
 let releaseRetrace: () => void = () => {};
 let retraceGate: Promise<void> = Promise.resolve();
 let retraceCalls = 0;
+let containerRequests: Request[] = [];
 const RETRACED = "Stack trace:\njava.lang.IllegalStateException: LayoutNode should be attached to an owner\n\tat androidx.compose.ui.node.LayoutNodeKt.requireOwner(LayoutNode.kt:1)\n\tat build.raft.app.Feed.scroll(Feed.kt:9)\n";
 
 vi.mock("@cloudflare/containers", () => ({
   getRandom: async () => ({
-    fetch: async () => {
+    fetch: async (request: Request) => {
+      containerRequests.push(request);
       retraceCalls += 1;
       await retraceGate;
       return Response.json({ retraced: RETRACED });
@@ -119,7 +121,14 @@ function environment() {
       head: async () => null,
       get: async (key: string) => {
         const value = objects.get(key);
-        return value ? { text: async () => new TextDecoder().decode(value), arrayBuffer: async () => value.buffer } : null;
+        return value
+          ? {
+            size: value.byteLength,
+            get body() { return new Blob([value]).stream(); },
+            text: async () => new TextDecoder().decode(value),
+            arrayBuffer: async () => value.buffer,
+          }
+          : null;
       },
     },
     R2_S3_ENDPOINT: "https://r2.test",
@@ -132,7 +141,7 @@ function environment() {
     FEEDBACK_AUDIT_KEY_VERSION: "test-v1",
   } as unknown as Env;
   const executionCtx = { waitUntil: (p: Promise<unknown>) => { pending.push(p); }, passThroughOnException: () => undefined };
-  return { sqlite, env, executionCtx, pending };
+  return { sqlite, env, executionCtx, pending, objects };
 }
 
 async function submitObfuscatedCrash(h: ReturnType<typeof environment>, ip: string) {
@@ -401,5 +410,142 @@ describe("per-app noise rules", () => {
       const id = await submitSystemKill(h, `192.0.2.${230 + i}`, { ...lowMem, ...change, device_id: `n${i}` });
       expect([change, status(id)]).toEqual([change, { status: "open" }]);
     }
+  });
+});
+
+const NATIVE_EVENTS = '["crash:new_group","crash:new_in_version","crash:spike"]';
+
+function iosEnvironment() {
+  const h = environment();
+  h.sqlite.prepare(
+    `INSERT INTO apps (id, org_id, slug, name, platform, client_key, created_at)
+     VALUES ('ios', 'org', 'raft-ios', 'Raft iOS', 'ios', 'ios-key', 1)`,
+  ).run();
+  h.sqlite.prepare(
+    `INSERT INTO builds (id, app_id, version_name, version_code, created_at, updated_at)
+     VALUES ('ios-build', 'ios', '1.40.0', 14000004, 1, 1)`,
+  ).run();
+  h.sqlite.prepare(
+    `INSERT INTO build_assets (id, build_id, platform, filetype, r2_key, file_hash, size_bytes, created_at, artifact_kind)
+     VALUES ('dsym', 'ios-build', 'ios', 'zip', 'dsyms/ios-build.zip', 'h', 5, 1, 'dsym')`,
+  ).run();
+  h.objects.set("dsyms/ios-build.zip", new TextEncoder().encode("dsym!"));
+  h.sqlite.prepare(
+    `INSERT INTO webhooks (id, org_id, app_id, url, secret, events_json, enabled, created_by, created_at, updated_at)
+     VALUES ('wh-ios', 'org', 'ios', 'https://hooks.test/ios', 'secret', ?, 1, 'account', 1, 1)`,
+  ).run(NATIVE_EVENTS);
+  return h;
+}
+
+async function submitIosSignal(h: ReturnType<typeof environment>, ip: string, versionCode = 14000004) {
+  const form = new FormData();
+  form.set("kind", "crash");
+  form.set("message", "Crash: SIGSEGV");
+  form.set("metadata", JSON.stringify({
+    version_name: "1.40.0",
+    version_code: versionCode,
+    crash_reason: "native_signal",
+    crash_exception_class: "SIGSEGV",
+    device_model: "iPhone16,1",
+    os_version: "18.2",
+    crash_binary_images: [{ name: "Raft", uuid: "U", load_address: "0x100000000", end_address: "0x100ffffff" }],
+    crash_frames: [{ index: 0, address: "0x100001000" }],
+  }));
+  const res = await handlePublicFeedbackSubmit({
+    env: h.env,
+    executionCtx: h.executionCtx,
+    req: {
+      url: "https://hands.test/public/v2/apps/raft-ios/feedback",
+      raw: { cf: { clientIp: ip } },
+      param: (name: string) => (name === "slug" ? "raft-ios" : undefined),
+      header: (name: string) => (name === "X-Hands-Client-Key" ? "ios-key" : undefined),
+      query: () => undefined,
+      formData: async () => form,
+    },
+    header: () => undefined,
+    json: (data: unknown, status = 200) => Response.json(data, { status }),
+  } as any);
+  expect(res.status).toBe(201);
+  return String((await res.json() as { id: string }).id);
+}
+
+const iosAlerts = (sqlite: Database.Database) =>
+  sqlite.prepare("SELECT event_type, payload_json FROM webhook_deliveries WHERE webhook_id = 'wh-ios' ORDER BY created_at, event_type").all() as Array<{ event_type: string; payload_json: string }>;
+
+describe("native crash alerts do not wait for symbolication", () => {
+  it("alerts the first crash of an old signature in a new version while the dSYM lane is still running, once per version", async () => {
+    const h = iosEnvironment();
+    const signature = (await (async () => {
+      // An old ticket in an earlier version: the signature is not a new group.
+      retraceGate = Promise.resolve();
+      const id = await submitIosSignal(h, "198.51.100.1", 13901001);
+      await Promise.all(h.pending);
+      return (h.sqlite.prepare("SELECT signature FROM feedback_tickets WHERE id = ?").get(id) as { signature: string }).signature;
+    })());
+    expect(signature).toMatch(/^SIGSEGV@/);
+    h.sqlite.prepare("DELETE FROM webhook_deliveries").run();
+    h.pending.length = 0;
+
+    containerRequests = [];
+    retraceGate = new Promise(() => {}); // symbolication never finishes
+    const id = await submitIosSignal(h, "198.51.100.2");
+    for (let i = 0; i < 5; i += 1) await tick();
+    expect(ticket(h.sqlite, id)).toMatchObject({ symbolication_status: "pending", crash_alert_pending_since: null });
+    const sent = iosAlerts(h.sqlite);
+    expect(sent.map((a) => a.event_type)).toEqual(["crash:new_in_version"]);
+    expect(JSON.parse(sent[0]!.payload_json).payload).toMatchObject({
+      ticket_id: id, signature, version_code: 14000004, device_model: "iPhone16,1", os_version: "18.2",
+    });
+
+    // The symbol archive is streamed to the container, never buffered.
+    const request = containerRequests.at(-1)!;
+    expect(new URL(request.url).pathname).toBe("/symbolicate-dsym");
+    expect(request.headers.get("content-length")).toBe("5");
+    expect(await request.text()).toBe("dsym!");
+
+    // A second crash of that signature in the same version stays quiet.
+    await submitIosSignal(h, "198.51.100.3");
+    for (let i = 0; i < 5; i += 1) await tick();
+    expect(iosAlerts(h.sqlite)).toHaveLength(1);
+  });
+
+  it("the sweep decides every alert before re-running symbolication, and drops alerts hours late", async () => {
+    const h = iosEnvironment();
+    const now = Date.now();
+    const insert = (id: string, version: number, pendingSince: number) => h.sqlite.prepare(
+      `INSERT INTO feedback_tickets (id, app_id, kind, message, signature, version_code, metadata_json,
+         symbolication_status, created_at, updated_at, crash_alert_pending_since)
+       VALUES (?, 'ios', 'crash', 'Crash: SIGABRT', 'SIGABRT@', ?, ?, 'pending', ?, ?, ?)`,
+    ).run(id, version, JSON.stringify({
+      crash_reason: "native_signal",
+      crash_binary_images: [{ name: "Raft", uuid: "U", load_address: "0x100000000", end_address: "0x100ffffff" }],
+      crash_frames: [{ index: 0, address: "0x100001000" }],
+    }), pendingSince, pendingSince, pendingSince);
+    insert("stale", 13901001, now - 7 * 60 * 60_000);
+    insert("fresh-a", 14000004, now - 5 * 60_000);
+    insert("fresh-b", 14000003, now - 4 * 60_000);
+    retraceGate = new Promise(() => {}); // re-symbolication hangs
+    const sweep = sweepPendingCrashAlerts(h.env, now);
+    for (let i = 0; i < 5; i += 1) await tick();
+    // Both fresh alerts went out although symbolication of the first never returns.
+    expect(iosAlerts(h.sqlite).map((a) => JSON.parse(a.payload_json).payload.ticket_id).sort()).toEqual(["fresh-a", "fresh-b"]);
+    for (const id of ["stale", "fresh-a", "fresh-b"]) {
+      expect(ticket(h.sqlite, id).crash_alert_pending_since).toBeNull();
+    }
+    void sweep;
+  });
+
+  it("an Android exception still waits for retrace, but not forever", async () => {
+    const h = environment();
+    retraceGate = new Promise(() => {});
+    const id = await submitObfuscatedCrash(h, "192.0.2.90");
+    await tick();
+    const createdAt = (h.sqlite.prepare("SELECT created_at FROM feedback_tickets WHERE id = ?").get(id) as { created_at: number }).created_at;
+    expect(alerts(h.sqlite)).toEqual([]);
+    const sweep = sweepPendingCrashAlerts(h.env, createdAt + 11 * 60_000);
+    for (let i = 0; i < 5; i += 1) await tick();
+    expect(alerts(h.sqlite).map((a) => a.event_type)).toEqual(["crash:new_group"]);
+    expect(ticket(h.sqlite, id).crash_alert_pending_since).toBeNull();
+    void sweep;
   });
 });

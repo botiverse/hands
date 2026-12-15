@@ -91,7 +91,7 @@ hands api PATCH /api/apps/<appId>/raft-notifications/<subscriptionId> \
 
 - **AppGallery Connect（华为应用市场）**：`appgallery:package_state_changed`（`uploading`、`processing`、`ready`、`failed`）与 `appgallery:invitation_state_changed`（`uploading`、`processing`、`ready`、`testing_review`、`testing_scheduled`、`testing_active`、`rejected`、`stopped`）。
 - **Hands 发布渠道与构建**：`release:draft_created`、`release:new`、`release:published`、`release:superseded`、`release:rolled_back`、`release:cancelled`、`release:channel_emptied`、`build:succeeded`、`build:failed`。
-- **用户反馈与崩溃告警**：`feedback:new`、`feedback:comment_created`、`feedback:status_changed`、`crash:new_group`、`crash:spike`、`error:new_group`、`error:spike`。
+- **用户反馈与崩溃告警**：`feedback:new`、`feedback:comment_created`、`feedback:status_changed`、`crash:new_group`、`crash:new_in_version`、`crash:spike`、`error:new_group`、`error:spike`。
 
 ---
 

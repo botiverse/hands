@@ -34,7 +34,7 @@ export const WEBHOOK_EVENT_TYPES = [
   "testflight:upload_processing", "testflight:internal_distribution_ready", "testflight:crash_submission_created",
   "app_store:version_state_changed", "testflight:external_state_changed", "app_store:build_upload_state_changed",
   "feedback:new", "feedback:comment_created", "feedback:status_changed",
-  "crash:new_group", "crash:spike", "error:new_group", "error:spike",
+  "crash:new_group", "crash:new_in_version", "crash:spike", "error:new_group", "error:spike",
   "appgallery:invitation_state_changed",
   "appgallery:package_state_changed",
   "google_play:submission_succeeded", "google_play:submission_failed", "google_play:release_state_changed",
