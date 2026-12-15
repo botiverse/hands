@@ -1307,6 +1307,15 @@ const CRASH_ALERT_STALE_MS = 6 * 60 * 60_000;
  * they arrived with, so their alert never waits.
  */
 /**
+ * A crash recorded from a signal handler. The Android SDK reports
+ * `crash_reason=native_signal`, the iOS SDK `crash_reason=signal`.
+ */
+export function isSignalCrash(metadata: Record<string, unknown>): boolean {
+  const reason = metadata["crash_reason"];
+  return reason === "native_signal" || reason === "signal";
+}
+
+/**
  * The Hands SDK's own image: its signal handler is the top frame of every
  * native crash it records, so it never says what crashed.
  */
@@ -1354,7 +1363,7 @@ export async function regroupFromDsym(
   } catch {
     return;
   }
-  if (crashTypeOf(metadata) !== "native") return;
+  if (!isSignalCrash(metadata)) return;
   const fn = firstSymbolicatedAppFrame(frames);
   if (!fn) return;
   const signal = ticket.signature.split("@")[0] || "UnknownSignal";
@@ -1377,7 +1386,7 @@ export function crashAlertWaitsForSymbolication(
   metadata: Record<string, unknown>,
 ): boolean {
   if (platform === "ios") {
-    return crashTypeOf(metadata) === "native"
+    return isSignalCrash(metadata)
       && parseBinaryImages(metadata["crash_binary_images"]).length > 0
       && parseCrashFrames(metadata["crash_frames"]).length > 0;
   }
