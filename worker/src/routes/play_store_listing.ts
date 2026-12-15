@@ -23,6 +23,7 @@ import { reclaimStalePlayEditLock } from "../lib/play_edit_lock";
 import { getGooglePlayBinding, hasGooglePlayConfiguration, type GooglePlayBinding } from "../lib/google_play_bindings";
 import { isPlayListingLanguage, suggestPlayListingLanguage } from "../lib/play_listing_languages";
 import { upstreamFromPlayCause, withPlayUpstream, type UpstreamDetail } from "../lib/upstream_error";
+import { playAdapterFailureBody } from "../lib/play_adapter_failure";
 import {
   PLAY_AI_GENERATED_STATES,
   PLAY_IMAGE_MAX_BYTES,
@@ -480,8 +481,8 @@ export async function handleGetPlayStoreListing(c: AdminContext) {
   let reply;
   try {
     reply = await c.env.PLAY_RELEASE_SERVICE!.readStoreListings({ credential: binding.credential, packageName: binding.package_name! });
-  } catch {
-    return fail(c, 502, { code: "play_api_error", failure_code: "play_adapter_unavailable", message: "Google Play store listing read failed" });
+  } catch (error) {
+    return fail(c, 502, { code: "play_api_error", ...playAdapterFailureBody("Google Play store listing read failed", error) });
   }
   if (!reply?.ok) {
     return fail(c, 502, { code: "play_api_error", failure_code: reply?.error?.code ?? "play_adapter_error", message: reply?.error?.message ?? "Google Play store listing read failed", ...withPlayUpstream(reply?.error) });
@@ -565,8 +566,9 @@ export async function handlePushPlayStoreListing(c: AdminContext) {
           })),
         } : {}),
       });
-    } catch {
-      reply = { ok: false as const, error: { status: 502, code: "play_adapter_unavailable", message: "Google Play store listing request failed" } };
+    } catch (error) {
+      const failure = playAdapterFailureBody("Google Play store listing request failed", error);
+      reply = { ok: false as const, error: { status: 502, code: failure.failure_code, message: failure.message } };
     }
     const receiptId = crypto.randomUUID();
     const createdAt = Date.now();
