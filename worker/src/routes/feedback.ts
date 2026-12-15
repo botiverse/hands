@@ -951,11 +951,12 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
   // symbolication_status fields. See dispatchSymbolication.
   if (kind === "crash" || kind === "error") {
     const logKey = attachmentRows.length > 0 ? attachmentRows[0]!.r2Key : null;
-    // A retraced Android exception may move to another group, so its alert is
-    // decided after symbolication: announcing the obfuscated group would call
-    // an existing group new. Every other crash keeps the group it arrived with,
-    // so its alert goes out first and never waits on a symbolication that may
-    // be slow or die. If this background work is cut short, the ticket keeps
+    // A retraced Android exception or a dSYM-symbolicated iOS native crash may
+    // move to another group, so its alert waits (briefly) for symbolication:
+    // announcing the raw group would call an existing group new, or lump every
+    // native crash under its signal. Every other crash keeps the group it
+    // arrived with, so its alert goes out first and never waits on a
+    // symbolication that may be slow or die. If this background work is cut short, the ticket keeps
     // its pending alert and the cron sweep finishes it (sweepPendingCrashAlerts).
     const symbolicate = () => dispatchSymbolication(
       c.env,
@@ -966,8 +967,15 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
       logKey,
     ).catch(() => {});
     const decide = () => (crashAlertEligible ? decideCrashAlert(c.env, ticketId) : Promise.resolve());
+    // A waiting alert waits at most crashAlertTiming.inlineWaitMs here; past
+    // that it is decided on the group it has, and symbolication carries on.
+    const waitThenDecide = () => {
+      const symbolicating = symbolicate();
+      const waited = new Promise<void>((resolve) => setTimeout(resolve, crashAlertTiming.inlineWaitMs));
+      return Promise.all([symbolicating, Promise.race([symbolicating, waited]).then(decide)]);
+    };
     const work = (crashAlertWaitsForSymbolication(app.platform, metadata)
-      ? symbolicate().then(decide)
+      ? waitThenDecide()
       : decide().then(symbolicate))
       .catch(() => {});
     try {
@@ -1292,15 +1300,87 @@ const CRASH_ALERT_MAX_WAIT_MS = 10 * 60_000;
 const CRASH_ALERT_STALE_MS = 6 * 60 * 60_000;
 
 /**
- * Whether a ticket's crash alert waits for symbolication. Only a retraced
- * Android Java exception changes its group (regroupFromRetrace); native
- * signals, iOS, HarmonyOS, ANRs and system kills keep the signature they
- * arrived with, so their alert never waits.
+ * Whether a ticket's crash alert waits for symbolication: only where it can
+ * change the group. A retraced Android Java exception (regroupFromRetrace) and
+ * an iOS native crash with frames for the dSYM lane (regroupFromDsym) can;
+ * Android native signals, HarmonyOS, ANRs and system kills keep the signature
+ * they arrived with, so their alert never waits.
  */
+/**
+ * The Hands SDK's own image: its signal handler is the top frame of every
+ * native crash it records, so it never says what crashed.
+ */
+const HANDS_SDK_IMAGES = new Set(["Hands"]);
+
+/**
+ * The function of the first frame, in crash order, that dSYM symbolication
+ * resolved in an image other than the Hands SDK's. System libraries ship no
+ * dSYM, so their frames never resolve. "kfun:a.B.c#internal (B.kt:34)" ->
+ * "kfun:a.B.c#internal". Null when no frame resolved.
+ */
+export function firstSymbolicatedAppFrame(
+  frames: Array<{ image: string; resolved?: string | null | undefined }>,
+): string | null {
+  for (const frame of frames) {
+    const image = frame.image.split("/").pop() ?? "";
+    if (HANDS_SDK_IMAGES.has(image)) continue;
+    const resolved = (frame.resolved ?? "").trim();
+    if (!resolved || resolved.startsWith("??")) continue;
+    const fn = resolved.replace(/ \([^()]*\)$/, "").trim();
+    if (fn && !fn.startsWith("??")) return fn;
+  }
+  return null;
+}
+
+/**
+ * Regroup an iOS native crash under its first symbolicated app frame: the SDK
+ * can only name the signal ("SIGSEGV@"), which lumps every native crash of an
+ * app into one group. Like regroupFromRetrace, the group is settled before
+ * the crash alert is decided.
+ */
+export async function regroupFromDsym(
+  env: Env,
+  appId: string,
+  ticketId: string,
+  frames: Array<{ image: string; resolved?: string | null | undefined }>,
+) {
+  const ticket = await env.DB.prepare(
+    `SELECT signature, metadata_json FROM feedback_tickets WHERE app_id = ?1 AND id = ?2`,
+  ).bind(appId, ticketId).first<{ signature: string | null; metadata_json: string | null }>();
+  if (!ticket?.signature || ticket.signature === BACKGROUND_SYSTEM_KILL_SIGNATURE) return;
+  let metadata: Record<string, unknown> = {};
+  try {
+    metadata = JSON.parse(ticket.metadata_json ?? "{}");
+  } catch {
+    return;
+  }
+  if (crashTypeOf(metadata) !== "native") return;
+  const fn = firstSymbolicatedAppFrame(frames);
+  if (!fn) return;
+  const signal = ticket.signature.split("@")[0] || "UnknownSignal";
+  const next = `${signal}@${fn}`.slice(0, 300);
+  if (next === ticket.signature) return;
+  await env.DB.prepare(
+    `UPDATE feedback_tickets SET signature = ?1 WHERE app_id = ?2 AND id = ?3`,
+  ).bind(next, appId, ticketId).run();
+}
+
+/**
+ * How long a new ticket's alert waits in the request for symbolication that
+ * may regroup it before it is decided on the group it has. The Worker keeps
+ * background work for 30 s after the response. Mutable for tests.
+ */
+export const crashAlertTiming = { inlineWaitMs: 20_000 };
+
 export function crashAlertWaitsForSymbolication(
   platform: string | null | undefined,
   metadata: Record<string, unknown>,
 ): boolean {
+  if (platform === "ios") {
+    return crashTypeOf(metadata) === "native"
+      && parseBinaryImages(metadata["crash_binary_images"]).length > 0
+      && parseCrashFrames(metadata["crash_frames"]).length > 0;
+  }
   if (platform != null && platform !== "android") return false;
   if (crashTypeOf(metadata) !== "exception") return false;
   return metadata["crash_reason"] !== "signal";
@@ -2863,6 +2943,12 @@ export async function symbolicateDsymCrashTicket(
       "ios-dsym",
       "symbolicated",
       lines.join("\n").slice(0, 20_000),
+    );
+    await regroupFromDsym(
+      env,
+      appId,
+      ticketId,
+      containerFrames.map((cf) => ({ image: cf.image, resolved: byIndex.get(cf.index)?.resolved })),
     );
   } catch (err) {
     console.error(

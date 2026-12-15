@@ -17,6 +17,8 @@ let retraceCalls = 0;
 let containerRequests: Request[] = [];
 /** Answer a URL-download request like a container that predates it (empty body: 400). */
 let containerIgnoresUrl = false;
+/** What /symbolicate-dsym resolves, by frame index; empty answers no frames. */
+let dsymResolved: Array<{ index: number; resolved?: string; error?: string }> = [];
 const RETRACED = "Stack trace:\njava.lang.IllegalStateException: LayoutNode should be attached to an owner\n\tat androidx.compose.ui.node.LayoutNodeKt.requireOwner(LayoutNode.kt:1)\n\tat build.raft.app.Feed.scroll(Feed.kt:9)\n";
 
 vi.mock("@cloudflare/containers", () => ({
@@ -28,12 +30,13 @@ vi.mock("@cloudflare/containers", () => ({
       }
       retraceCalls += 1;
       await retraceGate;
+      if (new URL(request.url).pathname === "/symbolicate-dsym") return Response.json({ frames: dsymResolved });
       return Response.json({ retraced: RETRACED });
     },
   }),
 }));
 
-const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, decideCrashAlert } = await import("../src/routes/feedback");
+const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, decideCrashAlert, crashAlertTiming, firstSymbolicatedAppFrame } = await import("../src/routes/feedback");
 
 const MIGRATION_DIR = fileURLToPath(new URL("../../migrations/sql/", import.meta.url));
 
@@ -493,6 +496,7 @@ describe("native crash alerts do not wait for symbolication", () => {
 
     containerRequests = [];
     retraceGate = new Promise(() => {}); // symbolication never finishes
+    crashAlertTiming.inlineWaitMs = 30;
     const id = await submitIosSignal(h, "198.51.100.2");
     for (let i = 0; i < 5; i += 1) await tick();
     expect(ticket(h.sqlite, id)).toMatchObject({ symbolication_status: "pending", crash_alert_pending_since: null });
@@ -512,6 +516,7 @@ describe("native crash alerts do not wait for symbolication", () => {
     await submitIosSignal(h, "198.51.100.3");
     for (let i = 0; i < 5; i += 1) await tick();
     expect(iosAlerts(h.sqlite)).toHaveLength(1);
+    crashAlertTiming.inlineWaitMs = 20_000;
   });
 
   it("the sweep decides every alert before re-running symbolication, and drops alerts hours late", async () => {
@@ -527,8 +532,9 @@ describe("native crash alerts do not wait for symbolication", () => {
       crash_frames: [{ index: 0, address: "0x100001000" }],
     }), pendingSince, pendingSince, pendingSince);
     insert("stale", 13901001, now - 7 * 60 * 60_000);
-    insert("fresh-a", 14000004, now - 5 * 60_000);
-    insert("fresh-b", 14000003, now - 4 * 60_000);
+    // Past the ten-minute wait: decided before any symbolication is re-run.
+    insert("fresh-a", 14000004, now - 12 * 60_000);
+    insert("fresh-b", 14000003, now - 11 * 60_000);
     retraceGate = new Promise(() => {}); // re-symbolication hangs
     const sweep = sweepPendingCrashAlerts(h.env, now);
     for (let i = 0; i < 5; i += 1) await tick();
@@ -572,5 +578,78 @@ describe("symbol archives reach the container without passing through Worker mem
     expect(streamed!.headers.get("x-symbols-url")).toBeNull();
     expect(streamed!.headers.get("content-length")).toBe("5");
     expect(await streamed!.text()).toBe("dsym!");
+  });
+});
+
+async function submitIosSignalWithFrames(h: ReturnType<typeof environment>, ip: string) {
+  const form = new FormData();
+  form.set("kind", "crash");
+  form.set("message", "Crash: SIGSEGV");
+  form.set("metadata", JSON.stringify({
+    version_name: "1.40.0",
+    version_code: 14000004,
+    crash_reason: "native_signal",
+    crash_exception_class: "SIGSEGV",
+    crash_binary_images: [
+      { name: "Hands", uuid: "H", load_address: "0x200000000", end_address: "0x200ffffff" },
+      { name: "iosApp", uuid: "A", load_address: "0x100000000", end_address: "0x100ffffff" },
+    ],
+    crash_frames: [{ index: 0, address: "0x200001000" }, { index: 1, address: "0x100002000" }, { index: 2, address: "0x100003000" }],
+  }));
+  const res = await handlePublicFeedbackSubmit({
+    env: h.env,
+    executionCtx: h.executionCtx,
+    req: {
+      url: "https://hands.test/public/v2/apps/raft-ios/feedback",
+      raw: { cf: { clientIp: ip } },
+      param: (name: string) => (name === "slug" ? "raft-ios" : undefined),
+      header: (name: string) => (name === "X-Hands-Client-Key" ? "ios-key" : undefined),
+      query: () => undefined,
+      formData: async () => form,
+    },
+    header: () => undefined,
+    json: (data: unknown, status = 200) => Response.json(data, { status }),
+  } as any);
+  expect(res.status).toBe(201);
+  return String((await res.json() as { id: string }).id);
+}
+
+describe("iOS native crashes are grouped by their first symbolicated app frame", () => {
+  const APP_FRAME = "kfun:build.raft.webcontainer.WebMediaSilencerIos$sync$1.invoke#internal";
+
+  it("picks the first resolved frame outside the Hands SDK and drops the source location", () => {
+    expect(firstSymbolicatedAppFrame([
+      { image: "Hands", resolved: "hands_signal_handler (handler.c:10)" },
+      { image: "libsystem_kernel.dylib", resolved: undefined },
+      { image: "iosApp", resolved: "?? (??:0)" },
+      { image: "iosApp", resolved: `${APP_FRAME} (/src/WebMediaSilencerIos.kt:34)` },
+    ])).toBe(APP_FRAME);
+    expect(firstSymbolicatedAppFrame([{ image: "Hands", resolved: "x (y.c:1)" }])).toBeNull();
+  });
+
+  it("regroups the ticket before the alert, so the alert names the function", async () => {
+    const h = iosEnvironment();
+    retraceGate = Promise.resolve();
+    dsymResolved = [
+      { index: 0, resolved: "hands_signal_handler (handler.c:10)" },
+      { index: 1, resolved: `${APP_FRAME} (/src/WebMediaSilencerIos.kt:34)` },
+      { index: 2, resolved: "kfun:other (Other.kt:1)" },
+    ];
+    try {
+      // An older SIGSEGV elsewhere: the raw "SIGSEGV@" group already exists.
+      h.sqlite.prepare(
+        `INSERT INTO feedback_tickets (id, app_id, kind, message, signature, version_code, created_at, updated_at)
+         VALUES ('old', 'ios', 'crash', 'old', 'SIGSEGV@', 13901001, 1, 1)`,
+      ).run();
+      const id = await submitIosSignalWithFrames(h, "198.51.100.20");
+      await Promise.all(h.pending);
+      const signature = `SIGSEGV@${APP_FRAME}`;
+      expect(ticket(h.sqlite, id)).toMatchObject({ signature, symbolication_status: "symbolicated", crash_alert_pending_since: null });
+      const sent = iosAlerts(h.sqlite);
+      expect(sent.map((a) => a.event_type).sort()).toEqual(["crash:new_group", "crash:new_in_version"]);
+      for (const alert of sent) expect(JSON.parse(alert.payload_json).payload.signature).toBe(signature);
+    } finally {
+      dsymResolved = [];
+    }
   });
 });
