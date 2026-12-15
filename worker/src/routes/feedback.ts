@@ -1319,7 +1319,7 @@ const HANDS_SDK_IMAGES = new Set(["Hands"]);
  * "kfun:a.B.c#internal". Null when no frame resolved.
  */
 export function firstSymbolicatedAppFrame(
-  frames: Array<{ image: string; resolved?: string | null }>,
+  frames: Array<{ image: string; resolved?: string | null | undefined }>,
 ): string | null {
   for (const frame of frames) {
     const image = frame.image.split("/").pop() ?? "";
@@ -1342,7 +1342,7 @@ export async function regroupFromDsym(
   env: Env,
   appId: string,
   ticketId: string,
-  frames: Array<{ image: string; resolved?: string | null }>,
+  frames: Array<{ image: string; resolved?: string | null | undefined }>,
 ) {
   const ticket = await env.DB.prepare(
     `SELECT signature, metadata_json FROM feedback_tickets WHERE app_id = ?1 AND id = ?2`,
