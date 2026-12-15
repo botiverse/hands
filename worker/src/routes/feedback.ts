@@ -2522,26 +2522,8 @@ export async function symbolicateNativeCrashTicket(
       return;
     }
 
-    const zipObj = await env.APK_BUCKET.get(symbols.r2_key);
-    if (!zipObj) return;
-
-    const { getRandom } = await import("@cloudflare/containers");
-    const container = await getRandom(env.APK_PARSER, 1);
-    // Streamed, never buffered: symbol archives outgrow the Worker's 128 MB
-    // memory (raft-ios dSYMs are ~130 MB), and a buffered read kills the whole
-    // invocation, including the cron run that retries it.
-    const res = await container.fetch(
-      new Request("http://container/symbolicate-native", {
-        method: "POST",
-        body: zipObj.body,
-        headers: {
-          "content-type": "application/zip",
-          "content-length": String(zipObj.size),
-          "X-Quiver-Frames": JSON.stringify(frames),
-        },
-        duplex: "half",
-      } as RequestInit),
-    );
+    const res = await postSymbolsToContainer(env, symbols.r2_key, "/symbolicate-native", frames);
+    if (!res) return;
     if (!res.ok) {
       await appendSymbolication(
         env,
@@ -2860,26 +2842,8 @@ export async function symbolicateDsymCrashTicket(
       return;
     }
 
-    const zipObj = await env.APK_BUCKET.get(dsym.r2_key);
-    if (!zipObj) return;
-
-    const { getRandom } = await import("@cloudflare/containers");
-    const container = await getRandom(env.APK_PARSER, 1);
-    // Streamed, never buffered: symbol archives outgrow the Worker's 128 MB
-    // memory (raft-ios dSYMs are ~130 MB), and a buffered read kills the whole
-    // invocation, including the cron run that retries it.
-    const res = await container.fetch(
-      new Request("http://container/symbolicate-dsym", {
-        method: "POST",
-        body: zipObj.body,
-        headers: {
-          "content-type": "application/zip",
-          "content-length": String(zipObj.size),
-          "X-Quiver-Frames": JSON.stringify(containerFrames),
-        },
-        duplex: "half",
-      } as RequestInit),
-    );
+    const res = await postSymbolsToContainer(env, dsym.r2_key, "/symbolicate-dsym", containerFrames);
+    if (!res) return;
     if (!res.ok) return;
     const parsed = (await res.json()) as {
       frames?: Array<{ index: number; resolved?: string; error?: string }>;
@@ -3026,6 +2990,54 @@ export async function symbolicateMinidumpCrashTicket(
  * sequentially so their appends to the single field don't race; status settles
  * to a terminal value so it never stays "pending".
  */
+/**
+ * Send a symbolication request for the archive at `r2Key` to the parser
+ * container. The container downloads the archive itself from a presigned R2
+ * URL, so the Worker never holds it: symbol archives outgrow the Worker's
+ * 128 MB of memory (raft-ios dSYMs are ~130 MB), and running out kills the
+ * whole invocation, including the cron run that retries it. Falls back to
+ * streaming the archive through the Worker when presigning is not configured,
+ * or when the container predates URL downloads (it then sees an empty body
+ * and answers 400). Null when the archive is missing.
+ */
+export async function postSymbolsToContainer(
+  env: Env,
+  r2Key: string,
+  path: "/symbolicate-native" | "/symbolicate-dsym",
+  frames: unknown,
+): Promise<Response | null> {
+  const { getRandom } = await import("@cloudflare/containers");
+  const container = await getRandom(env.APK_PARSER, 1);
+  const framesHeader = JSON.stringify(frames);
+  // The container starts the download right away; an hour covers a cold start.
+  const url = await privateDownloadUrl(
+    env,
+    { key: r2Key, filetype: "zip", contentDisposition: "attachment" },
+    3600,
+  ).catch(() => null);
+  if (url) {
+    const res = await container.fetch(new Request(`http://container${path}`, {
+      method: "POST",
+      // A header, not a query parameter: the presigned URL must stay out of request logs.
+      headers: { "x-symbols-url": url, "X-Quiver-Frames": framesHeader },
+    }));
+    if (res.status !== 400) return res;
+    await res.body?.cancel();
+  }
+  const object = await env.APK_BUCKET.get(r2Key);
+  if (!object) return null;
+  return container.fetch(new Request(`http://container${path}`, {
+    method: "POST",
+    body: object.body,
+    headers: {
+      "content-type": "application/zip",
+      "content-length": String(object.size),
+      "X-Quiver-Frames": framesHeader,
+    },
+    duplex: "half",
+  } as RequestInit));
+}
+
 export async function dispatchSymbolication(
   env: Env,
   app: { id: string; platform?: string | null },

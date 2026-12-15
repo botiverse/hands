@@ -26,6 +26,11 @@ describe("first crash in a version notice", () => {
     expect(message).toContain("Group: SIGSEGV@");
     expect(message).toContain("Version: 1.40.0 (14000004)");
     expect(message).toContain("Device: iPhone16,1 · OS 18.2");
+    const named = formatRaftNotificationMessage({
+      event: "crash:new_in_version",
+      payload: { app: { name: "Raft iOS" }, signature: "SIGSEGV@", device_model: "iPhone16,1", os_version: "iOS 18.2" },
+    });
+    expect(named).toContain("Device: iPhone16,1 · iOS 18.2");
   });
 });
 

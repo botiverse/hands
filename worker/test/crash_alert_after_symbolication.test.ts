@@ -15,12 +15,17 @@ let releaseRetrace: () => void = () => {};
 let retraceGate: Promise<void> = Promise.resolve();
 let retraceCalls = 0;
 let containerRequests: Request[] = [];
+/** Answer a URL-download request like a container that predates it (empty body: 400). */
+let containerIgnoresUrl = false;
 const RETRACED = "Stack trace:\njava.lang.IllegalStateException: LayoutNode should be attached to an owner\n\tat androidx.compose.ui.node.LayoutNodeKt.requireOwner(LayoutNode.kt:1)\n\tat build.raft.app.Feed.scroll(Feed.kt:9)\n";
 
 vi.mock("@cloudflare/containers", () => ({
   getRandom: async () => ({
     fetch: async (request: Request) => {
       containerRequests.push(request);
+      if (containerIgnoresUrl && request.headers.get("x-symbols-url")) {
+        return Response.json({ error: "empty dSYM zip" }, { status: 400 });
+      }
       retraceCalls += 1;
       await retraceGate;
       return Response.json({ retraced: RETRACED });
@@ -497,11 +502,11 @@ describe("native crash alerts do not wait for symbolication", () => {
       ticket_id: id, signature, version_code: 14000004, device_model: "iPhone16,1", os_version: "18.2",
     });
 
-    // The symbol archive is streamed to the container, never buffered.
+    // The container downloads the symbol archive itself; the Worker never holds it.
     const request = containerRequests.at(-1)!;
     expect(new URL(request.url).pathname).toBe("/symbolicate-dsym");
-    expect(request.headers.get("content-length")).toBe("5");
-    expect(await request.text()).toBe("dsym!");
+    expect(request.headers.get("x-symbols-url")).toMatch(/^https:\/\/.*dsyms%2Fios-build\.zip|^https:\/\/.*dsyms\/ios-build\.zip/);
+    expect(await request.text()).toBe("");
 
     // A second crash of that signature in the same version stays quiet.
     await submitIosSignal(h, "198.51.100.3");
@@ -547,5 +552,25 @@ describe("native crash alerts do not wait for symbolication", () => {
     expect(alerts(h.sqlite).map((a) => a.event_type)).toEqual(["crash:new_group"]);
     expect(ticket(h.sqlite, id).crash_alert_pending_since).toBeNull();
     void sweep;
+  });
+});
+
+describe("symbol archives reach the container without passing through Worker memory", () => {
+  it("streams the archive when the container answers a URL request with 400 (an older image)", async () => {
+    const h = iosEnvironment();
+    containerRequests = [];
+    containerIgnoresUrl = true;
+    retraceGate = Promise.resolve();
+    try {
+      await submitIosSignal(h, "198.51.100.9");
+      await Promise.all(h.pending);
+    } finally {
+      containerIgnoresUrl = false;
+    }
+    const [byUrl, streamed] = containerRequests.filter((r) => new URL(r.url).pathname === "/symbolicate-dsym");
+    expect(byUrl!.headers.get("x-symbols-url")).toBeTruthy();
+    expect(streamed!.headers.get("x-symbols-url")).toBeNull();
+    expect(streamed!.headers.get("content-length")).toBe("5");
+    expect(await streamed!.text()).toBe("dsym!");
   });
 });

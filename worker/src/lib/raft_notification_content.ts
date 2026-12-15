@@ -744,7 +744,9 @@ function issueAlertMessage(event: string, payload: Payload, app: string | null, 
   if (platform) lines.push(`Platform: ${platform}`);
   const device = safePreview(safeValue(payload.device_model), 120);
   const os = safePreview(safeValue(payload.os_version), 60);
-  if (device || os) lines.push(`Device: ${[device, os ? `OS ${os}` : null].filter(Boolean).join(" · ")}`);
+  // SDKs differ: some send "18.2", some "iOS 18.2".
+  const osLabel = os ? (/^[A-Za-z]/.test(os) ? os : `OS ${os}`) : null;
+  if (device || osLabel) lines.push(`Device: ${[device, osLabel].filter(Boolean).join(" · ")}`);
   if (nonFatal) {
     const type = safePreview(safeValue(payload.crash_type), 80);
     lines.push(`Non-fatal${type ? `: ${type}` : ""} · not counted as a crash`);
