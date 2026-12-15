@@ -16,6 +16,19 @@ describe("non-fatal crash group notice", () => {
   });
 });
 
+describe("first crash in a version notice", () => {
+  it("names the signal, version and device", () => {
+    const message = formatRaftNotificationMessage({
+      event: "crash:new_in_version",
+      payload: { app: { name: "Raft iOS" }, signature: "SIGSEGV@", version_name: "1.40.0", version_code: 14000004, device_model: "iPhone16,1", os_version: "18.2" },
+    });
+    expect(message).toContain("First crash of this kind in this version");
+    expect(message).toContain("Group: SIGSEGV@");
+    expect(message).toContain("Version: 1.40.0 (14000004)");
+    expect(message).toContain("Device: iPhone16,1 · OS 18.2");
+  });
+});
+
 describe("crash_type query parameters", () => {
   it("accept every crash type the server classifies", () => {
     const schema = readFileSync(fileURLToPath(new URL("../src/openapi/feedback.ts", import.meta.url)), "utf8");

@@ -91,7 +91,7 @@ In addition to Apple and Google Play store events, a channel can also subscribe 
 
 - **AppGallery Connect**: `appgallery:package_state_changed` (`uploading`, `processing`, `ready`, `failed`) and `appgallery:invitation_state_changed` (`uploading`, `processing`, `ready`, `testing_review`, `testing_scheduled`, `testing_active`, `rejected`, `stopped`).
 - **Hands channels & builds**: `release:draft_created`, `release:new`, `release:published`, `release:superseded`, `release:rolled_back`, `release:cancelled`, `release:channel_emptied`, `build:succeeded`, `build:failed`.
-- **Feedback & crash alerts**: `feedback:new`, `feedback:comment_created`, `feedback:status_changed`, `crash:new_group`, `crash:spike`, `error:new_group`, `error:spike`.
+- **Feedback & crash alerts**: `feedback:new`, `feedback:comment_created`, `feedback:status_changed`, `crash:new_group`, `crash:new_in_version`, `crash:spike`, `error:new_group`, `error:spike`.
 
 ---
 

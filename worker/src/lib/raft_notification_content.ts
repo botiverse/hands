@@ -103,6 +103,7 @@ const PRESENTATIONS = new Map<string, Presentation>([
   ["testflight:external_state_changed", { icon: "✈️", title: "TestFlight external testing status changed" }],
   ["testflight:crash_submission_created", { icon: "💥", title: "TestFlight crash report received" }],
   ["crash:new_group", { icon: "💥", title: "New crash group" }],
+  ["crash:new_in_version", { icon: "🆕", title: "First crash of this kind in this version" }],
   ["crash:spike", { icon: "📈", title: "Crash spike" }],
   ["error:new_group", { icon: "⚠️", title: "New error group" }],
   ["error:spike", { icon: "📈", title: "Error spike" }],
@@ -723,7 +724,7 @@ function issueAlertMessage(event: string, payload: Payload, app: string | null, 
   }
   // A new group says what crashed (artin, 2026-11-19), bounded and escaped like
   // feedback previews; spike notices stay counts-only and link to the ticket.
-  if (!isBgKill && /:new_group$/.test(event)) {
+  if (!isBgKill && /:(new_group|new_in_version)$/.test(event)) {
     // What crashed: exception and its first frames, or the group signature.
     const exception = safePreview(safeValue(payload.exception), 300);
     const frames = (Array.isArray(payload.top_frames) ? payload.top_frames : [])
@@ -741,6 +742,9 @@ function issueAlertMessage(event: string, payload: Payload, app: string | null, 
   if (version || code) lines.push(`Version: ${version ?? code}${version && code && version !== code ? ` (${code})` : ""}`);
   const platform = safePreview(safeValue(payload.platform), 160);
   if (platform) lines.push(`Platform: ${platform}`);
+  const device = safePreview(safeValue(payload.device_model), 120);
+  const os = safePreview(safeValue(payload.os_version), 60);
+  if (device || os) lines.push(`Device: ${[device, os ? `OS ${os}` : null].filter(Boolean).join(" · ")}`);
   if (nonFatal) {
     const type = safePreview(safeValue(payload.crash_type), 80);
     lines.push(`Non-fatal${type ? `: ${type}` : ""} · not counted as a crash`);
@@ -882,7 +886,7 @@ export function formatRaftNotificationMessage(body: Payload, knownApp?: Notifica
     if (occurred) lines.push(`occurred: ${occurred}`);
     return truncateMessage(lines.join("\n"), MAX_MESSAGE_LENGTH);
   }
-  const isIssueAlert = /^(crash|error):(new_group|spike)$/.test(event);
+  const isIssueAlert = /^(crash|error):(new_group|spike)$/.test(event) || event === "crash:new_in_version";
   if (isIssueAlert) return issueAlertMessage(event, payload, appName ?? appIdDisplay, appId, cliApp, ticketId, knownApp?.dashboardOrigin, occurred);
   if (appName || appIdDisplay) lines.push(`App: ${appName ?? appIdDisplay}`);
   lines.push(...standardFields(payload, build));

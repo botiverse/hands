@@ -1713,6 +1713,7 @@ export type WebhookEventType =
   | "feedback:comment_created"
   | "feedback:status_changed"
   | "crash:new_group"
+  | "crash:new_in_version"
   | "crash:spike"
   | "error:new_group"
   | "error:spike"
@@ -1744,6 +1745,7 @@ export const WEBHOOK_EVENT_TYPES: WebhookEventType[] = [
   "feedback:comment_created",
   "feedback:status_changed",
   "crash:new_group",
+  "crash:new_in_version",
   "crash:spike",
   "error:new_group",
   "error:spike",
