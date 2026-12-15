@@ -588,7 +588,7 @@ async function submitIosSignalWithFrames(h: ReturnType<typeof environment>, ip: 
   form.set("metadata", JSON.stringify({
     version_name: "1.40.0",
     version_code: 14000004,
-    crash_reason: "native_signal",
+    crash_reason: "signal", // what the iOS SDK sends
     crash_exception_class: "SIGSEGV",
     crash_binary_images: [
       { name: "Hands", uuid: "H", load_address: "0x200000000", end_address: "0x200ffffff" },
