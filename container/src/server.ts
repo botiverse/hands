@@ -24,7 +24,7 @@
  * works — the worker just spreads .raw back into the response.
  */
 
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { serve } from "@hono/node-server";
 import { writeFile, readFile, unlink, mkdir, rm, readdir } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -43,6 +43,34 @@ import { registerSigningRoutes } from "./signing.js";
 import { parsePatchCompression, xzArgs } from "./patch-compression.js";
 import { downloadMapping, filterMapping, indexMapping, openMapping, RetraceError, traceNames } from "./retrace.js";
 import { Readable } from "node:stream";
+import { DownloadError, downloadToFile } from "./download.js";
+
+const MAX_SYMBOLS_ARCHIVE_BYTES = 500 * 1024 * 1024;
+
+/**
+ * Put a symbolication request's archive at `zipPath`. The Worker sends a
+ * presigned R2 URL in `x-symbols-url` and the container downloads it, so the
+ * archive never passes through the Worker's 128 MB of memory; a request
+ * without one carries the archive as its body (older Workers). Returns the
+ * error response to send, or null when the archive is in place.
+ */
+async function receiveSymbolsArchive(c: Context, zipPath: string, what: string): Promise<Response | null> {
+  const url = c.req.header("x-symbols-url");
+  if (url) {
+    try {
+      await downloadToFile(url, zipPath, MAX_SYMBOLS_ARCHIVE_BYTES, what);
+      return null;
+    } catch (err) {
+      if (err instanceof DownloadError) return c.json({ error: err.message }, err.status as 400);
+      throw err;
+    }
+  }
+  const ab = await c.req.arrayBuffer();
+  if (ab.byteLength === 0) return c.json({ error: `empty ${what}` }, 400);
+  if (ab.byteLength > MAX_SYMBOLS_ARCHIVE_BYTES) return c.json({ error: `${what} too large` }, 413);
+  await writeFile(zipPath, Buffer.from(ab));
+  return null;
+}
 
 const app = new Hono();
 registerSigningRoutes(app);
@@ -264,16 +292,14 @@ app.post("/symbolicate-native", async (c) => {
   if (frames.length === 0 || frames.length > 256) {
     return c.json({ error: "frames must contain 1-256 entries" }, 400);
   }
-  const ab = await c.req.arrayBuffer();
-  if (ab.byteLength === 0) return c.json({ error: "empty symbols zip" }, 400);
-  if (ab.byteLength > 500 * 1024 * 1024) return c.json({ error: "symbols zip too large" }, 413);
 
   const dir = join(tmpdir(), `natsym-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const zipPath = join(dir, "symbols.zip");
   const outDir = join(dir, "symbols");
   try {
     await mkdir(outDir, { recursive: true });
-    await writeFile(zipPath, Buffer.from(ab));
+    const refused = await receiveSymbolsArchive(c, zipPath, "symbols zip");
+    if (refused) return refused;
     await execFileAsync("unzip", ["-o", "-q", zipPath, "-d", outDir], {
       maxBuffer: 8 * 1024 * 1024,
     });
@@ -388,16 +414,14 @@ app.post("/symbolicate-dsym", async (c) => {
   if (frames.length === 0 || frames.length > 256) {
     return c.json({ error: "frames must contain 1-256 entries" }, 400);
   }
-  const ab = await c.req.arrayBuffer();
-  if (ab.byteLength === 0) return c.json({ error: "empty dSYM zip" }, 400);
-  if (ab.byteLength > 500 * 1024 * 1024) return c.json({ error: "dSYM zip too large" }, 413);
 
   const dir = join(tmpdir(), `dsym-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const zipPath = join(dir, "dsym.zip");
   const outDir = join(dir, "dsym");
   try {
     await mkdir(outDir, { recursive: true });
-    await writeFile(zipPath, Buffer.from(ab));
+    const refused = await receiveSymbolsArchive(c, zipPath, "dSYM zip");
+    if (refused) return refused;
     await execFileAsync("unzip", ["-o", "-q", zipPath, "-d", outDir], {
       maxBuffer: 8 * 1024 * 1024,
     });
