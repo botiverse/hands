@@ -134,6 +134,7 @@ import {
   handleResymbolicateFeedback,
   handleDeleteFeedbackAttachments,
   sweepPendingCrashAlerts,
+  sweepStuckSymbolication,
   handleDownloadFeedbackAttachment,
   handleListCrashGroups,
   handleFeedbackStats,
@@ -1752,6 +1753,7 @@ export async function scheduled(
     cleanupExpiredBuildAssetUploads(env),
     sweepAbandonedDesktopStaging(env).catch(() => undefined),
     sweepPendingCrashAlerts(env, scheduledTime).catch(() => undefined),
+    sweepStuckSymbolication(env, scheduledTime).catch(() => undefined),
     sweepPublicDownloads(env).catch((error) => {
       console.warn("public download sweep failed", { error: error instanceof Error ? error.message : String(error) });
     }),
