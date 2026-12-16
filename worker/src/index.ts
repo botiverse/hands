@@ -1752,8 +1752,12 @@ export async function scheduled(
     cleanupReporterFeedbackData(env),
     cleanupExpiredBuildAssetUploads(env),
     sweepAbandonedDesktopStaging(env).catch(() => undefined),
-    sweepPendingCrashAlerts(env, scheduledTime).catch(() => undefined),
-    sweepStuckSymbolication(env, scheduledTime).catch(() => undefined),
+    // In sequence: the alert sweep clears a pending alert before it re-runs
+    // symbolication, and the stuck-symbolication sweep must not pick that
+    // ticket up in between and run it twice at once.
+    sweepPendingCrashAlerts(env, scheduledTime).catch(() => undefined)
+      .then(() => sweepStuckSymbolication(env, scheduledTime))
+      .catch(() => undefined),
     sweepPublicDownloads(env).catch((error) => {
       console.warn("public download sweep failed", { error: error instanceof Error ? error.message : String(error) });
     }),
