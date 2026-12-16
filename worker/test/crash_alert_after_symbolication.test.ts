@@ -36,7 +36,7 @@ vi.mock("@cloudflare/containers", () => ({
   }),
 }));
 
-const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, decideCrashAlert, crashAlertTiming, firstSymbolicatedAppFrame } = await import("../src/routes/feedback");
+const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, sweepStuckSymbolication, decideCrashAlert, crashAlertTiming, firstSymbolicatedAppFrame } = await import("../src/routes/feedback");
 
 const MIGRATION_DIR = fileURLToPath(new URL("../../migrations/sql/", import.meta.url));
 
@@ -544,6 +544,43 @@ describe("native crash alerts do not wait for symbolication", () => {
       expect(ticket(h.sqlite, id).crash_alert_pending_since).toBeNull();
     }
     void sweep;
+  });
+
+  it("retries a symbolication run that was cut short after its alert went out", async () => {
+    const h = iosEnvironment();
+    retraceGate = new Promise(() => {}); // the in-request dSYM run never finishes
+    crashAlertTiming.inlineWaitMs = 30;
+    let id: string;
+    try {
+      id = await submitIosSignal(h, "198.51.100.40");
+      for (let i = 0; i < 5; i += 1) await tick();
+    } finally {
+      crashAlertTiming.inlineWaitMs = 20_000;
+    }
+    expect(ticket(h.sqlite, id)).toMatchObject({ signature: "SIGSEGV@", symbolication_status: "pending", crash_alert_pending_since: null });
+    // The alert is decided, so the alert sweep no longer touches this ticket.
+    const createdAt = (h.sqlite.prepare("SELECT created_at FROM feedback_tickets WHERE id = ?").get(id) as { created_at: number }).created_at;
+    expect(await sweepPendingCrashAlerts(h.env, createdAt + 20 * 60_000)).toBe(0);
+    // A pending ticket from long ago is past the retry window.
+    h.sqlite.prepare(
+      `INSERT INTO feedback_tickets (id, app_id, kind, message, signature, version_code, metadata_json,
+         symbolication_status, symbolicated_at, created_at, updated_at)
+       VALUES ('ancient', 'ios', 'crash', 'Crash: SIGSEGV', 'SIGSEGV@', 14000004, '{}', 'pending', 1, 1, 1)`,
+    ).run();
+
+    // Too young: the in-request run may still be going.
+    expect(await sweepStuckSymbolication(h.env, createdAt + 5 * 60_000)).toBe(0);
+    retraceGate = Promise.resolve();
+    dsymResolved = [{ index: 0, resolved: "kfun:build.raft.Feed.scroll (Feed.kt:9)" }];
+    try {
+      expect(await sweepStuckSymbolication(h.env, createdAt + 16 * 60_000)).toBe(1);
+    } finally {
+      dsymResolved = [];
+    }
+    expect(ticket(h.sqlite, id)).toMatchObject({ signature: "SIGSEGV@kfun:build.raft.Feed.scroll", symbolication_status: "symbolicated" });
+    expect(ticket(h.sqlite, "ancient")).toMatchObject({ symbolication_status: "pending" });
+    // Settled: nothing left to retry.
+    expect(await sweepStuckSymbolication(h.env, createdAt + 40 * 60_000)).toBe(0);
   });
 
   it("an Android exception still waits for retrace, but not forever", async () => {

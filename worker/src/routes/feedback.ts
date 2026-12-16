@@ -1463,6 +1463,60 @@ export async function sweepPendingCrashAlerts(env: Env, now = Date.now()): Promi
   return tickets.length;
 }
 
+/** A symbolication run is retried once it has been pending this long. */
+const SYMBOLICATION_RETRY_AGE_MS = 15 * 60_000;
+/** Tickets older than this are not retried: a run that keeps dying stops costing container time. */
+const SYMBOLICATION_RETRY_WINDOW_MS = 6 * 60 * 60_000;
+/** Each retry can take most of a minute (a cold container fetching a dSYM); keep the batch small. */
+const SYMBOLICATION_RETRY_BATCH = 3;
+
+/**
+ * Cron safety net for symbolication itself. sweepPendingCrashAlerts re-runs
+ * symbolication only for tickets whose alert is still pending; once the alert
+ * is decided (an iOS native crash decides it after a short inline wait), a run
+ * that the 30 s waitUntil limit cut short left the ticket in "pending" for
+ * good. The first crash in a new iOS version hits this: a cold container
+ * fetching a ~130 MB dSYM outlasts the limit. A run that completes or fails
+ * settles on a terminal status, so only cut-short runs are picked up here;
+ * each retry restarts the pending clock (resetSymbolication).
+ */
+export async function sweepStuckSymbolication(env: Env, now = Date.now()): Promise<number> {
+  const { results } = await env.DB.prepare(
+    `SELECT t.id, t.app_id, t.version_code, t.metadata_json, a.platform
+     FROM feedback_tickets t JOIN apps a ON a.id = t.app_id
+     WHERE t.kind IN ('crash', 'error')
+       AND t.symbolication_status = 'pending'
+       AND t.crash_alert_pending_since IS NULL
+       AND COALESCE(t.symbolicated_at, t.created_at) <= ?1
+       AND t.created_at >= ?2
+     ORDER BY t.created_at
+     LIMIT ?3`,
+  ).bind(now - SYMBOLICATION_RETRY_AGE_MS, now - SYMBOLICATION_RETRY_WINDOW_MS, SYMBOLICATION_RETRY_BATCH).all<{
+    id: string; app_id: string; version_code: number | null; metadata_json: string | null; platform: string | null;
+  }>();
+  const tickets = results ?? [];
+  for (const t of tickets) {
+    let metadata: Record<string, unknown> = {};
+    try {
+      metadata = JSON.parse(t.metadata_json || "{}") as Record<string, unknown>;
+    } catch {
+      metadata = {};
+    }
+    const log = await env.DB.prepare(
+      "SELECT r2_key FROM feedback_attachments WHERE ticket_id = ?1 ORDER BY created_at, id LIMIT 1",
+    ).bind(t.id).first<{ r2_key: string }>();
+    await dispatchSymbolication(
+      env,
+      { id: t.app_id, platform: t.platform },
+      t.id,
+      t.version_code,
+      metadata,
+      log?.r2_key ?? null,
+    ).catch(() => {});
+  }
+  return tickets.length;
+}
+
 type CrashMergeInput = {
   app: FeedbackApp;
   kind: string;
