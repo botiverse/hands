@@ -275,31 +275,54 @@ async function submitSystemKill(h: ReturnType<typeof environment>, ip: string, e
   return String((await res.json() as { id: string }).id);
 }
 
-describe("crash alerts skip kills from outside the app", () => {
-  it("keeps a SIGKILL sent to the process, alerts only when many devices are killed; other foreground kills still alert", async () => {
+describe("crash alerts skip routine system kills", () => {
+  it("closes system kills that are not the app's own failure and never alerts on them; crash, native crash, ANR and excessive resource usage still alert", async () => {
     retraceGate = Promise.resolve();
     const h = environment();
+    const row = (id: string) => h.sqlite.prepare(
+      "SELECT kind, status, closure_reason, closure_source, crash_alert_pending_since FROM feedback_tickets WHERE id = ?").get(id);
+    const routine = { kind: "crash", status: "closed", closure_reason: "not_planned", closure_source: "system", crash_alert_pending_since: null };
+    // A SIGKILL from outside, from ten distinct devices within the hour: kept, closed, no spike.
     const signaled = { crash_exit_reason_code: 2, crash_exit_status: 9, crash_exit_reason: "signaled" };
-    const id = await submitSystemKill(h, "192.0.2.40", { ...signaled, device_id: "test-phone" });
+    const ids: string[] = [];
+    for (let i = 0; i < 10; i += 1) ids.push(await submitSystemKill(h, `192.0.2.${70 + i}`, { ...signaled, device_id: `device-${i}` }));
+    // Foreground kills: low memory while recently used (a Xiaomi swipe-up recorded as
+    // low_memory), an OEM cleanup, a dependency dying, and no reason at all.
+    ids.push(await submitSystemKill(h, "192.0.2.41", { crash_exit_reason_code: 3, crash_exit_status: 0, crash_exit_reason: "low_memory",
+      crash_exit_importance: 400, crash_recent_foreground: true, crash_exit_description: "[FORCE STOP] stop build.raft.app due to SwipeUpClean" }));
+    ids.push(await submitSystemKill(h, "192.0.2.42", { crash_exit_reason_code: 13, crash_exit_status: 0, crash_exit_reason: "other", crash_exit_importance: 100 }));
+    ids.push(await submitSystemKill(h, "192.0.2.43", { crash_exit_reason_code: 12, crash_exit_status: 0, crash_exit_reason: "dependency_died", crash_exit_importance: 100 }));
+    ids.push(await submitSystemKill(h, "192.0.2.44", { crash_exit_reason_code: 0, crash_exit_status: 0, crash_exit_reason: "unknown", crash_exit_importance: 100 }));
     await Promise.all(h.pending);
-    expect(h.sqlite.prepare("SELECT kind FROM feedback_tickets WHERE id = ?").get(id)).toEqual({ kind: "crash" });
+    for (const id of ids) expect(row(id)).toEqual(routine);
     expect(alerts(h.sqlite)).toEqual([]);
-    // Ten kills of one test phone: still nothing.
-    for (let i = 1; i < 10; i += 1) await submitSystemKill(h, `192.0.2.${50 + i}`, { ...signaled, device_id: "test-phone" });
-    await Promise.all(h.pending);
-    expect(alerts(h.sqlite)).toEqual([]);
-    // Ten distinct devices within the hour: one spike, marked as external.
-    for (let i = 1; i < 10; i += 1) await submitSystemKill(h, `192.0.2.${70 + i}`, { ...signaled, device_id: `device-${i}` });
-    await Promise.all(h.pending);
-    const sent = alerts(h.sqlite);
-    expect(sent.map((a) => a.event_type)).toEqual(["crash:spike"]);
-    expect(JSON.parse(sent[0]!.payload_json).payload).toMatchObject({ devices_last_hour: 10, external_kill: true });
 
-    // The same report as a foreground low-memory kill is a new group.
-    const other = environment();
-    await submitSystemKill(other, "192.0.2.41", { crash_exit_reason_code: 3, crash_exit_status: 0, crash_exit_reason: "low_memory" });
-    await Promise.all(other.pending);
-    expect(alerts(other.sqlite).map((a) => a.event_type)).toEqual(["crash:new_group"]);
+    // The app's own failures recorded as system kills stay open and alert.
+    for (const [i, own] of ([
+      { crash_exit_reason_code: 4, crash_exit_reason: "crash" },
+      { crash_exit_reason_code: 5, crash_exit_reason: "crash_native" },
+      { crash_exit_reason_code: 6, crash_exit_reason: "anr" },
+      { crash_exit_reason_code: 9, crash_exit_reason: "excessive_resource_usage" },
+    ] as Record<string, unknown>[]).entries()) {
+      const fresh = environment();
+      const id = await submitSystemKill(fresh, `192.0.2.${90 + i}`, { ...own, crash_exit_status: 0, crash_top_frame: `own-${i}` });
+      await Promise.all(fresh.pending);
+      expect([own, fresh.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(id)]).toEqual([own, { status: "open" }]);
+      expect([own, alerts(fresh.sqlite).map((a) => a.event_type)]).toEqual([own, ["crash:new_group"]]);
+    }
+  });
+
+  it("does not alert on a routine system kill still pending from before the change", async () => {
+    retraceGate = Promise.resolve();
+    const h = environment();
+    const createdAt = Date.now() - 5 * 60_000;
+    h.sqlite.prepare(
+      `INSERT INTO feedback_tickets (id, app_id, kind, message, signature, device_id, metadata_json, version_code, created_at, updated_at, crash_alert_pending_since)
+       VALUES ('old', 'app', 'crash', 'System kill', 'SystemKill@low_memory', 'd', ?, 10000000, ?, ?, ?)`,
+    ).run(JSON.stringify({ crash_type: "system_kill", crash_exit_reason_code: 3, crash_exit_reason: "low_memory" }), createdAt, createdAt, createdAt);
+    await decideCrashAlert(h.env, "old");
+    expect(alerts(h.sqlite)).toEqual([]);
+    expect(h.sqlite.prepare("SELECT crash_alert_pending_since FROM feedback_tickets WHERE id = 'old'").get()).toEqual({ crash_alert_pending_since: null });
   });
 });
 
@@ -325,11 +348,11 @@ describe("per-app noise rules", () => {
       { crash_exit_reason_code: 5, crash_exit_status: 9, crash_exit_reason: "crash_native", crash_exit_importance: 230, crash_foreground: false, device_id: "p2" });
     await Promise.all(h.pending);
     expect(h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(native)).toEqual({ status: "open" });
-    // A disabled rule does nothing.
+    // A disabled rule does nothing: the kill is still closed, as routine, not by the rule.
     h.sqlite.prepare("UPDATE feedback_rules SET enabled = 0").run();
     const after = await submitSystemKill(h, "192.0.2.202",
       { crash_exit_reason_code: 2, crash_exit_status: 9, crash_exit_reason: "signaled", crash_exit_importance: 230, crash_foreground: false, device_id: "p3" });
-    expect(h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(after)).toEqual({ status: "open" });
+    expect(h.sqlite.prepare("SELECT status, closure_source FROM feedback_tickets WHERE id = ?").get(after)).toEqual({ status: "closed", closure_source: "system" });
   });
 
   it("closes a Xiaomi swipe-up clean by Hands' default rule, records its version, and stops when the app switches it off", async () => {
@@ -357,14 +380,14 @@ describe("per-app noise rules", () => {
     const own = await submitSystemKill(h, "192.0.2.211", { ...swipe, device_id: "x2" });
     expect(JSON.parse((h.sqlite.prepare("SELECT metadata_json FROM feedback_tickets WHERE id = ?").get(own) as any).metadata_json).hands_rule.id).toBe("own");
     h.sqlite.prepare("DELETE FROM feedback_rules").run();
-    // Switched off for this app: the report stays open.
+    // Switched off for this app: the rule no longer closes it (the routine-kill closure still does).
     h.sqlite.prepare("UPDATE feedback_default_rule_settings SET enabled = 0").run();
     const off = await submitSystemKill(h, "192.0.2.212", { ...swipe, device_id: "x3" });
-    expect(h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(off)).toEqual({ status: "open" });
+    expect(h.sqlite.prepare("SELECT status, closure_source FROM feedback_tickets WHERE id = ?").get(off)).toEqual({ status: "closed", closure_source: "system" });
     // Another brand with the same exit record is not matched.
     h.sqlite.prepare("UPDATE feedback_default_rule_settings SET enabled = 1").run();
     const other = await submitSystemKill(h, "192.0.2.213", { ...swipe, device_brand: "samsung", device_id: "x4" });
-    expect(h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(other)).toEqual({ status: "open" });
+    expect(h.sqlite.prepare("SELECT status, closure_source FROM feedback_tickets WHERE id = ?").get(other)).toEqual({ status: "closed", closure_source: "system" });
   });
 
   it("closes a HUAWEI/HONOR iAware low-memory kill of a background foreground service by Hands' default rule", async () => {
@@ -372,7 +395,7 @@ describe("per-app noise rules", () => {
     const h = environment();
     const lowMem = { crash_exit_reason_code: 2, crash_exit_status: 9, crash_exit_reason: "signaled", crash_exit_importance: 125,
       crash_foreground: false, crash_exit_description: "iAwareF[LowMem](fg-service) -1ms", device_brand: "HONOR" };
-    const status = (id: string) => h.sqlite.prepare("SELECT status FROM feedback_tickets WHERE id = ?").get(id);
+    const status = (id: string) => h.sqlite.prepare("SELECT closure_source FROM feedback_tickets WHERE id = ?").get(id);
     const honor = await submitSystemKill(h, "192.0.2.220", { ...lowMem, device_id: "h1" });
     await Promise.all(h.pending);
     const row = h.sqlite.prepare("SELECT status, closure_reason, metadata_json FROM feedback_tickets WHERE id = ?").get(honor) as
@@ -382,13 +405,13 @@ describe("per-app noise rules", () => {
       name: "HUAWEI/HONOR background iAwareF LowMem (fg-service)", action: "close", source: "default", version: 4 });
     // Brand or manufacturer, case-insensitive.
     const huawei = await submitSystemKill(h, "192.0.2.221", { ...lowMem, device_brand: undefined, device_manufacturer: "huawei", device_id: "h2" });
-    expect(status(huawei)).toEqual({ status: "closed" });
+    expect(status(huawei)).toEqual({ closure_source: "rule" });
     // The LowMemoryKill spelling some builds record (v2).
     const lmk = await submitSystemKill(h, "192.0.2.222", { ...lowMem, crash_exit_description: "iAwareF[LowMemoryKill](fg-service) -1ms", device_brand: "HUAWEI", device_id: "h3" });
-    expect(status(lmk)).toEqual({ status: "closed" });
+    expect(status(lmk)).toEqual({ closure_source: "rule" });
     // The LowMem kill with a positive duration some devices record (v3).
     const timed = await submitSystemKill(h, "192.0.2.223", { ...lowMem, crash_exit_description: "iAwareF[LowMem](fg-service) 1326452ms", device_id: "h4" });
-    expect(status(timed)).toEqual({ status: "closed" });
+    expect(status(timed)).toEqual({ closure_source: "rule" });
     // Additional iAwareF memory/swap-pressure tags seen on EMUI/HarmonyOS (v4).
     for (const [j, desc] of [
       "iAwareF[AK-LowMem](fg-service) 922810ms",
@@ -398,7 +421,7 @@ describe("per-app noise rules", () => {
       "iAwareF[ZSWAPD_PRESSURE](fg-service) -1ms",
     ].entries()) {
       const id = await submitSystemKill(h, `192.0.2.${224 + j}`, { ...lowMem, crash_exit_description: desc, device_id: `h${5 + j}` });
-      expect([desc, status(id)]).toEqual([desc, { status: "closed" }]);
+      expect([desc, status(id)]).toEqual([desc, { closure_source: "rule" }]);
     }
     // Every condition must hold.
     for (const [i, change] of ([
@@ -416,7 +439,7 @@ describe("per-app noise rules", () => {
       { crash_exit_description: "iAwareF[LowMemoryKill] -1ms" },
     ] as Record<string, unknown>[]).entries()) {
       const id = await submitSystemKill(h, `192.0.2.${230 + i}`, { ...lowMem, ...change, device_id: `n${i}` });
-      expect([change, status(id)]).toEqual([change, { status: "open" }]);
+      expect([change, status(id)]).toEqual([change, { closure_source: "system" }]);
     }
   });
 });

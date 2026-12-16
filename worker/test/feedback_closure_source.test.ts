@@ -95,15 +95,16 @@ describe("feedback closure source", () => {
   it("reports a rule closure with the rule's id, source and version in the list, material delta and detail", async () => {
     const h = environment();
     const ruled = await submit(h, "192.0.2.1", { ...SWIPE, device_id: "d1" });
-    const open = await submit(h, "192.0.2.2", { ...SWIPE, device_brand: "samsung", device_id: "d2" });
+    // Not matched by the rule; closed as a routine system kill instead.
+    const routine = await submit(h, "192.0.2.2", { ...SWIPE, device_brand: "samsung", device_id: "d2" });
     await Promise.allSettled(h.pending);
     const expected = { closure_source: "rule", closure_rule_id: "default:xiaomi-swipe-up-clean", closure_rule_source: "default",
       closure_rule_version: 1, closure_rule_name: "Xiaomi/Redmi background SwipeUpClean" };
-    const none = { closure_source: null, closure_rule_id: null, closure_rule_source: null, closure_rule_version: null, closure_rule_name: null };
+    const none = { closure_source: "system", closure_rule_id: null, closure_rule_source: null, closure_rule_version: null, closure_rule_name: null };
 
     const list = await (await handleListFeedback(ctx(h.env, { appId: "app" }))).json() as any;
     expect(list.tickets.find((t: any) => t.id === ruled)).toMatchObject({ status: "closed", closure_reason: "not_planned", ...expected });
-    expect(list.tickets.find((t: any) => t.id === open)).toMatchObject({ status: "open", ...none });
+    expect(list.tickets.find((t: any) => t.id === routine)).toMatchObject({ status: "closed", closure_reason: "not_planned", ...none });
     const delta = await (await handleListFeedbackMaterialDelta(ctx(h.env, { appId: "app" }))).json() as any;
     expect(delta.tickets.find((t: any) => t.id === ruled)).toMatchObject(expected);
     const detail = await (await handleGetFeedback(ctx(h.env, { appId: "app", ticketId: ruled }))).json() as any;
@@ -116,8 +117,8 @@ describe("feedback closure source", () => {
     const after = await (await handleGetFeedback(ctx(h.env, { appId: "app", ticketId: ruled }))).json() as any;
     expect(after.ticket).toMatchObject({ status: "open", closure_source: "manual", closure_rule_id: null });
     // Assignee-only change keeps the source.
-    await handleUpdateFeedback(ctx(h.env, { appId: "app", ticketId: open }, { assignee: "someone" }));
-    expect(h.sqlite.prepare("SELECT closure_source FROM feedback_tickets WHERE id = ?").get(open)).toEqual({ closure_source: null });
+    await handleUpdateFeedback(ctx(h.env, { appId: "app", ticketId: routine }, { assignee: "someone" }));
+    expect(h.sqlite.prepare("SELECT closure_source FROM feedback_tickets WHERE id = ?").get(routine)).toEqual({ closure_source: "system" });
   });
 
   it("marks a background system kill closed at intake as system", async () => {
