@@ -946,7 +946,7 @@ Settings page as a fallback.
 
 ## Download URLs
 
-For `/latest` and `/updates/check`, an asset's `download_url` is the release-bound `/dl/{slug}/releases/{releaseId}/{target}` URL whenever that route serves the asset (the `.gz` suffix or `?kind=` addresses a sibling representation). It does not expire and keeps working after the release is superseded, so a client may queue it, for example in Android's DownloadManager. The few representations `/dl` cannot address, and delta `patch.download_url` values, are signed and time-limited (`expires_in` seconds): use them promptly and run a fresh update check if one expires.
+For `/latest` and `/updates/check`, an asset's `download_url` is the release-bound `/dl/{slug}/releases/{releaseId}/{target}` URL whenever that route serves the asset (the `.gz` suffix or `?kind=` addresses a sibling representation). It does not expire and keeps working after the release is superseded (but not once the release is hidden), so a client may queue it, for example in Android's DownloadManager. The few representations `/dl` cannot address, and delta `patch.download_url` values, are signed and time-limited (`expires_in` seconds): use them promptly and run a fresh update check if one expires.
 
 The response includes a readable download filename through `Content-Disposition` when the artifact is fetched.
 

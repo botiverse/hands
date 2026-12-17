@@ -534,25 +534,25 @@ export async function handlePublicV2Latest(c: Context<{ Bindings: Env }>) {
     const ttl = Number(c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
     const origin = publicRequestOrigin(c);
     const requested = splitPlatformArch(clientPlatform);
-    const assetsWithUrls: PublicAssetResponse[] = (
-      await Promise.all(
-        identities.map(async (a) => ({
-          platform: a.platform,
-          arch: a.arch,
-          variant: a.variant,
-          filetype: a.filetype,
-          size_bytes: a.size_bytes,
-          sha256: a.sha256,
-          download_url: await latestAssetDownloadUrl(c.env, origin, app.slug, winner.release_id, build.id, a, ttl),
-        })),
-      )
-    ).filter((a) => {
+    // Filter first, so only the assets this client can use get a URL (each is a D1 lookup).
+    const usable = identities.filter((a) => {
       if (!requested.platform) return true;
       if (a.platform !== requested.platform) return false;
       // Keep generic assets available to ABI-reporting clients. The shared
       // selector prefers an exact architecture and falls back to arch=null.
       return requested.arch === null || a.arch === requested.arch || a.arch === null;
     });
+    const assetsWithUrls: PublicAssetResponse[] = await Promise.all(
+      usable.map(async (a) => ({
+        platform: a.platform,
+        arch: a.arch,
+        variant: a.variant,
+        filetype: a.filetype,
+        size_bytes: a.size_bytes,
+        sha256: a.sha256,
+        download_url: await latestAssetDownloadUrl(c.env, origin, app.slug, winner.release_id, build.id, a, ttl),
+      })),
+    );
 
 
   // Optional fallback_release: if the winner is NOT `full`, look for the
@@ -1586,10 +1586,13 @@ async function buildFallbackRelease(
   }>();
   if (!fb) return null;
   const fbBuild = await c.env.DB.prepare(
-    `SELECT version_name, version_code FROM builds WHERE id = ?1`,
+    `SELECT version_name, version_code, artifact_mode,
+            EXISTS (SELECT 1 FROM build_assets ba
+                     WHERE ba.build_id = builds.id AND ba.artifact_kind = 'installable') AS has_hosted_assets
+       FROM builds WHERE id = ?1`,
   )
     .bind(fb.build_id)
-    .first<{ version_name: string; version_code: number }>();
+    .first<{ version_name: string; version_code: number; artifact_mode: string | null; has_hosted_assets: number }>();
   if (!fbBuild) return null;
   const fbAssets = await c.env.DB.prepare(
     `SELECT platform, arch, variant, filetype, size_bytes, file_hash, r2_key
@@ -1609,11 +1612,14 @@ async function buildFallbackRelease(
     }>();
   const ttl = Number(c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
   const origin = publicRequestOrigin(c);
+  const fbHosted = usesHostedAssets(fbBuild.artifact_mode, fbBuild.has_hosted_assets === 1);
   const urls = await Promise.all(
     fbAssets.results.map(async (a) => ({
       platform: a.platform,
       // Same policy as the winner's assets: a URL that does not expire when `/dl` serves it.
-      download_url: await latestAssetDownloadUrl(c.env, origin, appSlug, fb.release_id, fb.build_id, {
+      // Only for a build /dl treats as hosted; otherwise /dl takes its external branch.
+      download_url: fbHosted
+        ? await latestAssetDownloadUrl(c.env, origin, appSlug, fb.release_id, fb.build_id, {
         platform: a.platform,
         arch: a.arch,
         variant: a.variant,
@@ -1622,7 +1628,8 @@ async function buildFallbackRelease(
         sha256: a.file_hash,
         target: a.arch === null ? `${a.platform}-` : `${a.platform}-${a.arch}`,
         r2_key: a.r2_key,
-      }, ttl),
+      }, ttl)
+        : await generateSignedR2Url(c.env, a.r2_key, ttl, origin),
     })),
   );
   return {

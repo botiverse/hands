@@ -107,14 +107,14 @@ export async function findHostedAsset(
           AND variant = 'gzip'
           AND artifact_kind = 'installable'
           AND (platform || '-' || COALESCE(arch, '')) = ?2
-        ORDER BY created_at ASC LIMIT 1`,
+        ORDER BY created_at ASC, id ASC LIMIT 1`,
     ).bind(buildId, target)
     : kind.filetype !== null
     ? env.DB.prepare(
       `SELECT r2_key, file_hash, size_bytes, filetype, variant
          FROM build_assets
         WHERE build_id = ?1 AND filetype = ?2 AND (platform || '-' || COALESCE(arch, '')) LIKE ?3 || '%'
-        ORDER BY created_at ASC LIMIT 1`,
+        ORDER BY created_at ASC, id ASC LIMIT 1`,
     ).bind(buildId, kind.filetype, target)
     : env.DB.prepare(
       `SELECT r2_key, file_hash, size_bytes, filetype, variant
@@ -122,7 +122,7 @@ export async function findHostedAsset(
         WHERE build_id = ?1
           AND variant IS ?2
           AND (platform || '-' || COALESCE(arch, '')) = ?3
-        ORDER BY created_at ASC LIMIT 1`,
+        ORDER BY created_at ASC, id ASC LIMIT 1`,
     ).bind(buildId, kind.variant, target);
 
   return await match.first<HostedAssetRow>();

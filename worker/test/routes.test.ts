@@ -7474,7 +7474,7 @@ describe("quiver public API v2 — scope resolution", () => {
     // A release-bound URL that does not expire, so a queued download (Android DownloadManager)
     // still works hours later.
     expect(update.asset.download_url).toMatch(/\/dl\/scope-app\/releases\/[^/]+\/android-arm64-v8a$/);
-    expect((await dlServedKey(env, update.asset.download_url)).status).not.toBe(400);
+    expect((await dlServedKey(env, update.asset.download_url)).key).toMatch(/^apps\//);
     // The check also records the device as active on its channel and installed version that day.
     await Promise.all(waited.splice(0));
     const versionDay = await env.DB.prepare(
@@ -15707,9 +15707,9 @@ describe("quiver public API v2 — scope resolution", () => {
     const { handlePublicV2Latest } = await import("../src/routes/public_v2");
     await seedRelease(env, "rel-two-apks", "build-two-apks", [["full", "all"]], { versionCode: 11 });
     await seedAsset(env, "build-two-apks", "asset-first", { arch: "arm64-v8a", filetype: "apk" });
-    // Same target and no variant: /dl serves the first one, so this one cannot get a /dl URL.
-    await new Promise((resolve) => setTimeout(resolve, 2));
+    // Same target and no variant: /dl serves the older one, so this one cannot get a /dl URL.
     await seedAsset(env, "build-two-apks", "asset-second", { arch: "arm64-v8a", filetype: "apk" });
+    await env.DB.prepare("UPDATE build_assets SET created_at = created_at - 1000 WHERE id = 'asset-first'").run();
     await seedAsset(env, "build-two-apks", "asset-runner", { arch: "arm64-v8a", filetype: "apk", variant: "runner" });
 
     const response = await handlePublicV2Latest(
