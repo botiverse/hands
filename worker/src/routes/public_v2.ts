@@ -19,6 +19,7 @@
  */
 
 import type { Context } from "hono";
+import { findHostedAsset, parseFile } from "./external_dl";
 import { requestOrigin } from "../lib/origin";
 import { downloadLocation, redirectToDownload, waitUntilOf } from "../lib/downloads";
 import { parseReleaseNotes, resolveReleaseNote, type ReleaseNotes } from "../lib/release_notes";
@@ -269,33 +270,66 @@ async function resolveBuildAssetIdentities(
 }
 
 /**
- * Download URL policy, per surface — these genuinely differ and must not be unified.
+ * Download URL policy for `/latest` and `/updates/check` without `version=`.
  *
- * `/latest` answers "what should this client fetch right now", so a hosted asset can be
- * handed out as a short-lived signed R2 URL (fresh each call, cacheable by the client); its
- * externally-declared assets still use the immutable release-bound `/dl` route because there
- * is no bucket object to sign.
+ * These answer "what should this client fetch right now", but clients do not always fetch
+ * right away: Android's DownloadManager queues the URL and retries it after the device was
+ * offline or waiting for Wi-Fi, sometimes a day later. A one-hour signed URL then fails with
+ * 403 and the update never installs. So a hosted asset gets the release-bound
+ * `/dl/{slug}/releases/{releaseId}/{target}` URL, the same one the pinned surfaces
+ * (`/updates/check?version=`, `/versions`) use. It never expires: `/dl` resolves the bytes at
+ * request time (the CDN copy, or a fresh signed redirect) and keeps serving a superseded
+ * release, so a URL already handed out keeps working.
  *
- * The pinned surfaces (`/updates/check`, `/versions`) answer "give me exactly this release's
- * bytes", so they use the immutable `/dl` route for BOTH modes. A client that pinned a
- * release may refetch it long after any signature would have expired, and a URL that stops
- * working would break rollback and audit continuity.
- *
- * What must be identical across surfaces is the resolved identity (platform, arch, variant,
- * filetype, size, sha256) — that is what `resolveBuildAssetIdentities` shares.
+ * `/latest` lists every installable representation, and `/dl` addresses one per target and
+ * kind (no kind: variant IS NULL; `?kind=<variant>`; the `.gz` suffix for the gzip
+ * transport), first by created_at. The stable URL is used only when `/dl` would serve this
+ * exact object (same bucket key); any other representation keeps a signed URL, so the
+ * reported sha256/size always describe the bytes the URL returns.
  */
 async function latestAssetDownloadUrl(
   env: Env,
   origin: string,
   appSlug: string,
   releaseId: string,
+  buildId: string,
   asset: BuildAssetIdentity,
   ttl: number,
 ): Promise<string> {
-  if (asset.r2_key !== null) {
-    return generateSignedR2Url(env, asset.r2_key, ttl, origin);
+  if (asset.r2_key === null) return releaseBoundUrl(origin, appSlug, releaseId, asset.target);
+  const stable = await stableAssetDownloadUrl(env, origin, appSlug, releaseId, buildId, asset);
+  return stable ?? generateSignedR2Url(env, asset.r2_key, ttl, origin);
+}
+
+/** The release-bound `/dl` URL for a hosted asset, or null when `/dl` would serve other bytes. */
+async function stableAssetDownloadUrl(
+  env: Env,
+  origin: string,
+  appSlug: string,
+  releaseId: string,
+  buildId: string,
+  asset: BuildAssetIdentity,
+): Promise<string | null> {
+  const gzip = asset.variant === "gzip";
+  let kind: { variant: string | null; filetype: string | null } = { variant: null, filetype: null };
+  let query = "";
+  if (!gzip && asset.variant !== null) {
+    // Same bound as /dl's parseAssetKind; "sha256sums" means a filetype there.
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(asset.variant) || asset.variant === "sha256sums") return null;
+    kind = { variant: asset.variant, filetype: null };
+    query = `?kind=${encodeURIComponent(asset.variant)}`;
   }
-  return releaseBoundUrl(origin, appSlug, releaseId, asset.target);
+  // Only a target `/dl` accepts in its path.
+  if (parseFile(asset.target)?.target !== asset.target) return null;
+  let served;
+  try {
+    served = await findHostedAsset(env, buildId, asset.target, kind, gzip);
+  } catch (error) {
+    console.warn("stable download url lookup failed", { error: error instanceof Error ? error.name : typeof error });
+    return null;
+  }
+  if (!served || served.r2_key !== asset.r2_key) return null;
+  return `${releaseBoundUrl(origin, appSlug, releaseId, asset.target)}${gzip ? ".gz" : ""}${query}`;
 }
 
 /**
@@ -500,25 +534,25 @@ export async function handlePublicV2Latest(c: Context<{ Bindings: Env }>) {
     const ttl = Number(c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
     const origin = publicRequestOrigin(c);
     const requested = splitPlatformArch(clientPlatform);
-    const assetsWithUrls: PublicAssetResponse[] = (
-      await Promise.all(
-        identities.map(async (a) => ({
-          platform: a.platform,
-          arch: a.arch,
-          variant: a.variant,
-          filetype: a.filetype,
-          size_bytes: a.size_bytes,
-          sha256: a.sha256,
-          download_url: await latestAssetDownloadUrl(c.env, origin, app.slug, winner.release_id, a, ttl),
-        })),
-      )
-    ).filter((a) => {
+    // Filter first, so only the assets this client can use get a URL (each is a D1 lookup).
+    const usable = identities.filter((a) => {
       if (!requested.platform) return true;
       if (a.platform !== requested.platform) return false;
       // Keep generic assets available to ABI-reporting clients. The shared
       // selector prefers an exact architecture and falls back to arch=null.
       return requested.arch === null || a.arch === requested.arch || a.arch === null;
     });
+    const assetsWithUrls: PublicAssetResponse[] = await Promise.all(
+      usable.map(async (a) => ({
+        platform: a.platform,
+        arch: a.arch,
+        variant: a.variant,
+        filetype: a.filetype,
+        size_bytes: a.size_bytes,
+        sha256: a.sha256,
+        download_url: await latestAssetDownloadUrl(c.env, origin, app.slug, winner.release_id, build.id, a, ttl),
+      })),
+    );
 
 
   // Optional fallback_release: if the winner is NOT `full`, look for the
@@ -530,6 +564,7 @@ export async function handlePublicV2Latest(c: Context<{ Bindings: Env }>) {
   if (winner.scope_type !== "full") {
     fallbackRelease = await buildFallbackRelease(
       c,
+      app.slug,
       candidateIds.filter((id) => rolloutEligibleReleaseIds.has(id)),
       winner,
       productType ?? null,
@@ -1511,6 +1546,7 @@ function ipToInt(ip: string): number | null {
 
 async function buildFallbackRelease(
   c: Context<{ Bindings: Env }>,
+  appSlug: string,
   candidateIds: string[],
   winner: ScopedResolution,
   productType: string | null,
@@ -1550,25 +1586,50 @@ async function buildFallbackRelease(
   }>();
   if (!fb) return null;
   const fbBuild = await c.env.DB.prepare(
-    `SELECT version_name, version_code FROM builds WHERE id = ?1`,
+    `SELECT version_name, version_code, artifact_mode,
+            EXISTS (SELECT 1 FROM build_assets ba
+                     WHERE ba.build_id = builds.id AND ba.artifact_kind = 'installable') AS has_hosted_assets
+       FROM builds WHERE id = ?1`,
   )
     .bind(fb.build_id)
-    .first<{ version_name: string; version_code: number }>();
+    .first<{ version_name: string; version_code: number; artifact_mode: string | null; has_hosted_assets: number }>();
   if (!fbBuild) return null;
   const fbAssets = await c.env.DB.prepare(
-    `SELECT platform, r2_key
+    `SELECT platform, arch, variant, filetype, size_bytes, file_hash, r2_key
      FROM build_assets
      WHERE build_id = ?1 AND artifact_kind = 'installable'
      LIMIT 5`,
   )
     .bind(fb.build_id)
-    .all<{ platform: string; r2_key: string }>();
+    .all<{
+      platform: string;
+      arch: string | null;
+      variant: string | null;
+      filetype: string;
+      size_bytes: number;
+      file_hash: string;
+      r2_key: string;
+    }>();
   const ttl = Number(c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
   const origin = publicRequestOrigin(c);
+  const fbHosted = usesHostedAssets(fbBuild.artifact_mode, fbBuild.has_hosted_assets === 1);
   const urls = await Promise.all(
     fbAssets.results.map(async (a) => ({
       platform: a.platform,
-      download_url: await generateSignedR2Url(c.env, a.r2_key, ttl, origin),
+      // Same policy as the winner's assets: a URL that does not expire when `/dl` serves it.
+      // Only for a build /dl treats as hosted; otherwise /dl takes its external branch.
+      download_url: fbHosted
+        ? await latestAssetDownloadUrl(c.env, origin, appSlug, fb.release_id, fb.build_id, {
+        platform: a.platform,
+        arch: a.arch,
+        variant: a.variant,
+        filetype: a.filetype,
+        size_bytes: a.size_bytes,
+        sha256: a.file_hash,
+        target: a.arch === null ? `${a.platform}-` : `${a.platform}-${a.arch}`,
+        r2_key: a.r2_key,
+      }, ttl)
+        : await generateSignedR2Url(c.env, a.r2_key, ttl, origin),
     })),
   );
   return {

@@ -240,8 +240,8 @@ the most recent active release across all types.
 Two storage arms feed it:
 
 - **Uploaded assets** (APKs, IPAs, installers): Hands stores the bytes and
-  `download_url` is a signed, time-limited URL. `filetype` reflects the
-  artifact kind (`apk`, `dmg`, …).
+  `download_url` is normally the release-bound `/dl/…/releases/…` URL, which
+  does not expire. `filetype` reflects the artifact kind (`apk`, `dmg`, …).
 - **External builds** (`cli-binary` — Node SEA or CLI executables whose
   bytes stay on the publisher's CDN): Hands acts as the registry. At release
   time the publisher declares each target's source URL, size, and SHA-256;
@@ -946,7 +946,7 @@ Settings page as a fallback.
 
 ## Download URLs
 
-`download_url` values are signed, time-limited URLs. Clients should use them promptly and request a fresh update check if the URL expires.
+For `/latest` and `/updates/check`, an asset's `download_url` is the release-bound `/dl/{slug}/releases/{releaseId}/{target}` URL whenever that route serves the asset (the `.gz` suffix or `?kind=` addresses a sibling representation). It does not expire and keeps working after the release is superseded (but not once the release is hidden), so a client may queue it, for example in Android's DownloadManager. The few representations `/dl` cannot address, and delta `patch.download_url` values, are signed and time-limited (`expires_in` seconds): use them promptly and run a fresh update check if one expires.
 
 The response includes a readable download filename through `Content-Disposition` when the artifact is fetched.
 

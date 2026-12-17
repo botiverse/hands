@@ -7123,6 +7123,48 @@ describe("quiver public API v2 — scope resolution", () => {
     } as any;
   }
 
+  /**
+   * Follow a release-bound `/dl` download_url through the real route and report the bucket key it
+   * serves, so a test asserts the bytes behind the URL, not the URL's spelling.
+   */
+  async function dlServedKey(env: MockEnv, downloadUrl: string): Promise<{ status: number; key: string | null }> {
+    const { handleExternalReleaseDl } = await import("../src/routes/external_dl");
+    const url = new URL(downloadUrl);
+    const match = /^\/dl\/([^/]+)\/releases\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+    if (!match) return { status: 0, key: null };
+    const params: Record<string, string> = {
+      slug: decodeURIComponent(match[1] ?? ""),
+      releaseId: decodeURIComponent(match[2] ?? ""),
+      file: decodeURIComponent(match[3] ?? ""),
+    };
+    const touched: string[] = [];
+    const dlEnv = Object.assign(Object.create(Object.getPrototypeOf(env)), env, {
+      APK_BUCKET: {
+        head: async (key: string) => {
+          touched.push(key);
+          return { httpEtag: "\"dl\"" };
+        },
+        get: async (key: string) => {
+          touched.push(key);
+          return { body: new Blob(["x"]).stream(), httpEtag: "\"dl\"", writeHttpMetadata: () => undefined };
+        },
+      },
+    });
+    const response = await handleExternalReleaseDl({
+      env: dlEnv,
+      req: {
+        method: "GET",
+        url: downloadUrl,
+        param: (name: string) => params[name] ?? "",
+        query: (name: string) => url.searchParams.get(name) ?? undefined,
+        header: (name: string) => (name.toLowerCase() === "x-hands-dl-edge" ? "1" : undefined),
+      },
+      json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
+      executionCtx: { waitUntil: () => undefined },
+    } as any);
+    return { status: response.status, key: response.headers.get("x-hands-r2-key") ?? touched.at(-1) ?? null };
+  }
+
   function makePublicDownloadContext(
     env: MockEnv,
     key: string,
@@ -7429,7 +7471,10 @@ describe("quiver public API v2 — scope resolution", () => {
       en: "- E2E smoke release",
       "zh-CN": "- E2E 冒烟发布",
     });
-    expect(update.asset.download_url).toContain("/public/r2/");
+    // A release-bound URL that does not expire, so a queued download (Android DownloadManager)
+    // still works hours later.
+    expect(update.asset.download_url).toMatch(/\/dl\/scope-app\/releases\/[^/]+\/android-arm64-v8a$/);
+    expect((await dlServedKey(env, update.asset.download_url)).key).toMatch(/^apps\//);
     // The check also records the device as active on its channel and installed version that day.
     await Promise.all(waited.splice(0));
     const versionDay = await env.DB.prepare(
@@ -10466,9 +10511,10 @@ describe("quiver public API v2 — scope resolution", () => {
         size_bytes: 99,
       },
     });
-    expect(body.asset.download_url).toContain("asset-arm64.apk");
-    expect(body.asset.download_url).toMatch(/^https:\/\/quiver-worker\.test\/public\/r2\//);
-    expect(body.asset.download_url).toContain("&sig=");
+    expect(body.asset.download_url).toBe("https://quiver-worker.test/dl/scope-app/releases/rel-latest/android-arm64-v8a");
+    expect(await dlServedKey(env, body.asset.download_url)).toEqual({ status: 200, key: "apps/app-scope/asset-arm64.apk" });
+    // No signature: the URL must not expire while Android's DownloadManager holds it.
+    expect(body.asset.download_url).not.toContain("sig=");
   });
 
   it("updates/check offers a delta patch when one applies and is small enough", async () => {
@@ -10848,7 +10894,7 @@ describe("quiver public API v2 — scope resolution", () => {
 
   it("public R2 download serves active release assets with a valid signature", async () => {
     const env = makeEnv();
-    const { handlePublicR2Download, handlePublicV2UpdateCheck } = await import("../src/routes/public_v2");
+    const { handlePublicR2Download, generateSignedR2Url } = await import("../src/routes/public_v2");
     await seedRelease(env, "rel-download", "build-download", [["full", "all"]], {
       versionCode: 11,
     });
@@ -10870,17 +10916,9 @@ describe("quiver public API v2 — scope resolution", () => {
       },
     };
 
-    const check = await handlePublicV2UpdateCheck(
-      makePublicContext(env, {
-        channel: "production",
-        product_type: "android-apk",
-        current_version_code: "10",
-        platform: "android",
-        arch: "arm64-v8a",
-      }),
-    );
-    const body = await responseJson<any>(check);
-    const url = new URL(body.asset.download_url);
+    // /updates/check now hands out the release-bound /dl URL; the signed /public/r2 URL is still
+    // issued for representations /dl cannot address, so sign one directly.
+    const url = new URL(await generateSignedR2Url(env as any, key, 3600, "https://quiver-worker.test"));
     const response = await handlePublicR2Download(
       makePublicDownloadContext(env, decodeURIComponent(url.pathname.replace("/public/r2/", "")), {
         expires: url.searchParams.get("expires") ?? undefined,
@@ -11051,7 +11089,7 @@ describe("quiver public API v2 — scope resolution", () => {
   it("public R2 download redirects to presigned R2 when S3 credentials are configured", async () => {
     const env = makeEnv();
     configureR2Presign(env);
-    const { handlePublicR2Download, handlePublicV2UpdateCheck } = await import("../src/routes/public_v2");
+    const { handlePublicR2Download, generateSignedR2Url } = await import("../src/routes/public_v2");
     await seedRelease(env, "rel-direct-download", "build-direct-download", [["full", "all"]], {
       versionCode: 11,
     });
@@ -11075,17 +11113,9 @@ describe("quiver public API v2 — scope resolution", () => {
       },
     };
 
-    const check = await handlePublicV2UpdateCheck(
-      makePublicContext(env, {
-        channel: "production",
-        product_type: "android-apk",
-        current_version_code: "10",
-        platform: "android",
-        arch: "arm64-v8a",
-      }),
-    );
-    const body = await responseJson<any>(check);
-    const url = new URL(body.asset.download_url);
+    // /updates/check now hands out the release-bound /dl URL; the signed /public/r2 URL is still
+    // issued for representations /dl cannot address, so sign one directly.
+    const url = new URL(await generateSignedR2Url(env as any, key, 3600, "https://quiver-worker.test"));
     const response = await handlePublicR2Download(
       makePublicDownloadContext(env, decodeURIComponent(url.pathname.replace("/public/r2/", "")), {
         expires: url.searchParams.get("expires") ?? undefined,
@@ -15667,9 +15697,51 @@ describe("quiver public API v2 — scope resolution", () => {
     expect(response.status).toBe(200);
     const body = await responseJson<any>(response);
     expect(body.asset.filetype).toBe("apk");
-    expect(body.asset.download_url).toContain("asset-apk.apk");
+    expect((await dlServedKey(env, body.asset.download_url)).key).toBe("apps/app-scope/asset-apk.apk");
     expect(JSON.stringify(body)).not.toContain("asset-mapping");
     expect(JSON.stringify(body)).not.toContain("asset-symbols");
+  });
+
+  it("latest keeps a signed URL only for a representation /dl cannot address", async () => {
+    const env = makeEnv();
+    const { handlePublicV2Latest } = await import("../src/routes/public_v2");
+    await seedRelease(env, "rel-two-apks", "build-two-apks", [["full", "all"]], { versionCode: 11 });
+    await seedAsset(env, "build-two-apks", "asset-first", { arch: "arm64-v8a", filetype: "apk" });
+    // Same target and no variant: /dl serves the older one, so this one cannot get a /dl URL.
+    await seedAsset(env, "build-two-apks", "asset-second", { arch: "arm64-v8a", filetype: "apk" });
+    await env.DB.prepare("UPDATE build_assets SET created_at = created_at - 1000 WHERE id = 'asset-first'").run();
+    await seedAsset(env, "build-two-apks", "asset-runner", { arch: "arm64-v8a", filetype: "apk", variant: "runner" });
+
+    const response = await handlePublicV2Latest(
+      makePublicContext(env, { channel: "production", product_type: "android-apk" }),
+    );
+    expect(response.status).toBe(200);
+    const body = await responseJson<any>(response);
+    const urls: string[] = body.assets.map((a: any) => a.download_url);
+    expect(urls).toHaveLength(3);
+    const stable = urls.filter((u) => u.includes("/dl/scope-app/releases/rel-two-apks/android-arm64-v8a"));
+    const signed = urls.filter((u) => u.includes("/public/r2/"));
+    expect(stable.sort()).toEqual([
+      "https://quiver-worker.test/dl/scope-app/releases/rel-two-apks/android-arm64-v8a",
+      "https://quiver-worker.test/dl/scope-app/releases/rel-two-apks/android-arm64-v8a?kind=runner",
+    ]);
+    expect(signed).toHaveLength(1);
+    expect(decodeURIComponent(signed[0] ?? "")).toContain("apps/app-scope/asset-second.apk");
+    // Every stable URL serves exactly the asset it is listed with.
+    for (const asset of body.assets) {
+      if (!asset.download_url.includes("/dl/")) continue;
+      const served = await dlServedKey(env, asset.download_url);
+      const row = await env.DB.prepare("SELECT file_hash FROM build_assets WHERE r2_key = ?").bind(served.key).first();
+      expect(row?.file_hash).toBe(asset.sha256);
+    }
+  });
+
+  it("/dl serves a hosted Android asset whose ABI contains a hyphen", async () => {
+    const env = makeEnv();
+    await seedRelease(env, "rel-abi", "build-abi", [["full", "all"]], { versionCode: 11 });
+    await seedAsset(env, "build-abi", "asset-abi", { arch: "armeabi-v7a", filetype: "apk" });
+    expect(await dlServedKey(env, "https://quiver-worker.test/dl/scope-app/releases/rel-abi/android-armeabi-v7a"))
+      .toEqual({ status: 200, key: "apps/app-scope/asset-abi.apk" });
   });
 
   it("updates/check falls back to a generic APK when the client reports an ABI", async () => {
@@ -15697,7 +15769,8 @@ describe("quiver public API v2 — scope resolution", () => {
     const body = await responseJson<any>(response);
     expect(body.update_available).toBe(true);
     expect(body.asset.arch).toBeNull();
-    expect(body.asset.download_url).toContain("asset-generic-apk.apk");
+    expect(body.asset.download_url).toBe("https://quiver-worker.test/dl/scope-app/releases/rel-generic-apk/android-");
+    expect((await dlServedKey(env, body.asset.download_url)).key).toBe("apps/app-scope/asset-generic-apk.apk");
   });
 
   it("updates/check returns 404 when an update has no compatible requested filetype", async () => {
