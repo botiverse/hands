@@ -36,7 +36,7 @@ vi.mock("@cloudflare/containers", () => ({
   }),
 }));
 
-const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, sweepStuckSymbolication, decideCrashAlert, crashAlertTiming, firstSymbolicatedAppFrame } = await import("../src/routes/feedback");
+const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, sweepStuckSymbolication, decideCrashAlert, firstSymbolicatedAppFrame } = await import("../src/routes/feedback");
 
 const MIGRATION_DIR = fileURLToPath(new URL("../../migrations/sql/", import.meta.url));
 
@@ -215,6 +215,27 @@ describe("crash alerts wait for symbolication", () => {
     expect(payload.top_frames[0]).toContain("androidx.compose.ui.node.LayoutNodeKt.requireOwner");
   });
 
+  it("a retrace slower than 20 seconds is still announced under its retraced group, once", async () => {
+    const h = environment();
+    retraceGate = new Promise((resolve) => { releaseRetrace = resolve; });
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    let id: string;
+    try {
+      id = await submitObfuscatedCrash(h, "192.0.2.4");
+      // The in-request run used to give up and announce the raw group here.
+      await vi.advanceTimersByTimeAsync(26_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    await tick();
+    expect(alerts(h.sqlite)).toEqual([]);
+    releaseRetrace();
+    await Promise.all(h.pending);
+    const sent = alerts(h.sqlite);
+    expect(sent.map((a) => a.event_type)).toEqual(["crash:new_group"]);
+    expect(JSON.parse(sent[0]!.payload_json).payload).toMatchObject({ ticket_id: id, signature: RETRACED_SIGNATURE });
+  });
+
   it("the cron sweep finishes a run that was cut short", async () => {
     const h = environment();
     retraceGate = new Promise(() => {}); // the in-request run never finishes
@@ -223,10 +244,10 @@ describe("crash alerts wait for symbolication", () => {
     expect(alerts(h.sqlite)).toEqual([]);
     const createdAt = (h.sqlite.prepare("SELECT created_at FROM feedback_tickets WHERE id = ?").get(id) as { created_at: number }).created_at;
 
-    // Too young: left alone.
-    expect(await sweepPendingCrashAlerts(h.env, createdAt + 60_000)).toBe(0);
+    // Too young: the in-request run may still be going.
+    expect(await sweepPendingCrashAlerts(h.env, createdAt + 30_000)).toBe(0);
     retraceGate = Promise.resolve();
-    expect(await sweepPendingCrashAlerts(h.env, createdAt + 4 * 60_000)).toBe(1);
+    expect(await sweepPendingCrashAlerts(h.env, createdAt + 2 * 60_000)).toBe(1);
     expect(ticket(h.sqlite, id)).toMatchObject({ signature: RETRACED_SIGNATURE, symbolication_status: "symbolicated", crash_alert_pending_since: null });
     expect(alerts(h.sqlite).map((a) => a.event_type)).toEqual(["crash:new_group"]);
     // Decided once: a later sweep finds nothing.
@@ -503,8 +524,8 @@ async function submitIosSignal(h: ReturnType<typeof environment>, ip: string, ve
 const iosAlerts = (sqlite: Database.Database) =>
   sqlite.prepare("SELECT event_type, payload_json FROM webhook_deliveries WHERE webhook_id = 'wh-ios' ORDER BY created_at, event_type").all() as Array<{ event_type: string; payload_json: string }>;
 
-describe("native crash alerts do not wait for symbolication", () => {
-  it("alerts the first crash of an old signature in a new version while the dSYM lane is still running, once per version", async () => {
+describe("native crash alerts wait for symbolication, then the sweep", () => {
+  it("holds the alert while the dSYM lane runs, then the sweep alerts the first crash of an old signature in a new version, once per version", async () => {
     const h = iosEnvironment();
     const signature = (await (async () => {
       // An old ticket in an earlier version: the signature is not a new group.
@@ -519,15 +540,12 @@ describe("native crash alerts do not wait for symbolication", () => {
 
     containerRequests = [];
     retraceGate = new Promise(() => {}); // symbolication never finishes
-    crashAlertTiming.inlineWaitMs = 30;
     const id = await submitIosSignal(h, "198.51.100.2");
     for (let i = 0; i < 5; i += 1) await tick();
-    expect(ticket(h.sqlite, id)).toMatchObject({ symbolication_status: "pending", crash_alert_pending_since: null });
-    const sent = iosAlerts(h.sqlite);
-    expect(sent.map((a) => a.event_type)).toEqual(["crash:new_in_version"]);
-    expect(JSON.parse(sent[0]!.payload_json).payload).toMatchObject({
-      ticket_id: id, signature, version_code: 14000004, device_model: "iPhone16,1", os_version: "18.2",
-    });
+    // Not announced on the raw group while symbolication runs.
+    expect(ticket(h.sqlite, id)).toMatchObject({ symbolication_status: "pending" });
+    expect(ticket(h.sqlite, id).crash_alert_pending_since).not.toBeNull();
+    expect(iosAlerts(h.sqlite)).toEqual([]);
 
     // The container downloads the symbol archive itself; the Worker never holds it.
     const request = containerRequests.at(-1)!;
@@ -535,11 +553,22 @@ describe("native crash alerts do not wait for symbolication", () => {
     expect(request.headers.get("x-symbols-url")).toMatch(/^https:\/\/.*dsyms%2Fios-build\.zip|^https:\/\/.*dsyms\/ios-build\.zip/);
     expect(await request.text()).toBe("");
 
-    // A second crash of that signature in the same version stays quiet.
-    await submitIosSignal(h, "198.51.100.3");
+    // Past the maximum wait, the sweep sends it on the group it has.
+    const createdAt = (h.sqlite.prepare("SELECT created_at FROM feedback_tickets WHERE id = ?").get(id) as { created_at: number }).created_at;
+    void sweepPendingCrashAlerts(h.env, createdAt + 11 * 60_000);
     for (let i = 0; i < 5; i += 1) await tick();
+    expect(ticket(h.sqlite, id).crash_alert_pending_since).toBeNull();
+    const sent = iosAlerts(h.sqlite);
+    expect(sent.map((a) => a.event_type)).toEqual(["crash:new_in_version"]);
+    expect(JSON.parse(sent[0]!.payload_json).payload).toMatchObject({
+      ticket_id: id, signature, version_code: 14000004, device_model: "iPhone16,1", os_version: "18.2",
+    });
+
+    // A second crash of that signature in the same version stays quiet.
+    const second = await submitIosSignal(h, "198.51.100.3");
+    for (let i = 0; i < 5; i += 1) await tick();
+    await decideCrashAlert(h.env, second);
     expect(iosAlerts(h.sqlite)).toHaveLength(1);
-    crashAlertTiming.inlineWaitMs = 20_000;
   });
 
   it("the sweep decides every alert before re-running symbolication, and drops alerts hours late", async () => {
@@ -572,17 +601,14 @@ describe("native crash alerts do not wait for symbolication", () => {
   it("retries a symbolication run that was cut short after its alert went out", async () => {
     const h = iosEnvironment();
     retraceGate = new Promise(() => {}); // the in-request dSYM run never finishes
-    crashAlertTiming.inlineWaitMs = 30;
-    let id: string;
-    try {
-      id = await submitIosSignal(h, "198.51.100.40");
-      for (let i = 0; i < 5; i += 1) await tick();
-    } finally {
-      crashAlertTiming.inlineWaitMs = 20_000;
-    }
+    const id = await submitIosSignal(h, "198.51.100.40");
+    for (let i = 0; i < 5; i += 1) await tick();
+    const createdAt = (h.sqlite.prepare("SELECT created_at FROM feedback_tickets WHERE id = ?").get(id) as { created_at: number }).created_at;
+    // The alert sweep sends it once the wait is over; its own re-run hangs too.
+    void sweepPendingCrashAlerts(h.env, createdAt + 11 * 60_000);
+    for (let i = 0; i < 5; i += 1) await tick();
     expect(ticket(h.sqlite, id)).toMatchObject({ signature: "SIGSEGV@", symbolication_status: "pending", crash_alert_pending_since: null });
     // The alert is decided, so the alert sweep no longer touches this ticket.
-    const createdAt = (h.sqlite.prepare("SELECT created_at FROM feedback_tickets WHERE id = ?").get(id) as { created_at: number }).created_at;
     expect(await sweepPendingCrashAlerts(h.env, createdAt + 20 * 60_000)).toBe(0);
     // A pending ticket from long ago is past the retry window.
     h.sqlite.prepare(
@@ -706,10 +732,81 @@ describe("iOS native crashes are grouped by their first symbolicated app frame",
       const signature = `SIGSEGV@${APP_FRAME}`;
       expect(ticket(h.sqlite, id)).toMatchObject({ signature, symbolication_status: "symbolicated", crash_alert_pending_since: null });
       const sent = iosAlerts(h.sqlite);
-      expect(sent.map((a) => a.event_type).sort()).toEqual(["crash:new_group", "crash:new_in_version"]);
+      // A new group is announced once, not again as new in this version.
+      expect(sent.map((a) => a.event_type)).toEqual(["crash:new_group"]);
       for (const alert of sent) expect(JSON.parse(alert.payload_json).payload.signature).toBe(signature);
     } finally {
       dsymResolved = [];
     }
+  });
+  it("a run the Worker cut short is finished by the sweep, which announces the regrouped signature", async () => {
+    const h = iosEnvironment();
+    retraceGate = new Promise(() => {}); // the in-request dSYM run never finishes
+    const id = await submitIosSignalWithFrames(h, "198.51.100.30");
+    for (let i = 0; i < 5; i += 1) await tick();
+    expect(iosAlerts(h.sqlite)).toEqual([]);
+    const createdAt = (h.sqlite.prepare("SELECT created_at FROM feedback_tickets WHERE id = ?").get(id) as { created_at: number }).created_at;
+    retraceGate = Promise.resolve();
+    dsymResolved = [{ index: 1, resolved: `${APP_FRAME} (/src/WebMediaSilencerIos.kt:34)` }];
+    try {
+      expect(await sweepPendingCrashAlerts(h.env, createdAt + 2 * 60_000)).toBe(1);
+    } finally {
+      dsymResolved = [];
+    }
+    const signature = `SIGSEGV@${APP_FRAME}`;
+    expect(ticket(h.sqlite, id)).toMatchObject({ signature, crash_alert_pending_since: null });
+    expect(iosAlerts(h.sqlite).map((a) => [a.event_type, JSON.parse(a.payload_json).payload.signature]))
+      .toEqual([["crash:new_group", signature]]);
+  });
+
+  it("announces a new group once when a later crash of it is decided first", async () => {
+    const h = iosEnvironment();
+    const signature = `SIGSEGV@${APP_FRAME}`;
+    const insert = (id: string, createdAt: number, sig: string) => h.sqlite.prepare(
+      `INSERT INTO feedback_tickets (id, app_id, kind, message, signature, version_code, metadata_json,
+         created_at, updated_at, crash_alert_pending_since)
+       VALUES (?, 'ios', 'crash', 'Crash: SIGSEGV', ?, 14000004, '{}', ?, ?, ?)`,
+    ).run(id, sig, createdAt, createdAt, createdAt);
+    const now = Date.now();
+    // The first crash is still symbolicating (raw group) when the second is decided.
+    insert("first", now - 2_000, "SIGSEGV@");
+    insert("second", now - 1_000, signature);
+    await decideCrashAlert(h.env, "second");
+    h.sqlite.prepare("UPDATE feedback_tickets SET signature = ? WHERE id = 'first'").run(signature);
+    await decideCrashAlert(h.env, "first");
+    expect(iosAlerts(h.sqlite).map((a) => a.event_type)).toEqual(["crash:new_group"]);
+  });
+
+  it("still announces the earlier crash's version when a later crash of another version announced the group", async () => {
+    const h = iosEnvironment();
+    const signature = `SIGSEGV@${APP_FRAME}`;
+    const insert = (id: string, createdAt: number, sig: string, version: number) => h.sqlite.prepare(
+      `INSERT INTO feedback_tickets (id, app_id, kind, message, signature, version_code, metadata_json,
+         created_at, updated_at, crash_alert_pending_since)
+       VALUES (?, 'ios', 'crash', 'Crash: SIGSEGV', ?, ?, '{}', ?, ?, ?)`,
+    ).run(id, sig, version, createdAt, createdAt, createdAt);
+    const now = Date.now();
+    insert("first", now - 2_000, "SIGSEGV@", 14000004);
+    insert("second", now - 1_000, signature, 13901001);
+    await decideCrashAlert(h.env, "second");
+    h.sqlite.prepare("UPDATE feedback_tickets SET signature = ? WHERE id = 'first'").run(signature);
+    await decideCrashAlert(h.env, "first");
+    expect(iosAlerts(h.sqlite).map((a) => [a.event_type, JSON.parse(a.payload_json).payload.version_code]))
+      .toEqual([["crash:new_group", 13901001], ["crash:new_in_version", 14000004]]);
+  });
+
+  it("sends only new_group when the earlier crash is decided while a later one of another version is still pending", async () => {
+    const h = iosEnvironment();
+    const signature = `SIGSEGV@${APP_FRAME}`;
+    const now = Date.now();
+    for (const [id, at, version] of [["first", now - 2_000, 14000004], ["second", now - 1_000, 13901001]] as const) {
+      h.sqlite.prepare(
+        `INSERT INTO feedback_tickets (id, app_id, kind, message, signature, version_code, metadata_json,
+           created_at, updated_at, crash_alert_pending_since)
+         VALUES (?, 'ios', 'crash', 'Crash: SIGSEGV', ?, ?, '{}', ?, ?, ?)`,
+      ).run(id, signature, version, at, at, at);
+    }
+    await decideCrashAlert(h.env, "first");
+    expect(iosAlerts(h.sqlite).map((a) => a.event_type)).toEqual(["crash:new_group"]);
   });
 });

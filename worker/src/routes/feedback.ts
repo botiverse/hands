@@ -956,12 +956,14 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
   if (kind === "crash" || kind === "error") {
     const logKey = attachmentRows.length > 0 ? attachmentRows[0]!.r2Key : null;
     // A retraced Android exception or a dSYM-symbolicated iOS native crash may
-    // move to another group, so its alert waits (briefly) for symbolication:
-    // announcing the raw group would call an existing group new, or lump every
-    // native crash under its signal. Every other crash keeps the group it
-    // arrived with, so its alert goes out first and never waits on a
-    // symbolication that may be slow or die. If this background work is cut short, the ticket keeps
-    // its pending alert and the cron sweep finishes it (sweepPendingCrashAlerts).
+    // move to another group, so its alert waits for symbolication: announcing
+    // the raw group would call an existing group new, lump every native crash
+    // under its signal, and show an obfuscated stack. It is decided as soon as
+    // symbolication finishes, never on the raw group from here; if this
+    // background work is cut short (the Worker keeps it for 30 s), the ticket
+    // keeps its pending alert and the cron sweep finishes it
+    // (sweepPendingCrashAlerts). Every other crash keeps the group it arrived
+    // with, so its alert goes out first and never waits on symbolication.
     const symbolicate = () => dispatchSymbolication(
       c.env,
       { id: app.id, platform: app.platform },
@@ -971,15 +973,8 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
       logKey,
     ).catch(() => {});
     const decide = () => (crashAlertEligible ? decideCrashAlert(c.env, ticketId) : Promise.resolve());
-    // A waiting alert waits at most crashAlertTiming.inlineWaitMs here; past
-    // that it is decided on the group it has, and symbolication carries on.
-    const waitThenDecide = () => {
-      const symbolicating = symbolicate();
-      const waited = new Promise<void>((resolve) => setTimeout(resolve, crashAlertTiming.inlineWaitMs));
-      return Promise.all([symbolicating, Promise.race([symbolicating, waited]).then(decide)]);
-    };
     const work = (crashAlertWaitsForSymbolication(app.platform, metadata)
-      ? waitThenDecide()
+      ? symbolicate().then(decide)
       : decide().then(symbolicate))
       .catch(() => {});
     try {
@@ -1192,9 +1187,64 @@ async function emitCrashAlert(
     ...(input.osVersion ? { os_version: input.osVersion.slice(0, 60) } : {}),
     ...(summary ? { exception: summary.exception, top_frames: summary.frames } : {}),
   };
-  // The first fatal crash of a signature in a version: a release regression
-  // even when the signature is old (a generic native signal such as
-  // "SIGSEGV@" was seen long ago, so it is never a new group). Once per
+  // A fatal ticket announces its group the first time the signature is seen
+  // fatally, even if non-fatal tickets came first; a non-fatal ticket only
+  // when the signature has never been seen at all.
+  // Only tickets up to this one count: when a later ticket of the group was
+  // decided first (its symbolication finished sooner), this one is still the
+  // group's first and its new_group collapses into the same event id rather
+  // than being announced again as new in version.
+  const prior = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM feedback_tickets t
+     WHERE app_id = ?1 AND signature = ?2 AND id != ?3 AND created_at <= ?4
+       ${nonFatal ? "" : `AND NOT (kind = 'crash' AND ${NON_FATAL_CRASH_SQL})`}
+       AND ${feedbackBuildScopeClause("standard")}`,
+  )
+    .bind(appId, signature, ticketId, createdAt)
+    .first<{ n: number }>();
+  if ((prior?.n ?? 0) === 0) {
+    // A new group is also the first of its signature in this version, so it
+    // is announced once, as a new group, not a second time as new in version.
+    await emitWebhookEvent(env, {
+      orgId,
+      appId,
+      event: `${eventPrefix}:new_group`,
+      // A signature is first seen once, so (app, signature) is the
+      // occurrence. This also makes concurrent decisions that both read
+      // prior.n === 0 collapse instead of double-notifying.
+      eventId: `${eventPrefix}:new_group:${nonFatal ? "non_fatal:" : ""}${appId}:${signature}`,
+      body: base,
+    });
+    // When a later ticket of another version announced the group first (its
+    // symbolication finished sooner), the event above collapsed into that
+    // one, so this version has not been announced yet. Only decided tickets
+    // count: one still pending has announced nothing.
+    if (kind === "crash" && !nonFatal && versionCode !== null) {
+      const others = await env.DB.prepare(
+        `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN version_code = ?4 THEN 1 ELSE 0 END), 0) AS in_version
+         FROM feedback_tickets t
+         WHERE app_id = ?1 AND signature = ?2 AND id != ?3
+           AND crash_alert_pending_since IS NULL
+           AND kind = 'crash' AND NOT ${NON_FATAL_CRASH_SQL}
+           AND ${feedbackBuildScopeClause("standard")}`,
+      )
+        .bind(appId, signature, ticketId, versionCode)
+        .first<{ n: number; in_version: number }>();
+      if ((others?.n ?? 0) > 0 && (others?.in_version ?? 0) === 0) {
+        await emitWebhookEvent(env, {
+          orgId,
+          appId,
+          event: "crash:new_in_version",
+          eventId: `crash:new_in_version:${appId}:${versionCode}:${signature}`,
+          body: base,
+        });
+      }
+    }
+    return;
+  }
+  // The first fatal crash of an existing signature in a version: a release
+  // regression even when the signature is old (a generic native signal such
+  // as "SIGSEGV@" was seen long ago, so it is never a new group). Once per
   // (app, version, signature).
   if (kind === "crash" && !nonFatal && versionCode !== null) {
     const inVersion = await env.DB.prepare(
@@ -1215,30 +1265,6 @@ async function emitCrashAlert(
         body: base,
       });
     }
-  }
-  // A fatal ticket announces its group the first time the signature is seen
-  // fatally, even if non-fatal tickets came first; a non-fatal ticket only
-  // when the signature has never been seen at all.
-  const prior = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM feedback_tickets t
-     WHERE app_id = ?1 AND signature = ?2 AND id != ?3
-       ${nonFatal ? "" : `AND NOT (kind = 'crash' AND ${NON_FATAL_CRASH_SQL})`}
-       AND ${feedbackBuildScopeClause("standard")}`,
-  )
-    .bind(appId, signature, ticketId)
-    .first<{ n: number }>();
-  if ((prior?.n ?? 0) === 0) {
-    await emitWebhookEvent(env, {
-      orgId,
-      appId,
-      event: `${eventPrefix}:new_group`,
-      // A signature is first seen once, so (app, signature) is the
-      // occurrence. This also makes concurrent decisions that both read
-      // prior.n === 0 collapse instead of double-notifying.
-      eventId: `${eventPrefix}:new_group:${nonFatal ? "non_fatal:" : ""}${appId}:${signature}`,
-      body: base,
-    });
-    return;
   }
   // Non-fatal crashes are grouped and announced once, but never counted as a spike.
   if (nonFatal) return;
@@ -1272,11 +1298,12 @@ async function emitCrashAlert(
 }
 
 /** A pending alert older than this lost its in-request run (which ends within 30 s). */
-const CRASH_ALERT_SWEEP_AGE_MS = 3 * 60_000;
+const CRASH_ALERT_SWEEP_AGE_MS = 60_000;
 /**
- * Even an alert that waits for its group (a retraced Android exception) is
- * sent after this long, on the group it has: a symbolication that never
- * settles must not hold the alert forever.
+ * Even an alert that waits for its group (a retraced Android exception or an
+ * iOS native crash with frames for the dSYM lane) is sent after this long, on
+ * the group it has: a symbolication that never settles must not hold the
+ * alert forever.
  */
 const CRASH_ALERT_MAX_WAIT_MS = 10 * 60_000;
 /**
@@ -1360,13 +1387,6 @@ export async function regroupFromDsym(
   ).bind(next, appId, ticketId).run();
 }
 
-/**
- * How long a new ticket's alert waits in the request for symbolication that
- * may regroup it before it is decided on the group it has. The Worker keeps
- * background work for 30 s after the response. Mutable for tests.
- */
-export const crashAlertTiming = { inlineWaitMs: 20_000 };
-
 export function crashAlertWaitsForSymbolication(
   platform: string | null | undefined,
   metadata: Record<string, unknown>,
@@ -1381,6 +1401,8 @@ export function crashAlertWaitsForSymbolication(
   return metadata["crash_reason"] !== "signal";
 }
 const CRASH_ALERT_SWEEP_BATCH = 20;
+/** At most this many symbolication runs per alert sweep. */
+const CRASH_ALERT_SWEEP_RERUNS = 3;
 
 /**
  * Cron safety net for crash alerts whose background run was cut short (the
@@ -1430,8 +1452,16 @@ export async function sweepPendingCrashAlerts(env: Env, now = Date.now()): Promi
     }
     if (t.decideFirst) await decideCrashAlert(env, t.id);
   }
-  for (const t of tickets) {
+  let reruns = 0;
+  // Re-run slots go first to alerts still waiting for their group.
+  const byNeed = [...tickets].sort((a, b) => Number(a.decideFirst || a.stale) - Number(b.decideFirst || b.stale));
+  for (const t of byNeed) {
     if (t.symbolication_status === null || t.symbolication_status === "pending") {
+      // Each re-run can take most of a minute (a cold container fetching a
+      // dSYM). Past the cap, a waiting alert stays pending for the next sweep,
+      // or is decided on its group once CRASH_ALERT_MAX_WAIT_MS has passed.
+      if (reruns >= CRASH_ALERT_SWEEP_RERUNS) continue;
+      reruns += 1;
       const log = await env.DB.prepare(
         "SELECT r2_key FROM feedback_attachments WHERE ticket_id = ?1 ORDER BY created_at, id LIMIT 1",
       ).bind(t.id).first<{ r2_key: string }>();
@@ -1459,9 +1489,9 @@ const SYMBOLICATION_RETRY_BATCH = 3;
 /**
  * Cron safety net for symbolication itself. sweepPendingCrashAlerts re-runs
  * symbolication only for tickets whose alert is still pending; once the alert
- * is decided (an iOS native crash decides it after a short inline wait), a run
- * that the 30 s waitUntil limit cut short left the ticket in "pending" for
- * good. The first crash in a new iOS version hits this: a cold container
+ * is decided (a crash whose group symbolication cannot change, or any alert
+ * past CRASH_ALERT_MAX_WAIT_MS), a run that the 30 s waitUntil limit cut short
+ * left the ticket in "pending" for good. The first crash in a new iOS version hits this: a cold container
  * fetching a ~130 MB dSYM outlasts the limit. A run that completes or fails
  * settles on a terminal status, so only cut-short runs are picked up here;
  * each retry restarts the pending clock (resetSymbolication).
