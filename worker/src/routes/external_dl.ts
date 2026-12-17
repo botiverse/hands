@@ -41,10 +41,15 @@ type DlTargetRow = {
   gzip_sha256: string | null;
 };
 
-function parseFile(file: string): { target: string; gzip: boolean } | null {
+/**
+ * `{platform}-{arch}`, optionally `.gz`. Android ABIs carry hyphens (`android-arm64-v8a`), and a
+ * build with no arch is addressed as `{platform}-`, matching the `platform || '-' || arch`
+ * lookups below.
+ */
+export function parseFile(file: string): { target: string; gzip: boolean } | null {
   const gzip = file.endsWith(".gz");
   const target = gzip ? file.slice(0, -3) : file;
-  if (!/^[a-z0-9]+-[a-z0-9_]+$/.test(target)) return null;
+  if (!/^[a-z0-9]+-(?:[a-z0-9_]+(?:-[a-z0-9_]+)*)?$/.test(target)) return null;
   return { target, gzip };
 }
 
@@ -70,13 +75,58 @@ function parseAssetKind(raw: string | undefined): { variant: string | null; file
     : { variant: raw, filetype: null };
 }
 
-type HostedAssetRow = {
+export type HostedAssetRow = {
   r2_key: string;
   file_hash: string;
   size_bytes: number;
   filetype: string;
   variant: string | null;
 };
+
+/**
+ * The hosted asset `/dl/{slug}/releases/{releaseId}/{target}[.gz][?kind=]` serves for a build.
+ * Exported so a surface that hands out that URL can first check it resolves the exact object
+ * it describes (public_v2.ts stableAssetDownloadUrl).
+ */
+export async function findHostedAsset(
+  env: Env,
+  buildId: string,
+  target: string,
+  kind: { variant: string | null; filetype: string | null },
+  gzip = false,
+): Promise<HostedAssetRow | null> {
+  // A `.gz` request names the gzip REPRESENTATION of this target, whose declared sha256/size
+  // are of the COMPRESSED stream. It is a distinct object from the raw binary, so it is looked
+  // up as such - never by falling back to the raw row, which would hand out a body whose
+  // length/hash contradict the gzip metadata.
+  const match = gzip
+    ? env.DB.prepare(
+      `SELECT r2_key, file_hash, size_bytes, filetype, variant
+         FROM build_assets
+        WHERE build_id = ?1
+          AND variant = 'gzip'
+          AND artifact_kind = 'installable'
+          AND (platform || '-' || COALESCE(arch, '')) = ?2
+        ORDER BY created_at ASC LIMIT 1`,
+    ).bind(buildId, target)
+    : kind.filetype !== null
+    ? env.DB.prepare(
+      `SELECT r2_key, file_hash, size_bytes, filetype, variant
+         FROM build_assets
+        WHERE build_id = ?1 AND filetype = ?2 AND (platform || '-' || COALESCE(arch, '')) LIKE ?3 || '%'
+        ORDER BY created_at ASC LIMIT 1`,
+    ).bind(buildId, kind.filetype, target)
+    : env.DB.prepare(
+      `SELECT r2_key, file_hash, size_bytes, filetype, variant
+         FROM build_assets
+        WHERE build_id = ?1
+          AND variant IS ?2
+          AND (platform || '-' || COALESCE(arch, '')) = ?3
+        ORDER BY created_at ASC LIMIT 1`,
+    ).bind(buildId, kind.variant, target);
+
+  return await match.first<HostedAssetRow>();
+}
 
 /**
  * Serve a hosted build asset straight from the Hands bucket.
@@ -92,37 +142,7 @@ async function serveHostedAsset(
   gzip = false,
   release: PublicRelease | null = null,
 ): Promise<Response | null> {
-  // A `.gz` request names the gzip REPRESENTATION of this target, whose declared sha256/size
-  // are of the COMPRESSED stream. It is a distinct object from the raw binary, so it is looked
-  // up as such - never by falling back to the raw row, which would hand out a body whose
-  // length/hash contradict the gzip metadata.
-  const match = gzip
-    ? c.env.DB.prepare(
-      `SELECT r2_key, file_hash, size_bytes, filetype, variant
-         FROM build_assets
-        WHERE build_id = ?1
-          AND variant = 'gzip'
-          AND artifact_kind = 'installable'
-          AND (platform || '-' || COALESCE(arch, '')) = ?2
-        ORDER BY created_at ASC LIMIT 1`,
-    ).bind(buildId, target)
-    : kind.filetype !== null
-    ? c.env.DB.prepare(
-      `SELECT r2_key, file_hash, size_bytes, filetype, variant
-         FROM build_assets
-        WHERE build_id = ?1 AND filetype = ?2 AND (platform || '-' || COALESCE(arch, '')) LIKE ?3 || '%'
-        ORDER BY created_at ASC LIMIT 1`,
-    ).bind(buildId, kind.filetype, target)
-    : c.env.DB.prepare(
-      `SELECT r2_key, file_hash, size_bytes, filetype, variant
-         FROM build_assets
-        WHERE build_id = ?1
-          AND variant IS ?2
-          AND (platform || '-' || COALESCE(arch, '')) = ?3
-        ORDER BY created_at ASC LIMIT 1`,
-    ).bind(buildId, kind.variant, target);
-
-  const asset = await match.first<HostedAssetRow>();
+  const asset = await findHostedAsset(c.env, buildId, target, kind, gzip);
   if (!asset) return null;
 
   const filename = asset.r2_key.split("/").pop() || `${target}.${asset.filetype}`;
