@@ -1217,12 +1217,14 @@ async function emitCrashAlert(
     });
     // When a later ticket of another version announced the group first (its
     // symbolication finished sooner), the event above collapsed into that
-    // one, so this version has not been announced yet.
+    // one, so this version has not been announced yet. Only decided tickets
+    // count: one still pending has announced nothing.
     if (kind === "crash" && !nonFatal && versionCode !== null) {
       const others = await env.DB.prepare(
         `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN version_code = ?4 THEN 1 ELSE 0 END), 0) AS in_version
          FROM feedback_tickets t
          WHERE app_id = ?1 AND signature = ?2 AND id != ?3
+           AND crash_alert_pending_since IS NULL
            AND kind = 'crash' AND NOT ${NON_FATAL_CRASH_SQL}
            AND ${feedbackBuildScopeClause("standard")}`,
       )

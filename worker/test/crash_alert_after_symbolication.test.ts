@@ -794,4 +794,19 @@ describe("iOS native crashes are grouped by their first symbolicated app frame",
     expect(iosAlerts(h.sqlite).map((a) => [a.event_type, JSON.parse(a.payload_json).payload.version_code]))
       .toEqual([["crash:new_group", 13901001], ["crash:new_in_version", 14000004]]);
   });
+
+  it("sends only new_group when the earlier crash is decided while a later one of another version is still pending", async () => {
+    const h = iosEnvironment();
+    const signature = `SIGSEGV@${APP_FRAME}`;
+    const now = Date.now();
+    for (const [id, at, version] of [["first", now - 2_000, 14000004], ["second", now - 1_000, 13901001]] as const) {
+      h.sqlite.prepare(
+        `INSERT INTO feedback_tickets (id, app_id, kind, message, signature, version_code, metadata_json,
+           created_at, updated_at, crash_alert_pending_since)
+         VALUES (?, 'ios', 'crash', 'Crash: SIGSEGV', ?, ?, '{}', ?, ?, ?)`,
+      ).run(id, signature, version, at, at, at);
+    }
+    await decideCrashAlert(h.env, "first");
+    expect(iosAlerts(h.sqlite).map((a) => a.event_type)).toEqual(["crash:new_group"]);
+  });
 });
