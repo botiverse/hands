@@ -2273,8 +2273,28 @@ export function crashSignature(metadata: Record<string, unknown>): string | null
   if (!exc && !frame) return null;
   // Strip source line numbers from the frame so the same crash groups across
   // builds: "a.b.C.m(File.kt:42)" -> "a.b.C.m".
-  const normFrame = frame.replace(/\([^)]*\)/, "").trim();
+  const normFrame = normalizeAppleBacktraceLine(frame) ?? frame.replace(/\([^)]*\)/, "").trim();
   return `${exc || "UnknownException"}@${normFrame}`.slice(0, 300);
+}
+
+/**
+ * An NSException top frame arrives as an Apple backtrace line,
+ * "8   iosApp   0x00000001251dc714 $s6iosApp...F + 5152". Its frame index
+ * moves with the call depth and its address with ASLR on every launch, so
+ * left in the signature every crash opens a new group. Keep the image and the
+ * function; keep the offset only when the frame has no symbol name ("iosApp +
+ * 177596"), where the image-relative offset is the only stable identity.
+ * Null when the frame is not in that form.
+ */
+export function normalizeAppleBacktraceLine(frame: string): string | null {
+  const match = /^\d+\s+(\S+)\s+0x[0-9a-fA-F]+\s+(.+?)(?:\s+\+\s+(\d+))?$/.exec(frame.trim());
+  if (!match) return null;
+  const image = match[1] ?? "";
+  const symbol = match[2] ?? "";
+  const offset = match[3];
+  const unnamed = symbol === image || /^0x[0-9a-fA-F]+$/.test(symbol);
+  if (unnamed) return offset ? `${image} + ${offset}` : image;
+  return `${image} ${symbol}`;
 }
 
 export type SymbolicationStatus =
