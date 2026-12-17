@@ -1215,6 +1215,29 @@ async function emitCrashAlert(
       eventId: `${eventPrefix}:new_group:${nonFatal ? "non_fatal:" : ""}${appId}:${signature}`,
       body: base,
     });
+    // When a later ticket of another version announced the group first (its
+    // symbolication finished sooner), the event above collapsed into that
+    // one, so this version has not been announced yet.
+    if (kind === "crash" && !nonFatal && versionCode !== null) {
+      const others = await env.DB.prepare(
+        `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN version_code = ?4 THEN 1 ELSE 0 END), 0) AS in_version
+         FROM feedback_tickets t
+         WHERE app_id = ?1 AND signature = ?2 AND id != ?3
+           AND kind = 'crash' AND NOT ${NON_FATAL_CRASH_SQL}
+           AND ${feedbackBuildScopeClause("standard")}`,
+      )
+        .bind(appId, signature, ticketId, versionCode)
+        .first<{ n: number; in_version: number }>();
+      if ((others?.n ?? 0) > 0 && (others?.in_version ?? 0) === 0) {
+        await emitWebhookEvent(env, {
+          orgId,
+          appId,
+          event: "crash:new_in_version",
+          eventId: `crash:new_in_version:${appId}:${versionCode}:${signature}`,
+          body: base,
+        });
+      }
+    }
     return;
   }
   // The first fatal crash of an existing signature in a version: a release
@@ -1428,7 +1451,9 @@ export async function sweepPendingCrashAlerts(env: Env, now = Date.now()): Promi
     if (t.decideFirst) await decideCrashAlert(env, t.id);
   }
   let reruns = 0;
-  for (const t of tickets) {
+  // Re-run slots go first to alerts still waiting for their group.
+  const byNeed = [...tickets].sort((a, b) => Number(a.decideFirst || a.stale) - Number(b.decideFirst || b.stale));
+  for (const t of byNeed) {
     if (t.symbolication_status === null || t.symbolication_status === "pending") {
       // Each re-run can take most of a minute (a cold container fetching a
       // dSYM). Past the cap, a waiting alert stays pending for the next sweep,
