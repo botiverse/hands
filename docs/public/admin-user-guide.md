@@ -299,15 +299,15 @@ The Feedback tab is a lightweight ticket system for reports submitted from the a
   uploaded, and the Raft notice shows them as the cause. An Android Java
   exception's alert is decided after retrace has finished, so a deobfuscated
   crash is announced under its final group; when retrace cannot run or fails,
-  or has not finished after ten minutes, the alert uses the SDK's signature.
+  or has not finished after ten to fifteen minutes, the alert uses the SDK's signature.
   An iOS native crash is regrouped after dSYM symbolication under its signal
   and the first frame that resolved outside the Hands SDK (for example
   `SIGSEGV@kfun:app.Feature.run`), so different native crashes no longer share
   one `SIGSEGV@` group; its alert likewise waits for that, and uses the group
-  it has after ten minutes. Every other crash (Android native signals, HarmonyOS, ANRs,
+  it has if symbolication has not finished after ten to fifteen minutes. Every other crash (Android native signals, HarmonyOS, ANRs,
   system kills) keeps the group it arrived with, so its alert is sent at once,
   without waiting for symbolication. An alert whose background run was interrupted is sent by the
-  next scheduled sweep (within about ten minutes); one still pending after six
+  next scheduled sweeps (within about fifteen minutes); one still pending after six
   hours is dropped rather than sent late.
 - `crash:new_in_version` fires for the first fatal crash of a signature in a
   version (version code), even when the signature itself is old, so a release

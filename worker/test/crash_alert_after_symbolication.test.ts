@@ -739,4 +739,41 @@ describe("iOS native crashes are grouped by their first symbolicated app frame",
       dsymResolved = [];
     }
   });
+  it("a run the Worker cut short is finished by the sweep, which announces the regrouped signature", async () => {
+    const h = iosEnvironment();
+    retraceGate = new Promise(() => {}); // the in-request dSYM run never finishes
+    const id = await submitIosSignalWithFrames(h, "198.51.100.30");
+    for (let i = 0; i < 5; i += 1) await tick();
+    expect(iosAlerts(h.sqlite)).toEqual([]);
+    const createdAt = (h.sqlite.prepare("SELECT created_at FROM feedback_tickets WHERE id = ?").get(id) as { created_at: number }).created_at;
+    retraceGate = Promise.resolve();
+    dsymResolved = [{ index: 1, resolved: `${APP_FRAME} (/src/WebMediaSilencerIos.kt:34)` }];
+    try {
+      expect(await sweepPendingCrashAlerts(h.env, createdAt + 2 * 60_000)).toBe(1);
+    } finally {
+      dsymResolved = [];
+    }
+    const signature = `SIGSEGV@${APP_FRAME}`;
+    expect(ticket(h.sqlite, id)).toMatchObject({ signature, crash_alert_pending_since: null });
+    expect(iosAlerts(h.sqlite).map((a) => [a.event_type, JSON.parse(a.payload_json).payload.signature]))
+      .toEqual([["crash:new_group", signature]]);
+  });
+
+  it("announces a new group once when a later crash of it is decided first", async () => {
+    const h = iosEnvironment();
+    const signature = `SIGSEGV@${APP_FRAME}`;
+    const insert = (id: string, createdAt: number, sig: string) => h.sqlite.prepare(
+      `INSERT INTO feedback_tickets (id, app_id, kind, message, signature, version_code, metadata_json,
+         created_at, updated_at, crash_alert_pending_since)
+       VALUES (?, 'ios', 'crash', 'Crash: SIGSEGV', ?, 14000004, '{}', ?, ?, ?)`,
+    ).run(id, sig, createdAt, createdAt, createdAt);
+    const now = Date.now();
+    // The first crash is still symbolicating (raw group) when the second is decided.
+    insert("first", now - 2_000, "SIGSEGV@");
+    insert("second", now - 1_000, signature);
+    await decideCrashAlert(h.env, "second");
+    h.sqlite.prepare("UPDATE feedback_tickets SET signature = ? WHERE id = 'first'").run(signature);
+    await decideCrashAlert(h.env, "first");
+    expect(iosAlerts(h.sqlite).map((a) => a.event_type)).toEqual(["crash:new_group"]);
+  });
 });
