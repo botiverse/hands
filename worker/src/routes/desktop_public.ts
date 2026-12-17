@@ -33,6 +33,7 @@ import {
   bumpReleaseMetric,
   generateSignedR2Url,
   matchesScope,
+  releaseAssetUrl,
 } from "./public_v2";
 
 type PublicContext = Context<{ Bindings: Env }>;
@@ -49,6 +50,7 @@ interface DesktopCandidate {
 }
 
 interface DesktopAssetRow {
+  id: string;
   artifact_kind: string;
   filetype: string;
   r2_key: string;
@@ -150,7 +152,7 @@ export async function handlePublicDesktopUpdate(c: PublicContext) {
     // Only assets sealed by the direct upload protocol: their bytes were verified
     // against the declared digest, and a manifest also against the stored files.
     // Metadata alone is caller-supplied and proves nothing.
-    `SELECT ba.artifact_kind, ba.filetype, ba.r2_key, ba.file_hash, ba.size_bytes
+    `SELECT ba.id, ba.artifact_kind, ba.filetype, ba.r2_key, ba.file_hash, ba.size_bytes
        FROM build_assets ba
        JOIN build_asset_ingest_attempt i
          ON i.asset_id = ba.id AND i.state = 'ready' AND i.committed_final_key = ba.r2_key
@@ -170,8 +172,9 @@ export async function handlePublicDesktopUpdate(c: PublicContext) {
 
   const ttl = Number(c.env.SIGNED_URL_TTL_SECONDS ?? "3600");
   const origin = requestOrigin(c);
+  // Release-bound URLs that do not expire: a client may hold this answer and download later.
   const signed = async (asset: DesktopAssetRow) => ({
-    url: await generateSignedR2Url(c.env, asset.r2_key, ttl, origin),
+    url: releaseAssetUrl(origin, app.slug, winner.id, asset.id),
     sha256: asset.file_hash,
     size: Number(asset.size_bytes),
   });

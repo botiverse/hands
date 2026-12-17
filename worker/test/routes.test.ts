@@ -7123,6 +7123,38 @@ describe("quiver public API v2 — scope resolution", () => {
     } as any;
   }
 
+  /** Fetch a download_url through the route that serves it (`/dl/.../assets/:id` or `/public/r2`). */
+  async function fetchDownloadUrl(env: MockEnv, downloadUrl: string): Promise<Response> {
+    const { handlePublicR2Download, handleReleaseAssetDownload } = await import("../src/routes/public_v2");
+    const url = new URL(downloadUrl);
+    const asset = /^\/dl\/([^/]+)\/releases\/([^/]+)\/assets\/([^/]+)$/.exec(url.pathname);
+    if (asset) {
+      const params: Record<string, string> = {
+        slug: decodeURIComponent(asset[1] ?? ""),
+        releaseId: decodeURIComponent(asset[2] ?? ""),
+        assetId: decodeURIComponent(asset[3] ?? ""),
+      };
+      return handleReleaseAssetDownload({
+        env,
+        req: {
+          method: "GET",
+          url: downloadUrl,
+          param: (name: string) => params[name] ?? "",
+          query: () => undefined,
+          header: () => undefined,
+        },
+        json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
+        executionCtx: { waitUntil: () => undefined },
+      } as any);
+    }
+    return handlePublicR2Download(
+      makePublicDownloadContext(env, decodeURIComponent(url.pathname.replace("/public/r2/", "")), {
+        expires: url.searchParams.get("expires") ?? undefined,
+        sig: url.searchParams.get("sig") ?? undefined,
+      }),
+    );
+  }
+
   /**
    * Follow a release-bound `/dl` download_url through the real route and report the bucket key it
    * serves, so a test asserts the bytes behind the URL, not the URL's spelling.
@@ -10573,8 +10605,8 @@ describe("quiver public API v2 — scope resolution", () => {
       size_bytes: 200,
       target_sha256: "deadbeef",
     });
-    expect(offered.patch.download_url).toContain("patch-10-20.patch");
-    expect(offered.patch.download_url).toContain("&sig=");
+    // Release-bound and unsigned, so a slow or resumed patch download does not expire.
+    expect(offered.patch.download_url).toBe("https://quiver-worker.test/dl/scope-app/releases/rel-delta/assets/asset-patch-small");
 
     // Client on 15 → no patch for that from-version → full only.
     const noPatch = await responseJson<any>(await call("15"));
@@ -10657,7 +10689,7 @@ describe("quiver public API v2 — scope resolution", () => {
     // The installed APK's own patch wins, even over a smaller one; any case of hex.
     const uni = await call({ "X-Hands-Installed-Sha256": UNI });
     expect(uni).toMatchObject({ size_bytes: 200, from_sha256: UNI, target_sha256: "t20" });
-    expect(uni.download_url).toContain("patch-from-uni.patch");
+    expect(uni.download_url).toMatch(/\/assets\/patch-from-uni$/);
     expect(await call({ "X-Hands-Installed-Sha256": ARM.toUpperCase() })).toMatchObject({ size_bytes: 300, from_sha256: ARM });
     expect(await call({}, { installed_sha256: UNI })).toMatchObject({ size_bytes: 200, from_sha256: UNI });
     // An APK no patch was made from: never another APK's patch, only the legacy one.
@@ -10819,26 +10851,18 @@ describe("quiver public API v2 — scope resolution", () => {
     // No header: a shipped SDK that only gunzips gets the gzip patch, never xz.
     const legacy = await call();
     expect(legacy.patch).toMatchObject({ algorithm: "archive-patcher-v1+gzip", size_bytes: 300 });
-    expect(legacy.patch.download_url).toContain("from-10.patch?");
+    expect(legacy.patch.download_url).toMatch(/\/dl\/scope-app\/releases\/[^/]+\/assets\/asset-xz-gzip$/);
 
     // Declares xz and gzip: the smaller xz patch.
     const modern = await call(both);
     expect(modern.patch).toMatchObject({ algorithm: "archive-patcher-v1+xz", size_bytes: 200 });
-    expect(modern.patch.download_url).toContain("from-10.patch.xz");
-    // The xz patch is served by the public download like the gzip one.
-    const { handlePublicR2Download } = await import("../src/routes/public_v2");
+    // The xz patch is served through its release-bound URL like the gzip one.
     env.APK_BUCKET = {
       get: async (requestedKey: string) => requestedKey === "apps/app-scope/from-10.patch.xz"
         ? { body: new Blob(["xz"]).stream(), httpEtag: '"xz"', writeHttpMetadata: () => undefined }
         : null,
     };
-    const xzUrl = new URL(modern.patch.download_url);
-    const xzDownload = await handlePublicR2Download(
-      makePublicDownloadContext(env, decodeURIComponent(xzUrl.pathname.replace("/public/r2/", "")), {
-        expires: xzUrl.searchParams.get("expires") ?? undefined,
-        sig: xzUrl.searchParams.get("sig") ?? undefined,
-      }),
-    );
+    const xzDownload = await fetchDownloadUrl(env, modern.patch.download_url);
     expect(xzDownload.status).toBe(200);
     expect(xzDownload.headers.get("content-disposition")).toContain(".patch.xz");
     expect(await xzDownload.text()).toBe("xz");
@@ -10876,13 +10900,7 @@ describe("quiver public API v2 — scope resolution", () => {
         ? { body: new Blob(["zp"]).stream(), httpEtag: '"zp"', writeHttpMetadata: () => undefined }
         : null,
     };
-    const zUrl = new URL(sdk016.patch.download_url);
-    const zDownload = await handlePublicR2Download(
-      makePublicDownloadContext(env, decodeURIComponent(zUrl.pathname.replace("/public/r2/", "")), {
-        expires: zUrl.searchParams.get("expires") ?? undefined,
-        sig: zUrl.searchParams.get("sig") ?? undefined,
-      }),
-    );
+    const zDownload = await fetchDownloadUrl(env, sdk016.patch.download_url);
     expect(zDownload.status).toBe(200);
     expect(await zDownload.text()).toBe("zp");
     await env.DB.prepare("DELETE FROM build_assets WHERE id = 'asset-xz-zucchini'").run();
@@ -10989,7 +11007,10 @@ describe("quiver public API v2 — scope resolution", () => {
       }),
     );
     const body = await responseJson<any>(check);
-    const url = new URL(body.patch.download_url);
+    // The offer itself now carries the release-bound URL; /public/r2 still serves patches for
+    // URLs signed before that, so sign one directly.
+    expect(body.patch.download_url).toMatch(/\/assets\/asset-delta-download$/);
+    const url = new URL(await generateSignedR2Url(env as any, key, 3600, "https://quiver-worker.test"));
     const requestUrl = (downloadUrl: URL) => handlePublicR2Download(
       makePublicDownloadContext(
         env,
@@ -15742,6 +15763,44 @@ describe("quiver public API v2 — scope resolution", () => {
     await seedAsset(env, "build-abi", "asset-abi", { arch: "armeabi-v7a", filetype: "apk" });
     expect(await dlServedKey(env, "https://quiver-worker.test/dl/scope-app/releases/rel-abi/android-armeabi-v7a"))
       .toEqual({ status: 200, key: "apps/app-scope/asset-abi.apk" });
+  });
+
+  it("release asset route serves only public files of a release /dl serves", async () => {
+    const env = makeEnv();
+    await seedRelease(env, "rel-assets", "build-assets", [["full", "all"]], { versionCode: 11 });
+    await seedAsset(env, "build-assets", "asset-apk-route", { arch: "arm64-v8a" });
+    await seedAsset(env, "build-assets", "asset-patch-route", { arch: "arm64-v8a", artifactKind: "delta-patch", filetype: "patch" });
+    await seedAsset(env, "build-assets", "asset-symbols-route", { artifactKind: "native-symbols", filetype: "zip" });
+    await seedAsset(env, "build-assets", "asset-patch-zip", { artifactKind: "delta-patch", filetype: "zip" });
+    await seedRelease(env, "rel-other", "build-other", [["full", "all"]], { versionCode: 12, versionName: "1.0.12" });
+    const served: string[] = [];
+    env.APK_BUCKET = {
+      head: async () => ({}),
+      get: async (key: string) => {
+        served.push(key);
+        return { body: new Blob(["x"]).stream(), httpEtag: '"x"', writeHttpMetadata: () => undefined };
+      },
+    };
+    const url = (release: string, asset: string) => `https://quiver-worker.test/dl/scope-app/releases/${release}/assets/${asset}`;
+    const status = async (release: string, asset: string) => (await fetchDownloadUrl(env, url(release, asset))).status;
+
+    expect(await status("rel-assets", "asset-apk-route")).toBe(200);
+    expect(await status("rel-assets", "asset-patch-route")).toBe(200);
+    expect(served).toEqual(["apps/app-scope/asset-apk-route.apk", "apps/app-scope/asset-patch-route.apk"]);
+    // Support files and patch rows with another filetype stay private.
+    expect(await status("rel-assets", "asset-symbols-route")).toBe(404);
+    expect(await status("rel-assets", "asset-patch-zip")).toBe(404);
+    // An asset is only reachable through its own build's release.
+    expect(await status("rel-other", "asset-apk-route")).toBe(404);
+    // Superseded keeps working; hidden, draft or QA does not.
+    await env.DB.prepare("UPDATE releases SET status = 'superseded' WHERE id = 'rel-assets'").run();
+    expect(await status("rel-assets", "asset-apk-route")).toBe(200);
+    await env.DB.prepare("UPDATE releases SET hidden = 1 WHERE id = 'rel-assets'").run();
+    expect(await status("rel-assets", "asset-apk-route")).toBe(404);
+    await env.DB.prepare("UPDATE releases SET hidden = 0, status = 'draft' WHERE id = 'rel-assets'").run();
+    expect(await status("rel-assets", "asset-apk-route")).toBe(404);
+    await env.DB.prepare("UPDATE releases SET status = 'active', release_type = 'qa' WHERE id = 'rel-assets'").run();
+    expect(await status("rel-assets", "asset-apk-route")).toBe(404);
   });
 
   it("updates/check falls back to a generic APK when the client reports an ABI", async () => {

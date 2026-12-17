@@ -7,7 +7,7 @@ import {
   selectBestAsset,
 } from "../lib/release_resolver";
 import { resolvePublicChannelSlug } from "../lib/public_channel";
-import { generateSignedR2Url } from "./public_v2";
+import { releaseAssetUrl } from "./public_v2";
 
 type InstallerContext = Context<{ Bindings: Env; Variables: InstallerVariables }>;
 
@@ -358,9 +358,9 @@ export async function handleInstallerManifest(c: InstallerContext) {
   const ttlSeconds = Math.min(2 * 60 * 60, Math.max(60,
     Number(c.env.SIGNED_URL_TTL_SECONDS || "3600")));
   const expiresAt = Date.now() + ttlSeconds * 1000;
-  const downloadUrl = await generateSignedR2Url(
-    c.env, offer.asset.r2_key, ttlSeconds, new URL(c.req.url).origin,
-  );
+  // Release-bound and non-expiring: an install queued behind other downloads must not fail.
+  // expires_at stays in the schema; it now only says when to refresh the manifest.
+  const downloadUrl = releaseAssetUrl(new URL(c.req.url).origin, app.slug, offer.releaseId, offer.asset.id);
   return c.json({
     schema: "hands-installer-manifest.v1",
     app: {

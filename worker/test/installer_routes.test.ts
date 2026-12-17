@@ -9,6 +9,7 @@ import {
   sha256Hex,
   type InstallerVariables,
 } from "../src/lib/installer_auth";
+import { handleReleaseAssetDownload } from "../src/routes/public_v2";
 import { handleInstallerToken } from "../src/routes/installer_auth";
 import { authMiddleware } from "../src/middleware/auth";
 import {
@@ -115,6 +116,7 @@ async function fetchWorker(env: Env, path: string, init?: RequestInit) {
   app.get("/api/installer/v1/catalog", handleInstallerCatalog);
   app.put("/api/installer/v1/subscriptions/:appId/:channel", handlePutInstallerSubscription);
   app.get("/api/installer/v1/apps/:appId/channels/:channel/manifest", handleInstallerManifest);
+  app.get("/dl/:slug/releases/:releaseId/assets/:assetId", handleReleaseAssetDownload);
   return app.fetch(new Request(`https://hands.test${path}`, init), env, context);
 }
 
@@ -347,6 +349,28 @@ describe("Hands Installer routes", () => {
         ]],
       },
     });
+  });
+
+  it("hands the installer a release-bound download URL that does not expire", async () => {
+    const session = await issueConsumerSession(sqlite, env);
+    seedOffer(sqlite);
+    const headers = { authorization: `Bearer ${session.access_token}` };
+    const manifest = await fetchWorker(
+      env, "/api/installer/v1/apps/app-1/channels/main/manifest", { headers },
+    );
+    expect(manifest.status).toBe(200);
+    const body = await manifest.json() as any;
+    expect(body.asset.download_url).toBe("https://hands.test/dl/app-one/releases/release-1/assets/asset-1");
+    // The URL resolves through the public route without the installer's token.
+    const bucketEnv = {
+      ...env,
+      APK_BUCKET: {
+        head: async () => ({}),
+        get: async (key: string) => ({ body: new Blob([key]).stream(), httpEtag: '"e"', writeHttpMetadata: () => undefined }),
+      },
+    } as unknown as Env;
+    const download = await fetchWorker(bucketEnv, "/dl/app-one/releases/release-1/assets/asset-1");
+    expect(download.status).toBe(200);
   });
 
   it("resolves the `latest` channel alias to main, and a real `latest` channel wins", async () => {

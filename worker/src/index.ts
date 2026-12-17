@@ -95,6 +95,7 @@ import {
 } from "./routes/public";
 import {
   handlePublicR2Download,
+  handleReleaseAssetDownload,
   handleInternalR2Download,
   handlePublicCliBinaryVersions,
   handlePublicV2Latest,
@@ -934,6 +935,8 @@ bindApp("get", "/public/r2/:key", handlePublicR2Download);
 bindApp("get", "/internal/r2/:key", handleInternalR2Download);
 bindApp("get", "/electron/:slug/:channel/:file", handleElectronGenericAsset);
 bindApp("get", "/velopack/:slug/:channel/:file", handleVelopackAsset);
+// One stored file of a release (delta patches, desktop manifests/archives, installer downloads).
+bindApp("get", "/dl/:slug/releases/:releaseId/assets/:assetId", handleReleaseAssetDownload);
 bindApp("get", "/dl/:slug/releases/:releaseId/:file", handleExternalReleaseDl);
 bindApp("get", "/dl/:slug/:channel/install.sh", handleCliInstaller);
 bindApp("get", "/dl/:slug/:channel/install.ps1", handlePowerShellInstaller);
