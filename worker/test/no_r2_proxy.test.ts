@@ -29,6 +29,7 @@ const ALLOWED: Record<string, string> = {
   "routes/builds.ts:handleDownloadBuildAsset": "fallback when R2 signing is not configured",
   "routes/public_v2.ts:handleInternalR2Download": "fallback when R2 signing is not configured",
   "routes/public_v2.ts:handlePublicR2Download": "fallback when R2 signing is not configured",
+  "routes/public_v2.ts:handleReleaseAssetDownload": "fallback when R2 signing is not configured",
   "routes/public_v2.ts:serveSignedDesktopFile": "fallback when R2 signing is not configured",
   "routes/feedback.ts:handleDownloadFeedbackAttachment": "fallback when R2 signing is not configured",
   "routes/reporter_feedback.ts:handleDownloadReporterAttachment": "fallback when R2 signing is not configured",

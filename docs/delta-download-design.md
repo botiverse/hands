@@ -62,7 +62,7 @@ stays the fallback, always present). When the client sends `current_version_code
 "patch": {
   "from_version_code": 1020100,
   "algorithm": "archive-patcher-v1+gzip",
-  "download_url": "<signed R2 url>",
+  "download_url": "https://hands.build/dl/{slug}/releases/{releaseId}/assets/{assetId}",
   "size_bytes": 3145728,
   "target_sha256": "<sha256 of the reconstructed APK>"
 }
@@ -76,7 +76,7 @@ old SDKs (they ignore the new field).
 `UpdateChecker`, when the response carries `patch`:
 1. Locate the installed base APK: `context.applicationInfo.sourceDir` (the
    currently-running APK — this *is* the `from_version_code` artifact).
-2. Download the patch (signed URL) to app storage.
+2. Download the patch (release-bound URL, redirected at request time) to app storage.
 3. Gunzip the patch, then call
    `FileByFileV1DeltaApplier().applyDelta(oldApk, patchStream, newApkOut)`.
 4. **Verify** the reconstructed APK: sha256 == `target_sha256` **and** its

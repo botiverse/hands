@@ -20,8 +20,9 @@
 
 import type { Context } from "hono";
 import { findHostedAsset, parseFile } from "./external_dl";
+import { PUBLIC_RELEASE_PREDICATE } from "../lib/public_downloads";
 import { requestOrigin } from "../lib/origin";
-import { downloadLocation, redirectToDownload, waitUntilOf } from "../lib/downloads";
+import { downloadLocation, redirectTo, redirectToDownload, waitUntilOf } from "../lib/downloads";
 import { parseReleaseNotes, resolveReleaseNote, type ReleaseNotes } from "../lib/release_notes";
 import { isFeatureEnabled } from "../lib/feature_flags";
 import {
@@ -767,6 +768,8 @@ export async function handlePublicV2UpdateCheck(c: Context<{ Bindings: Env }>) {
     currentVersionCode > 0
       ? await findDeltaPatch(c, {
           buildId: latest.build.id,
+          appSlug: latest.app.slug,
+          releaseId: latest.scoped?.release_id ?? null,
           fromVersionCode: currentVersionCode,
           // The patch must rebuild the APK actually offered. A client that sends
           // no arch still gets an ABI-specific APK when that is all the build
@@ -1254,6 +1257,8 @@ function normalizedPatchArch(arch: string | null | undefined): string | null {
 }
 
 export interface DeltaPatchCandidate {
+  /** build_assets.id; addresses the patch through the release-bound assets route. */
+  id?: string;
   r2_key: string;
   size_bytes: number;
   arch: string | null;
@@ -1315,6 +1320,8 @@ async function findDeltaPatch(
   c: Context<{ Bindings: Env }>,
   args: {
     buildId: string;
+    appSlug: string;
+    releaseId: string | null;
     fromVersionCode: number;
     arch: string | null;
     fullSizeBytes: number;
@@ -1359,7 +1366,7 @@ async function findDeltaPatch(
   if (args.algorithms.size === 0) return null;
 
   const rows = (await c.env.DB.prepare(
-    `SELECT r2_key, size_bytes, arch,
+    `SELECT id, r2_key, size_bytes, arch,
             json_extract(metadata_json, '$.algorithm') AS algorithm,
             json_extract(metadata_json, '$.target_sha256') AS target_sha256,
             lower(json_extract(metadata_json, '$.from_sha256')) AS from_sha256,
@@ -1381,7 +1388,10 @@ async function findDeltaPatch(
   return {
     from_version_code: args.fromVersionCode,
     algorithm: row.algorithm ?? "archive-patcher-v1",
-    download_url: await generateSignedR2Url(c.env, row.r2_key, args.ttl, args.origin),
+    // Release-bound and non-expiring, like the full asset; signed only without a release id.
+    download_url: row.id && args.releaseId
+      ? releaseAssetUrl(args.origin, args.appSlug, args.releaseId, row.id)
+      : await generateSignedR2Url(c.env, row.r2_key, args.ttl, args.origin),
     size_bytes: row.size_bytes,
     target_sha256: row.target_sha256,
     from_sha256: row.from_sha256,
@@ -1823,6 +1833,94 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
   const object = await c.env.APK_BUCKET.get(key);
   if (!object) return c.json({ error: "object not found", code: "object_not_found" }, 404);
 
+  const headers = new Headers();
+  object.writeHttpMetadata(headers);
+  headers.set("etag", object.httpEtag);
+  headers.set("cache-control", "private, max-age=0, no-store");
+  headers.set("content-type", contentTypeForAsset(asset.filetype));
+  headers.set("content-length", String(asset.size_bytes));
+  headers.set("content-disposition", contentDisposition);
+  return new Response(object.body, { headers });
+}
+
+/**
+ * The release-bound URL of one stored file of a release's build:
+ * `/dl/{slug}/releases/{releaseId}/assets/{assetId}`. It never expires: handleReleaseAssetDownload
+ * decides at request time where the bytes come from (the CDN copy or a fresh signed R2 URL),
+ * so a client may queue it or retry it hours later. Used for files `/dl/.../{target}` cannot
+ * address: delta patches, desktop update manifests and archives, and installer downloads.
+ */
+export function releaseAssetUrl(origin: string, appSlug: string, releaseId: string, assetId: string): string {
+  return `${origin}/dl/${encodeURIComponent(appSlug)}/releases/${encodeURIComponent(releaseId)}/assets/${encodeURIComponent(assetId)}`;
+}
+
+/**
+ * GET /dl/:slug/releases/:releaseId/assets/:assetId — one file of a release `/dl` serves by id
+ * (PUBLIC_RELEASE_PREDICATE: active, or superseded and neither hidden nor QA; never a QA
+ * build or release, as on `/public/r2`), limited to the kinds `/public/r2` serves for releases: installables, desktop manifests and archives, and
+ * delta patches. Answers with a redirect made now, so the URL itself never expires.
+ */
+export async function handleReleaseAssetDownload(c: Context<{ Bindings: Env }>) {
+  const slug = c.req.param("slug") ?? "";
+  const releaseId = c.req.param("releaseId") ?? "";
+  const assetId = c.req.param("assetId") ?? "";
+  if (!slug || !releaseId || !assetId) return c.json({ error: "invalid download parameters" }, 400);
+  const asset = await c.env.DB.prepare(
+    `SELECT ba.r2_key, ba.filetype, ba.size_bytes, ba.variant, ba.file_hash,
+            b.version_name, b.version_code, a.slug AS app_slug, ch.slug AS channel_slug
+       FROM releases r
+       JOIN apps a ON a.id = r.app_id
+       JOIN builds b ON b.id = r.build_id
+       JOIN build_assets ba ON ba.build_id = b.id
+       LEFT JOIN channels ch ON ch.id = r.channel_id
+      WHERE a.slug = ?1 AND r.id = ?2 AND ba.id = ?3
+        AND ${PUBLIC_RELEASE_PREDICATE}
+        AND b.product_type != 'ios-simulator-qa' AND b.release_type != 'qa'
+        AND r.product_type != 'ios-simulator-qa' AND r.release_type != 'qa'
+        AND (
+          ba.artifact_kind IN ('installable', 'desktop-manifest', 'desktop-archive')
+          OR (ba.artifact_kind = 'delta-patch' AND ba.filetype IN ('patch', 'patch.xz', 'zpatch.xz'))
+        )
+      LIMIT 1`,
+  )
+    .bind(slug, releaseId, assetId)
+    .first<{
+      r2_key: string;
+      filetype: string;
+      size_bytes: number;
+      variant: string | null;
+      file_hash: string | null;
+      version_name: string;
+      version_code: number;
+      app_slug: string;
+      channel_slug: string | null;
+    }>();
+  if (!asset) return c.json({ error: "asset not found", code: "object_not_found" }, 404);
+
+  const contentDisposition = contentDispositionForAsset(asset);
+  const method = c.req.method === "HEAD" ? "HEAD" : "GET";
+  const location = await downloadLocation(
+    { env: c.env, method, waitUntil: waitUntilOf(c) },
+    {
+      key: asset.r2_key,
+      filetype: asset.filetype,
+      contentDisposition,
+      size: asset.size_bytes,
+      sha256: asset.file_hash,
+    },
+    asset.channel_slug !== null
+      ? { audience: "release", surface: "dl", releases: [{ appSlug: asset.app_slug, channelSlug: asset.channel_slug }] }
+      : { audience: "private" },
+  );
+  if (location?.via === "cdn") return redirectTo(location.url);
+  if (location) {
+    const objectHead = await c.env.APK_BUCKET.head(asset.r2_key);
+    if (!objectHead) return c.json({ error: "object not found", code: "object_not_found" }, 404);
+    return redirectTo(location.url);
+  }
+
+  const object = await c.env.APK_BUCKET.get(asset.r2_key);
+  if (!object) return c.json({ error: "object not found", code: "object_not_found" }, 404);
   const headers = new Headers();
   object.writeHttpMetadata(headers);
   headers.set("etag", object.httpEtag);

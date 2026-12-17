@@ -13,7 +13,7 @@ import { handleCreateRelease } from "../src/routes/releases";
 import { handleCreateApp, handleUpdateApp } from "../src/routes/apps";
 import { handleDesktopFilesComplete, handleDesktopFilesMissing } from "../src/routes/desktop_files";
 import { handlePublicDesktopFile, handlePublicDesktopUpdate } from "../src/routes/desktop_public";
-import { handlePublicR2Download } from "../src/routes/public_v2";
+import { handlePublicR2Download, handleReleaseAssetDownload } from "../src/routes/public_v2";
 import { validateDesktopManifest } from "../src/lib/desktop_manifest";
 import { rolloutBucket } from "../src/lib/release_resolver";
 
@@ -157,6 +157,7 @@ describe("desktop apps", () => {
     app.get("/public/v2/apps/:slug/desktop/update", handlePublicDesktopUpdate as any);
     app.get("/public/v2/apps/:slug/files/:sha256", handlePublicDesktopFile as any);
     app.get("/public/r2/:key", handlePublicR2Download as any);
+    app.get("/dl/:slug/releases/:releaseId/assets/:assetId", handleReleaseAssetDownload as any);
   });
 
   const executionCtx = { waitUntil: () => {}, passThroughOnException: () => {}, props: {} } as any;
@@ -606,7 +607,7 @@ describe("desktop apps", () => {
   });
 
   describe("public update endpoint", () => {
-    it("offers a newer release with signed manifest, archive and installer URLs", async () => {
+    it("offers a newer release with non-expiring manifest, archive and installer URLs", async () => {
       publishRelease({ id: "r1", versionCode: 100 });
       const res = await check("target=darwin-arm64&channel=main&current_version_code=50");
       expect(res.status).toBe(200);
@@ -619,11 +620,16 @@ describe("desktop apps", () => {
         installer: { sha256: "c".repeat(64), size: 30, filetype: "dmg" },
       });
       expect(body.release.notes_url).toBe("https://hands.test/apps/raft-desktop/v/1.0.100");
-      expect(body.manifest.url).toMatch(/^https:\/\/hands\.test\/public\/r2\/.+\?expires=\d+&sig=[0-9a-f]+$/);
-      // The signed URL resolves: /public/r2 accepts the desktop artifact kinds.
-      bucket.objects.set("k/build-r1/manifest.json", new TextEncoder().encode("{}"));
-      const download = await app.request(body.manifest.url, {}, env);
-      expect(download.status).toBe(302);
+      // Release-bound URLs with no signature: a client holding this answer can download later.
+      expect(body.manifest.url).toBe("https://hands.test/dl/raft-desktop/releases/r1/assets/build-r1-manifest");
+      for (const key of ["manifest.json", "app.zip", "app.dmg"]) {
+        bucket.objects.set(`k/build-r1/${key}`, new TextEncoder().encode(key));
+      }
+      for (const url of [body.manifest.url, body.full_archive.url, body.installer.url]) {
+        expect(url).not.toContain("sig=");
+        const download = await app.request(url, {}, env);
+        expect(download.status).toBe(302);
+      }
     });
 
     it("ignores assets that were not sealed by the direct upload protocol", async () => {
