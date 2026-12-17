@@ -1878,8 +1878,12 @@ export async function handleReleaseAssetDownload(c: Context<{ Bindings: Env }>) 
         AND b.product_type != 'ios-simulator-qa' AND b.release_type != 'qa'
         AND r.product_type != 'ios-simulator-qa' AND r.release_type != 'qa'
         AND (
-          ba.artifact_kind IN ('installable', 'desktop-manifest', 'desktop-archive')
+          ba.artifact_kind = 'installable'
           OR (ba.artifact_kind = 'delta-patch' AND ba.filetype IN ('patch', 'patch.xz', 'zpatch.xz'))
+          -- Desktop files only once sealed by the direct upload protocol, as /desktop/update offers them.
+          OR (ba.artifact_kind IN ('desktop-manifest', 'desktop-archive') AND EXISTS (
+            SELECT 1 FROM build_asset_ingest_attempt i
+             WHERE i.asset_id = ba.id AND i.state = 'ready' AND i.committed_final_key = ba.r2_key))
         )
       LIMIT 1`,
   )

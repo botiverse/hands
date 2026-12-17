@@ -632,6 +632,13 @@ describe("desktop apps", () => {
       }
     });
 
+    it("does not serve unsealed desktop files through the release asset route", async () => {
+      publishRelease({ id: "r-unsealed", versionCode: 100, sealed: false });
+      bucket.objects.set("k/build-r-unsealed/manifest.json", new TextEncoder().encode("{}"));
+      const res = await app.request("https://hands.test/dl/raft-desktop/releases/r-unsealed/assets/build-r-unsealed-manifest", {}, env);
+      expect(res.status).toBe(404);
+    });
+
     it("ignores assets that were not sealed by the direct upload protocol", async () => {
       // Metadata claiming upload_state=ready is caller-supplied; only a sealed ingest counts.
       publishRelease({ id: "r-unsealed", versionCode: 100, sealed: false });
