@@ -18,7 +18,7 @@ let containerRequests: Request[] = [];
 /** Answer a URL-download request like a container that predates it (empty body: 400). */
 let containerIgnoresUrl = false;
 /** What /symbolicate-dsym resolves, by frame index; empty answers no frames. */
-let dsymResolved: Array<{ index: number; resolved?: string; error?: string }> = [];
+let dsymResolved: Array<{ index: number; resolved?: string; function?: string; error?: string }> = [];
 const RETRACED = "Stack trace:\njava.lang.IllegalStateException: LayoutNode should be attached to an owner\n\tat androidx.compose.ui.node.LayoutNodeKt.requireOwner(LayoutNode.kt:1)\n\tat build.raft.app.Feed.scroll(Feed.kt:9)\n";
 
 vi.mock("@cloudflare/containers", () => ({
@@ -36,7 +36,7 @@ vi.mock("@cloudflare/containers", () => ({
   }),
 }));
 
-const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, sweepStuckSymbolication, decideCrashAlert, firstSymbolicatedAppFrame } = await import("../src/routes/feedback");
+const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, sweepStuckSymbolication, decideCrashAlert, firstSymbolicatedAppFrame, dsymLookupOffset } = await import("../src/routes/feedback");
 
 const MIGRATION_DIR = fileURLToPath(new URL("../../migrations/sql/", import.meta.url));
 
@@ -713,12 +713,74 @@ describe("iOS native crashes are grouped by their first symbolicated app frame",
     expect(firstSymbolicatedAppFrame([{ image: "Hands", resolved: "x (y.c:1)" }])).toBeNull();
   });
 
+  // As the container resolves a real unhandled Kotlin exception.
+  const KOTLIN_HANDLER_FRAMES = [
+    { image: "Hands", resolved: "HandsHandleSignal (/src/HandsCrashReporter.m:531)" },
+    { image: "libsystem_c.dylib", resolved: undefined },
+    { image: "iosApp", resolved: "(anonymous namespace)::terminateWithUnhandledException(ObjHeader*)::$_0::operator()() const (??:0)" },
+    { image: "iosApp", resolved: "void (anonymous namespace)::$_0::operator()<(anonymous namespace)::terminateWithUnhandledException(ObjHeader*)::$_0>((anonymous namespace)::terminateWithUnhandledException(ObjHeader*)::$_0) (??:0)" },
+    { image: "iosApp", resolved: "(anonymous namespace)::terminateWithUnhandledException(ObjHeader*) (??:0)" },
+    { image: "iosApp", resolved: "(anonymous namespace)::TerminateHandler::kotlinHandler() (??:0)" },
+    { image: "libc++abi.dylib", resolved: undefined },
+  ];
+  const KOTLIN_THROW_FRAMES = [
+    { image: "iosApp", resolved: "ExceptionObjHolder::Throw(ObjHeader*) (??:0)" },
+    { image: "iosApp", resolved: "ThrowException (??:0)" },
+  ];
+
+  it("passes over Kotlin's unhandled-exception frames for the frame that threw", () => {
+    const thrower = "kfun:androidx.compose.ui.scene.BaseComposeScene#measureAndLayout(){}-impl";
+    expect(firstSymbolicatedAppFrame([
+      ...KOTLIN_HANDLER_FRAMES,
+      ...KOTLIN_THROW_FRAMES,
+      { image: "iosApp", resolved: `${thrower} (/src/BaseComposeScene.skiko.kt:160)` },
+      { image: "iosApp", resolved: "main (/src/iOSApp.swift:0)" },
+    ])).toBe(thrower);
+  });
+
+  it("groups by the enclosing function, not a helper inlined into it", () => {
+    const trace = "kfun:androidx.compose.ui.util#trace(){} (/src/Trace.kt:30)";
+    expect(firstSymbolicatedAppFrame([
+      ...KOTLIN_THROW_FRAMES,
+      { image: "iosApp", resolved: trace, function: "kfun:a.SurfaceMetalRedrawer.draw#internal" },
+    ])).toBe("kfun:a.SurfaceMetalRedrawer.draw#internal");
+    expect(firstSymbolicatedAppFrame([{ image: "iosApp", resolved: trace }])).toBe("kfun:androidx.compose.ui.util#trace(){}");
+  });
+
+  it("names the unhandled exception when only the entry point is left", () => {
+    expect(firstSymbolicatedAppFrame([
+      ...KOTLIN_HANDLER_FRAMES,
+      { image: "UIKitCore", resolved: undefined },
+      { image: "iosApp", resolved: "main (/src/iOSApp.swift:0)" },
+    ])).toBe("(anonymous namespace)::terminateWithUnhandledException(ObjHeader*)::$_0::operator()() const");
+    // Without Kotlin frames, main is an ordinary app frame; an app's own throw helper too.
+    expect(firstSymbolicatedAppFrame([{ image: "iosApp", resolved: "main (/src/iOSApp.swift:0)" }])).toBe("main");
+    expect(firstSymbolicatedAppFrame([{ image: "iosApp", resolved: "kfun:a.B#ThrowException(){} (B.kt:1)" }])).toBe("kfun:a.B#ThrowException(){}");
+  });
+
+  it("looks return addresses up at the call, and the interrupted frame at its exact address", async () => {
+    const h = iosEnvironment();
+    retraceGate = Promise.resolve();
+    containerRequests = [];
+    await submitIosSignalWithFrames(h, "198.51.100.21");
+    await Promise.all(h.pending);
+    const request = containerRequests.find((r) => new URL(r.url).pathname === "/symbolicate-dsym")!;
+    expect(JSON.parse(request.headers.get("x-quiver-frames")!)).toEqual([
+      { index: 0, offset: "0xfff", image: "Hands" },
+      { index: 1, offset: "0x1fff", image: "iosApp" },
+      { index: 2, offset: "0x3000", image: "iosApp" },
+    ]);
+    // An NSException carries only return addresses; an image's first byte has nothing before it.
+    expect(dsymLookupOffset(0x3000n, 2, false)).toBe(0x2fffn);
+    expect(dsymLookupOffset(0n, 3, true)).toBe(0n);
+  });
+
   it("regroups the ticket before the alert, so the alert names the function", async () => {
     const h = iosEnvironment();
     retraceGate = Promise.resolve();
     dsymResolved = [
       { index: 0, resolved: "hands_signal_handler (handler.c:10)" },
-      { index: 1, resolved: `${APP_FRAME} (/src/WebMediaSilencerIos.kt:34)` },
+      { index: 1, resolved: "kfun:a.util#inlined(){} (/src/Util.kt:3)", function: APP_FRAME },
       { index: 2, resolved: "kfun:other (Other.kt:1)" },
     ];
     try {
