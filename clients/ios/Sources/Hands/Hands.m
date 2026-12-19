@@ -70,6 +70,12 @@ static HandsConfig *gHandsConfig = nil;
     [HandsCrashReporter uploadPendingAfterDelay:delay];
 }
 
++ (void)recordUnhandledExceptionWithType:(NSString *)type
+                                 message:(NSString *)message
+                          stackAddresses:(NSArray<NSNumber *> *)stackAddresses {
+    [HandsCrashReporter recordUnhandledExceptionWithType:type message:message stackAddresses:stackAddresses];
+}
+
 + (void)reportDevice {
     HandsConfig *config = gHandsConfig;
     if (!config) return;

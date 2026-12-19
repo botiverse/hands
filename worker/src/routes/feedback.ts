@@ -1382,10 +1382,35 @@ export function firstSymbolicatedAppFrame(
   return unhandledException;
 }
 
+/** Kotlin's and Compose's own packages: below an app's code in any stack, never what an app got wrong. */
+const KOTLIN_FRAMEWORK_FRAME = /^kfun:(?:kotlin|kotlinx|androidx|org\.jetbrains)\./;
+/** Constructors and check helpers that throw on behalf of their caller. */
+const KOTLIN_THROW_HELPER_FRAME =
+  /^kfun:(?:kotlin\.|androidx\.collection\.internal#|androidx\.compose\.[\w.]+\.internal#)|#<init>/;
+
+/**
+ * The function to group an unhandled Kotlin exception by, from the stack trace
+ * of the exception itself: the app's own function nearest to the throw, or the
+ * function that threw when the app has none in the trace. Lambdas and inlined
+ * copies count as the function they are in; their numbers change with
+ * unrelated edits. Null when nothing resolved.
+ */
+export function unhandledExceptionFrame(frames: SymbolicatedFrame[]): string | null {
+  let thrower: string | null = null;
+  for (const frame of frames) {
+    const fn = (frame.function ?? (frame.resolved ?? "").replace(/ \([^()]*\)$/, "")).trim();
+    if (!fn.startsWith("kfun:")) continue;
+    if (!KOTLIN_FRAMEWORK_FRAME.test(fn)) return fn.replace(/\$\$inlined\$.*$|\$\d+\b.*$/, "") || fn;
+    if (!KOTLIN_THROW_HELPER_FRAME.test(fn)) thrower ??= fn;
+  }
+  return thrower;
+}
+
 /**
  * Regroup an iOS native crash under its first symbolicated app frame: the SDK
  * can only name the signal ("SIGSEGV@"), which lumps every native crash of an
- * app into one group. Like regroupFromRetrace, the group is settled before
+ * app into one group. A recorded unhandled exception is grouped by its own
+ * stack trace instead. Like regroupFromRetrace, the group is settled before
  * the crash alert is decided.
  */
 export async function regroupFromDsym(
@@ -1393,6 +1418,7 @@ export async function regroupFromDsym(
   appId: string,
   ticketId: string,
   frames: SymbolicatedFrame[],
+  exceptionFrames: SymbolicatedFrame[] = [],
 ) {
   const ticket = await env.DB.prepare(
     `SELECT signature, metadata_json FROM feedback_tickets WHERE app_id = ?1 AND id = ?2`,
@@ -1405,7 +1431,7 @@ export async function regroupFromDsym(
     return;
   }
   if (!isSignalCrash(metadata)) return;
-  const fn = firstSymbolicatedAppFrame(frames);
+  const fn = unhandledExceptionFrame(exceptionFrames) ?? firstSymbolicatedAppFrame(frames);
   if (!fn) return;
   const signal = ticket.signature.split("@")[0] || "UnknownSignal";
   const next = `${signal}@${fn}`.slice(0, 300);
@@ -2294,9 +2320,22 @@ async function reporterAuthorActor(
   return hash ? `reporter:${hash}` : null;
 }
 
+/**
+ * The exception the app recorded right before a runtime aborted it (iOS SDK
+ * recordUnhandledException): crash_unhandled_type, next to the SIGABRT the
+ * signal handler saw.
+ */
+function unhandledExceptionType(metadata: Record<string, unknown>): string | null {
+  const type = metadata["crash_unhandled_type"];
+  return typeof type === "string" && type.trim() ? type.trim() : null;
+}
+
 /** Signature = "<ExceptionClass>@<top app frame>", trimmed and bounded. */
 export function crashSignature(metadata: Record<string, unknown>): string | null {
-  const exc = String(metadata["crash_exception_class"] ?? metadata["exception_class"] ?? "").trim();
+  // The exception behind an abort says more than its signal, SIGABRT.
+  const exc = String(
+    unhandledExceptionType(metadata) ?? metadata["crash_exception_class"] ?? metadata["exception_class"] ?? "",
+  ).trim();
   const frame = String(metadata["crash_top_frame"] ?? metadata["top_frame"] ?? "").trim();
   if (!exc && !frame) return null;
   // Strip source line numbers from the frame so the same crash groups across
@@ -2923,6 +2962,13 @@ export interface DsymFrame {
   address: bigint;
 }
 
+interface DsymLookupFrame {
+  index: number;
+  /** Offset into the image, hex. */
+  offset: string;
+  image: string;
+}
+
 function parseHexBig(v: unknown): bigint | null {
   if (typeof v !== "string" && typeof v !== "number") return null;
   const s = String(v).trim();
@@ -3016,6 +3062,21 @@ export function dsymLookupOffset(offset: bigint, index: number, signalCrash: boo
 }
 
 /**
+ * The same for a stack trace the app's runtime recorded. Kotlin/Native already
+ * steps its addresses back to the call; other runtimes may hand over return
+ * addresses. arm64 instructions are 4 bytes long, so only an address that was
+ * not stepped back is a multiple of 4.
+ */
+export function exceptionLookupOffset(offset: bigint): bigint {
+  return offset > 0n && offset % 4n === 0n ? offset - 1n : offset;
+}
+
+/** Frames the container accepts per request. */
+const DSYM_MAX_FRAMES = 256;
+/** Exception frames follow the crash frames in one request, numbered from here. */
+const EXCEPTION_FRAME_INDEX_BASE = 1000;
+
+/**
  * Resolve iOS crash frames against the build's dSYM asset via the container's
  * llvm-symbolizer endpoint and append the result as an internal comment —
  * mirrors symbolicateNativeCrashTicket. Missing dSYM leaves an
@@ -3029,25 +3090,24 @@ export async function symbolicateDsymCrashTicket(
   images: DsymImage[],
   frames: DsymFrame[],
   signalCrash: boolean,
+  exception: { type: string; frames: DsymFrame[] } | null = null,
 ): Promise<void> {
   try {
     if (versionCode === null || frames.length === 0 || images.length === 0) return;
 
     // Map each frame to its containing image → { index, offset(hex), image }.
-    const containerFrames: Array<{ index: number; offset: string; image: string }> = [];
-    for (const f of frames) {
+    const locate = (f: DsymFrame): DsymLookupFrame[] => {
       const img =
         images.find((i) => f.address >= i.load_address && f.address <= i.end_address) ?? images[0];
-      if (!img) continue;
-      const offset = f.address - img.load_address;
-      if (offset < 0n) continue;
-      containerFrames.push({
-        index: f.index,
-        offset: "0x" + offset.toString(16),
-        image: img.name,
-      });
-    }
+      if (!img || f.address < img.load_address) return [];
+      return [{ index: f.index, offset: "0x" + (f.address - img.load_address).toString(16), image: img.name }];
+    };
+    const containerFrames = frames.flatMap(locate);
     if (containerFrames.length === 0) return;
+    const exceptionFrames = (exception?.frames ?? [])
+      .flatMap(locate)
+      .slice(0, Math.max(0, DSYM_MAX_FRAMES - containerFrames.length))
+      .map((f, i) => ({ ...f, index: EXCEPTION_FRAME_INDEX_BASE + i }));
 
     const dsym = await env.DB.prepare(
       `SELECT ba.r2_key FROM build_assets ba
@@ -3073,10 +3133,16 @@ export async function symbolicateDsymCrashTicket(
     }
 
     // The stack text keeps the offsets as reported; only the lookup moves.
-    const lookupFrames = containerFrames.map((cf) => ({
-      ...cf,
-      offset: "0x" + dsymLookupOffset(BigInt(cf.offset), cf.index, signalCrash).toString(16),
-    }));
+    const lookupFrames = [
+      ...containerFrames.map((cf) => ({
+        ...cf,
+        offset: "0x" + dsymLookupOffset(BigInt(cf.offset), cf.index, signalCrash).toString(16),
+      })),
+      ...exceptionFrames.map((ef) => ({
+        ...ef,
+        offset: "0x" + exceptionLookupOffset(BigInt(ef.offset)).toString(16),
+      })),
+    ];
     const res = await postSymbolsToContainer(env, dsym.r2_key, "/symbolicate-dsym", lookupFrames);
     if (!res) return;
     if (!res.ok) return;
@@ -3087,26 +3153,34 @@ export async function symbolicateDsymCrashTicket(
     if (resolved.length === 0) return;
 
     const byIndex = new Map(resolved.map((f) => [f.index, f]));
-    const lines = containerFrames.map((cf) => {
+    const line = (cf: DsymLookupFrame, position: number) => {
       const r = byIndex.get(cf.index);
       const outcome = r?.resolved ?? (r?.error ? `?? (${r.error})` : "??");
-      return `#${String(cf.index).padStart(2, "0")} ${cf.image} ${cf.offset} — ${outcome}`;
-    });
+      return `#${String(position).padStart(2, "0")} ${cf.image} ${cf.offset} — ${outcome}`;
+    };
+    const lines = [
+      ...(exception && exceptionFrames.length > 0
+        ? [`${exception.type} thrown at:`, ...exceptionFrames.map(line), "", "Crashed thread:"]
+        : []),
+      ...containerFrames.map((cf) => line(cf, cf.index)),
+    ];
     await appendSymbolication(
       env,
       ticketId,
       "ios-dsym",
       "symbolicated",
-      lines.join("\n").slice(0, 20_000),
+      lines.join("\n").slice(0, exceptionFrames.length > 0 ? 40_000 : 20_000),
     );
+    const symbolicated = (cf: DsymLookupFrame): SymbolicatedFrame => {
+      const r = byIndex.get(cf.index);
+      return { image: cf.image, resolved: r?.resolved, function: r?.function };
+    };
     await regroupFromDsym(
       env,
       appId,
       ticketId,
-      containerFrames.map((cf) => {
-        const r = byIndex.get(cf.index);
-        return { image: cf.image, resolved: r?.resolved, function: r?.function };
-      }),
+      containerFrames.map(symbolicated),
+      exceptionFrames.map(symbolicated),
     );
   } catch (err) {
     console.error(
@@ -3323,7 +3397,11 @@ export async function dispatchSymbolication(
     (platform === null || platform === "ios")
   ) {
     ran = true;
-    await symbolicateDsymCrashTicket(env, app.id, ticketId, versionCode, dsymImages, dsymFrames, isSignalCrash(metadata));
+    const exceptionType = unhandledExceptionType(metadata);
+    const exception = exceptionType
+      ? { type: exceptionType, frames: parseCrashFrames(metadata["crash_unhandled_frames"]) }
+      : null;
+    await symbolicateDsymCrashTicket(env, app.id, ticketId, versionCode, dsymImages, dsymFrames, isSignalCrash(metadata), exception);
   } else if (platform === "ios" && logKey) {
     // iOS crash without the SDK's structured frame metadata: report the iOS
     // gap instead of settling on a silent not_applicable.

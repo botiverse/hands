@@ -35,6 +35,11 @@ typedef NSArray<NSString *> *_Nullable (^HandsDiagnosticsProvider)(int64_t crash
 /// returns and attaches it to each crash ticket; the app never zips.
 + (void)setDiagnosticsProvider:(nullable HandsDiagnosticsProvider)provider;
 
+/// See +[Hands recordUnhandledExceptionWithType:message:stackAddresses:].
++ (void)recordUnhandledExceptionWithType:(NSString *)type
+                                 message:(nullable NSString *)message
+                          stackAddresses:(NSArray<NSNumber *> *)stackAddresses;
+
 /// Upload pending crash reports after a delay (off the launch critical
 /// path). Safe to call every launch; no-op when nothing is pending.
 + (void)uploadPendingAfterDelay:(NSTimeInterval)delay;
@@ -57,5 +62,9 @@ FOUNDATION_EXTERN void HandsWriteSignalMetaFile(const char *metaPath, const char
 /// maps to NSNull, which removes the key, so the uploading launch's build is
 /// never stamped onto an older crash (Android #587 behaviour).
 FOUNDATION_EXTERN NSDictionary<NSString *, id> *HandsCrashBuildExtras(NSDictionary *meta);
+
+/// Ticket metadata for the unhandled exception recorded in a sidecar:
+/// crash_unhandled_type / _message / _frames. Empty when there is none.
+FOUNDATION_EXTERN NSDictionary<NSString *, id> *HandsUnhandledExceptionExtras(NSDictionary *meta);
 
 NS_ASSUME_NONNULL_END

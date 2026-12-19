@@ -12,7 +12,7 @@ order: 11
 ## 安装（通过 Git 使用 CocoaPods）
 
 ```ruby
-pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.2.3'
+pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.3.0'
 ```
 
 ## 配置和启动
@@ -52,6 +52,28 @@ Hands.submitFeedback(
 `Hands.install(with:)` 会捕获未处理的 `NSException` 和致命信号，上传为 `kind=crash` 工单，并在控制台按特征分组，无需额外接线。
 
 崩溃工单中的版本、构建号和提交记录来自发生崩溃时的构建，即使报告由后续启动（可能是更新后的构建）上传也是如此。0.2.2 之前的 SDK 存储的报告没有记录构建信息，上传时不会填写版本字段，也不会借用上传它的构建信息。
+
+## 未处理的 Kotlin 异常
+
+Kotlin/Native 代码抛出的异常没有被捕获时，运行时会直接终止进程，崩溃报告里只有 `SIGABRT` 和运行时自己的栈帧。从 0.3.0 起，App 可以先记录这个异常。工单会以该异常为标题，并按异常类型和离抛出位置最近的 App 函数分组：
+
+```kotlin
+@OptIn(ExperimentalNativeApi::class, ExperimentalForeignApi::class)
+setUnhandledExceptionHook { e ->
+    // 最内层的 cause 才是出错的起点。
+    val root = generateSequence(e) { it.cause }.take(16).last()
+    Hands.recordUnhandledExceptionWithType(
+        type = root::class.qualifiedName ?: "kotlin.Throwable",
+        message = root.message,
+        stackAddresses = root.getStackTraceAddresses(),
+    )
+    // 然后照原来的方式终止。
+}
+```
+
+- 在即将终止的线程上、终止之前调用。只有同一线程在 5 秒内终止，异常才会写入报告，所以记录一个 App 没有因此退出的异常也没有影响。
+- 消息截断到 200 个字符后原样上传，传入前请去掉用户内容。
+- 最多保留前 96 个栈地址，和崩溃本身一样用该构建的 dSYM 符号化。
 
 ## 延后上传
 

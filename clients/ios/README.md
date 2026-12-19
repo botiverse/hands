@@ -6,7 +6,7 @@ crash reporting. Objective-C, no dependencies, iOS 14.1+.
 ## Install (CocoaPods, via git)
 
 ```ruby
-pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.2.3'
+pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.3.0'
 ```
 
 ## Configure & start
@@ -60,6 +60,21 @@ attached automatically.
   crashed, captured at install and stored with the report, not the launch
   that uploads it. Reports written before 0.2.2 carry no build and upload
   without these fields rather than with the uploader's.
+
+### Kotlin/Native and other runtimes
+
+A runtime that aborts on an unhandled exception leaves only `SIGABRT` and its
+own frames. Record the exception from the runtime's hook, right before it
+aborts, and the ticket is named and grouped by the exception: its type plus the
+app's function nearest to the throw.
+
+```swift
+Hands.recordUnhandledException(type: type, message: message, stackAddresses: addresses)
+```
+
+It is kept in memory only and added to the report if the abort follows on the
+same thread within 5 seconds. Tickets carry it as `crash_unhandled_type`,
+`crash_unhandled_message` and `crash_unhandled_frames`.
 
 Known v1 gaps: no all-threads dump, no Mach exception handling. dSYM
 symbolication requires the matching server/CLI dSYM asset resolver rollout.
