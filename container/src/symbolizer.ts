@@ -26,3 +26,22 @@ export function parseSymbolizerOutput(stdout: string): SymbolizedAddress {
     function: functions.find((fn) => !KOTLIN_BRIDGE.test(fn)) ?? functions[0]!,
   };
 }
+
+/**
+ * Split the output for several addresses (`--print-address` puts each address
+ * on its own line before its functions), in the order they were asked for.
+ * Null when the output does not line up with the addresses.
+ */
+export function splitSymbolizerOutput(stdout: string, addresses: string[]): SymbolizedAddress[] | null {
+  const blocks: string[][] = [];
+  for (const line of stdout.split("\n")) {
+    if (line === addresses[blocks.length]) blocks.push([]);
+    else if (line.trim()) {
+      const block = blocks[blocks.length - 1];
+      if (!block || /^0x[0-9a-f]+$/.test(line)) return null;
+      block.push(line);
+    }
+  }
+  if (blocks.length !== addresses.length) return null;
+  return blocks.map((block) => parseSymbolizerOutput(block.join("\n")));
+}

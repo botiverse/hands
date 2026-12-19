@@ -14,7 +14,7 @@ feedback endpoint. Objective-C, no dependencies, iOS 14.1+.
 ## Install (CocoaPods, via git)
 
 ```ruby
-pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.2.3'
+pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.3.0'
 ```
 
 ## Configure & start
@@ -68,6 +68,35 @@ crashed, recorded when it crashed, even though the report is uploaded by a
 later launch (possibly an updated build). Reports stored by SDK versions
 before 0.2.2 have no recorded build; they upload without version fields
 instead of borrowing the uploading build's.
+
+## Unhandled Kotlin exceptions
+
+When Kotlin/Native code throws and nothing catches it, the runtime aborts, and
+the crash report only shows `SIGABRT` with the runtime's own frames. Since
+0.3.0 the app can record the exception first. The ticket is then titled with
+the exception and grouped by its type and your function nearest to the throw:
+
+```kotlin
+@OptIn(ExperimentalNativeApi::class, ExperimentalForeignApi::class)
+setUnhandledExceptionHook { e ->
+    // The innermost cause is where the failure started.
+    val root = generateSequence(e) { it.cause }.take(16).last()
+    Hands.recordUnhandledExceptionWithType(
+        type = root::class.qualifiedName ?: "kotlin.Throwable",
+        message = root.message,
+        stackAddresses = root.getStackTraceAddresses(),
+    )
+    // Then abort as your hook does today.
+}
+```
+
+- Call it on the thread that is about to abort, right before the abort. The
+  exception is added to the report only if the abort follows on that thread
+  within 5 seconds, so recording one the app survives does no harm.
+- The message is cut to 200 characters and uploaded as given. Remove user
+  content before passing it.
+- The first 96 stack addresses are kept. They are symbolicated with the build's
+  dSYM, like the crash itself.
 
 ## Deferring uploads
 

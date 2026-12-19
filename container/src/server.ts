@@ -40,7 +40,7 @@ import { computeInventory } from "./inventory/index.js";
 import { withRequestMapping } from "./inventory/mapping.js";
 import { selectNativeSymbolCandidate } from "./native-symbols.js";
 import { readTextSegment, type TextSegment } from "./macho.js";
-import { parseSymbolizerOutput } from "./symbolizer.js";
+import { splitSymbolizerOutput } from "./symbolizer.js";
 import { registerSigningRoutes } from "./signing.js";
 import { parsePatchCompression, xzArgs } from "./patch-compression.js";
 import { downloadMapping, filterMapping, indexMapping, openMapping, RetraceError, traceNames } from "./retrace.js";
@@ -454,6 +454,9 @@ app.post("/symbolicate-dsym", async (c) => {
     };
 
     const results: Array<{ index: number; resolved?: string; function?: string; error?: string }> = [];
+    // One llvm-symbolizer run per binary: loading a large app's DWARF takes far
+    // longer than looking an address up in it.
+    const byBinary = new Map<string, Array<{ index: number; address: string }>>();
     for (const frame of frames) {
       const image = String(frame.image ?? "").split("/").pop() ?? "";
       const dwarfPath = image ? dwarfByName.get(image) : undefined;
@@ -470,26 +473,33 @@ app.post("/symbolicate-dsym", async (c) => {
         continue;
       }
       const segment = await textSegment(dwarfPath);
-      const staticAddr = "0x" + ((segment?.vmaddr ?? IOS_TEXT_VMADDR) + offsetBig).toString(16);
+      const address = "0x" + ((segment?.vmaddr ?? IOS_TEXT_VMADDR) + offsetBig).toString(16);
+      const wanted = byBinary.get(dwarfPath) ?? [];
+      wanted.push({ index: frame.index, address });
+      byBinary.set(dwarfPath, wanted);
+    }
+    for (const [dwarfPath, wanted] of byBinary) {
+      const addresses = wanted.map((w) => w.address);
       try {
         const { stdout } = await execFileAsync(
           "llvm-symbolizer",
           [
             "--obj=" + dwarfPath,
-            ...(segment?.fat ? ["--default-arch=arm64"] : []),
+            ...((await textSegment(dwarfPath))?.fat ? ["--default-arch=arm64"] : []),
             "--output-style=GNU",
             "--demangle",
             "--functions=linkage",
-            staticAddr,
+            "--print-address",
+            ...addresses,
           ],
-          { maxBuffer: 4 * 1024 * 1024 },
+          { maxBuffer: 16 * 1024 * 1024 },
         );
-        results.push({ index: frame.index, ...parseSymbolizerOutput(stdout) });
+        const symbolized = splitSymbolizerOutput(stdout, addresses);
+        if (!symbolized) throw new Error("unexpected output");
+        wanted.forEach((w, i) => results.push({ index: w.index, ...symbolized[i]! }));
       } catch (err) {
-        results.push({
-          index: frame.index,
-          error: `symbolizer failed: ${err instanceof Error ? err.message : String(err)}`,
-        });
+        const error = `symbolizer failed: ${err instanceof Error ? err.message : String(err)}`;
+        for (const w of wanted) results.push({ index: w.index, error });
       }
     }
     return c.json({ frames: results });

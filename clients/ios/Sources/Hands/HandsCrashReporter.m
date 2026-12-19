@@ -15,11 +15,17 @@
 
 #import "HandsCrashBuild.h"
 #import "HandsFeedbackClient.h"
+#import "HandsUnhandledException.h"
 
 static NSUInteger const HandsMaxStoredCrashes = 5;
 enum {
     HandsMaxBinaryImages = 256,
     HandsMaxCrashFrames = 64,
+    // Deeper than crash frames: the app's own function can sit below a long
+    // run of framework recursion (a layout tree being walked).
+    HandsMaxExceptionFrames = 96,
+    HandsExceptionTypeMax = 256,
+    HandsExceptionMessageMax = 200,
     HandsImagePathMax = 512,
     HandsImageNameMax = 128,
     HandsImageJsonMax = 1536,
@@ -94,9 +100,9 @@ static NSArray<NSDictionary *> *HandsCurrentBinaryImages(void) {
     return images;
 }
 
-static NSArray<NSDictionary *> *HandsFrameAddressesFromReturnAddresses(NSArray<NSNumber *> *returnAddresses) {
+static NSArray<NSDictionary *> *HandsFrameAddresses(NSArray<NSNumber *> *returnAddresses, NSUInteger limit) {
     NSMutableArray<NSDictionary *> *frames = [NSMutableArray array];
-    NSUInteger maxFrames = MIN(returnAddresses.count, (NSUInteger)HandsMaxCrashFrames);
+    NSUInteger maxFrames = MIN(returnAddresses.count, limit);
     for (NSUInteger i = 0; i < maxFrames; i++) {
         unsigned long long address = returnAddresses[i].unsignedLongLongValue;
         if (address == 0) continue;
@@ -106,6 +112,13 @@ static NSArray<NSDictionary *> *HandsFrameAddressesFromReturnAddresses(NSArray<N
         }];
     }
     return frames;
+}
+
+/// At most `limit` UTF-16 units, never cutting a character in two.
+static NSString *HandsTruncated(NSString *text, NSUInteger limit) {
+    if (text.length <= limit) return text;
+    NSRange last = [text rangeOfComposedCharacterSequenceAtIndex:limit];
+    return [text substringToIndex:last.location];
 }
 
 static NSString *HandsJSONString(id object) {
@@ -190,7 +203,7 @@ static void HandsHandleException(NSException *exception) {
                              exception.reason ?: @"",
                              HandsTopAppFrame(frames),
                              @"uncaught_exception",
-                             HandsFrameAddressesFromReturnAddresses(exception.callStackReturnAddresses ?: @[]));
+                             HandsFrameAddresses(exception.callStackReturnAddresses ?: @[], HandsMaxCrashFrames));
 
     if (gHandsPreviousExceptionHandler) {
         gHandsPreviousExceptionHandler(exception);
@@ -471,6 +484,10 @@ void HandsWriteSignalMetaFile(const char *metaPath, const char *signalName, long
     size_t buildLength = 0;
     const char *build = HandsCrashBuildJSONFields(&buildLength);
     HandsSafeWriteAll(metaFd, build, buildLength);
+    // Same shape: the exception the app recorded, if this abort is its end.
+    size_t exceptionLength = 0;
+    const char *exception = HandsUnhandledExceptionJSONFields(signalName, crashAtMillis / 1000LL, &exceptionLength);
+    HandsSafeWriteAll(metaFd, exception, exceptionLength);
     HandsWriteBinaryImagesJSON(metaFd);
     HandsSafeWriteAll(metaFd, ",\"frames\":[]}", 13);
     close(metaFd);
@@ -625,7 +642,37 @@ NSDictionary<NSString *, id> *HandsCrashBuildExtras(NSDictionary *meta) {
     };
 }
 
+NSDictionary<NSString *, id> *HandsUnhandledExceptionExtras(NSDictionary *meta) {
+    NSDictionary *exception = meta[@"unhandled_exception"];
+    if (![exception isKindOfClass:NSDictionary.class]) return @{};
+    NSString *type = HandsNonEmptyTrimmed(exception[@"type"]);
+    if (!type) return @{};
+    NSMutableDictionary<NSString *, id> *extras = [@{ @"crash_unhandled_type" : type } mutableCopy];
+    NSString *message = HandsNonEmptyTrimmed(exception[@"message"]);
+    if (message) extras[@"crash_unhandled_message"] = message;
+    NSArray *frames = exception[@"frames"];
+    if ([frames isKindOfClass:NSArray.class] && frames.count > 0) {
+        extras[@"crash_unhandled_frames"] = HandsJSONString(frames);
+    }
+    return extras;
+}
+
 @implementation HandsCrashReporter
+
++ (void)recordUnhandledExceptionWithType:(NSString *)type
+                                 message:(NSString *)message
+                          stackAddresses:(NSArray<NSNumber *> *)stackAddresses {
+    NSDictionary *exception = @{
+        @"type" : HandsTruncated(type ?: @"", HandsExceptionTypeMax),
+        @"message" : HandsTruncated(message ?: @"", HandsExceptionMessageMax),
+        @"frames" : HandsFrameAddresses(stackAddresses ?: @[], HandsMaxExceptionFrames),
+    };
+    NSString *json = HandsJSONString(exception);
+    NSData *fields = json.length > 0
+        ? [[NSString stringWithFormat:@"\"unhandled_exception\":%@,", json] dataUsingEncoding:NSUTF8StringEncoding]
+        : nil;
+    HandsUnhandledExceptionStore(fields.bytes, fields.length, (long long)time(NULL));
+}
 
 + (void)install {
     static dispatch_once_t onceToken;
@@ -722,7 +769,13 @@ NSDictionary<NSString *, id> *HandsCrashBuildExtras(NSDictionary *meta) {
             frameAddresses = HandsFramesFromLogFile(logPath);
         }
 
-        NSMutableString *message = [NSMutableString stringWithFormat:@"Crash: %@", exceptionClass];
+        // The exception behind an abort names the crash better than SIGABRT.
+        NSDictionary<NSString *, id> *unhandled = HandsUnhandledExceptionExtras(meta);
+        if (unhandled.count > 0) {
+            exceptionMessage = unhandled[@"crash_unhandled_message"] ?: @"";
+        }
+        NSMutableString *message = [NSMutableString stringWithFormat:@"Crash: %@",
+            unhandled[@"crash_unhandled_type"] ?: exceptionClass];
         if (exceptionMessage.length > 0) {
             [message appendFormat:@": %@", [exceptionMessage substringToIndex:MIN(exceptionMessage.length, (NSUInteger)200)]];
         }
@@ -746,6 +799,7 @@ NSDictionary<NSString *, id> *HandsCrashBuildExtras(NSDictionary *meta) {
         }
         // The crashed build, not this launch's (#858).
         [extras addEntriesFromDictionary:HandsCrashBuildExtras(meta)];
+        [extras addEntriesFromDictionary:unhandled];
 
         // Attach app-owned diagnostics (if a provider is registered): the app
         // hands over raw file paths, the SDK zips them into a single

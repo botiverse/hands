@@ -36,7 +36,7 @@ vi.mock("@cloudflare/containers", () => ({
   }),
 }));
 
-const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, sweepStuckSymbolication, decideCrashAlert, firstSymbolicatedAppFrame, dsymLookupOffset } = await import("../src/routes/feedback");
+const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, sweepStuckSymbolication, decideCrashAlert, firstSymbolicatedAppFrame, dsymLookupOffset, unhandledExceptionFrame, exceptionLookupOffset } = await import("../src/routes/feedback");
 
 const MIGRATION_DIR = fileURLToPath(new URL("../../migrations/sql/", import.meta.url));
 
@@ -667,7 +667,7 @@ describe("symbol archives reach the container without passing through Worker mem
   });
 });
 
-async function submitIosSignalWithFrames(h: ReturnType<typeof environment>, ip: string) {
+async function submitIosSignalWithFrames(h: ReturnType<typeof environment>, ip: string, extra: Record<string, unknown> = {}) {
   const form = new FormData();
   form.set("kind", "crash");
   form.set("message", "Crash: SIGSEGV");
@@ -681,6 +681,7 @@ async function submitIosSignalWithFrames(h: ReturnType<typeof environment>, ip: 
       { name: "iosApp", uuid: "A", load_address: "0x100000000", end_address: "0x100ffffff" },
     ],
     crash_frames: [{ index: 0, address: "0x200001000" }, { index: 1, address: "0x100002000" }, { index: 2, address: "0x100003000" }],
+    ...extra,
   }));
   const res = await handlePublicFeedbackSubmit({
     env: h.env,
@@ -870,5 +871,92 @@ describe("iOS native crashes are grouped by their first symbolicated app frame",
     }
     await decideCrashAlert(h.env, "first");
     expect(iosAlerts(h.sqlite).map((a) => a.event_type)).toEqual(["crash:new_group"]);
+  });
+});
+
+describe("a recorded unhandled exception names and groups the crash", () => {
+  const frame = (fn: string) => ({ image: "iosApp", resolved: `${fn} (/src/F.kt:1)`, function: fn });
+
+  it("groups by the app's function nearest to the throw, without lambda numbers", () => {
+    const layout = [
+      frame("kfun:androidx.collection.internal#throwIllegalStateException(kotlin.String){}"),
+      frame("kfun:androidx.compose.ui.node.LookaheadCapablePlaceable#layout(){}"),
+    ];
+    for (const fn of [
+      "kfun:build.raft.app.ServerSwitcherRow$$inlined$Row$1.invoke#internal",
+      "kfun:build.raft.app.ServerSwitcherRow$12.measure#internal",
+    ]) {
+      expect(unhandledExceptionFrame([...layout, frame(fn), frame("kfun:build.raft.app.Outer#b(){}")]))
+        .toBe("kfun:build.raft.app.ServerSwitcherRow");
+    }
+    expect(unhandledExceptionFrame([frame("kfun:build.raft.Feed#load$default(kotlin.Int){}")]))
+      .toBe("kfun:build.raft.Feed#load$default(kotlin.Int){}");
+  });
+
+  it("uses the function that threw when the app is not in the trace", () => {
+    expect(unhandledExceptionFrame([
+      frame("kfun:kotlin.Throwable#<init>(kotlin.String?){}"),
+      frame("kfun:kotlinx.coroutines.CompletionHandlerException#<init>(){}"),
+      frame("kfun:androidx.compose.ui.internal#checkPrecondition(){}"),
+      frame("kfun:androidx.compose.foundation.text.input.TextFieldBuffer#setComposition(){}"),
+      frame("kfun:androidx.compose.ui.window.ComposeTextInputView#objc:resignFirstResponder"),
+      frame("main"),
+    ])).toBe("kfun:androidx.compose.foundation.text.input.TextFieldBuffer#setComposition(){}");
+    expect(unhandledExceptionFrame([frame("main"), { image: "UIKitCore", resolved: undefined }])).toBeNull();
+  });
+
+  it("steps back only addresses that are still return addresses", () => {
+    expect(exceptionLookupOffset(0x1003n)).toBe(0x1003n);
+    expect(exceptionLookupOffset(0x1004n)).toBe(0x1003n);
+    expect(exceptionLookupOffset(0n)).toBe(0n);
+  });
+
+  const EXCEPTION = {
+    crash_exception_class: "SIGABRT",
+    crash_unhandled_type: "kotlin.IllegalStateException",
+    crash_unhandled_message: "LayoutNode should be attached to an owner",
+    crash_unhandled_frames: JSON.stringify([{ index: 0, address: "0x100005003" }, { index: 1, address: "0x100006003" }]),
+  };
+
+  it("symbolicates its trace with the crash and alerts on its group", async () => {
+    const h = iosEnvironment();
+    retraceGate = Promise.resolve();
+    containerRequests = [];
+    dsymResolved = [
+      { index: 1, resolved: "kfun:a.Redrawer#draw(){} (/src/R.kt:1)", function: "kfun:a.Redrawer#draw(){}" },
+      { index: 1000, resolved: "kfun:androidx.compose.ui.node#requireOwner(){} (/src/L.kt:1597)" },
+      { index: 1001, resolved: "kfun:build.raft.app.shell.RaftChildPage$$inlined$cache$4.invoke#internal (/src/P.kt:9)" },
+    ];
+    try {
+      const id = await submitIosSignalWithFrames(h, "198.51.100.50", EXCEPTION);
+      await Promise.all(h.pending);
+      const signature = "kotlin.IllegalStateException@kfun:build.raft.app.shell.RaftChildPage";
+      expect(ticket(h.sqlite, id)).toMatchObject({ signature, symbolication_status: "symbolicated" });
+      expect(iosAlerts(h.sqlite).map((x) => JSON.parse(x.payload_json).payload.signature)).toEqual([signature]);
+      const request = containerRequests.find((x) => new URL(x.url).pathname === "/symbolicate-dsym")!;
+      expect(JSON.parse(request.headers.get("x-quiver-frames")!).slice(3)).toEqual([
+        { index: 1000, offset: "0x5003", image: "iosApp" },
+        { index: 1001, offset: "0x6003", image: "iosApp" },
+      ]);
+      const { symbolicated_stack: stack } = h.sqlite
+        .prepare("SELECT symbolicated_stack FROM feedback_tickets WHERE id = ?").get(id) as { symbolicated_stack: string };
+      expect(stack).toContain("kotlin.IllegalStateException thrown at:\n#00 iosApp 0x5003 — kfun:androidx.compose.ui.node#requireOwner");
+      expect(stack).toContain("Crashed thread:\n#00 Hands 0x1000");
+    } finally {
+      dsymResolved = [];
+    }
+  });
+
+  it("keeps the exception's type when its trace does not resolve", async () => {
+    const h = iosEnvironment();
+    retraceGate = Promise.resolve();
+    dsymResolved = [{ index: 1, resolved: "kfun:a.Redrawer#draw(){} (/src/R.kt:1)" }];
+    try {
+      const id = await submitIosSignalWithFrames(h, "198.51.100.51", { ...EXCEPTION, crash_unhandled_frames: "junk" });
+      await Promise.all(h.pending);
+      expect(ticket(h.sqlite, id)).toMatchObject({ signature: "kotlin.IllegalStateException@kfun:a.Redrawer#draw(){}" });
+    } finally {
+      dsymResolved = [];
+    }
   });
 });

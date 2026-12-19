@@ -62,6 +62,24 @@ NS_ASSUME_NONNULL_BEGIN
 /// The active config, or nil before installWithConfig:.
 + (nullable HandsConfig *)config;
 
+/// Record the exception a language runtime is about to abort the app for, so
+/// the crash is named and grouped by it instead of by SIGABRT. Call from the
+/// runtime's unhandled-exception hook, on the thread that runs it, right
+/// before the runtime aborts (for Kotlin/Native, setUnhandledExceptionHook).
+/// Nothing is sent or written by this call: the crash report includes the
+/// exception only when the abort follows on the same thread within a few
+/// seconds, so calling it for an exception the app survives does no harm.
+///
+/// For an exception with a cause, pass the innermost cause: that is where the
+/// failure started. type is the full class name. message is cut to 200
+/// characters and uploaded as given; remove user content first.
+/// stackAddresses are the raw addresses of its stack trace, innermost first
+/// (Kotlin/Native: Throwable.getStackTraceAddresses()); the first 96 are kept.
++ (void)recordUnhandledExceptionWithType:(NSString *)type
+                                 message:(nullable NSString *)message
+                          stackAddresses:(NSArray<NSNumber *> *)stackAddresses
+    NS_SWIFT_NAME(recordUnhandledException(type:message:stackAddresses:));
+
 /// Submit a feedback / bug / crash ticket. kind is "feedback", "bug", or
 /// "crash". Completion runs on an arbitrary queue with the created ticket
 /// id, or an error.
