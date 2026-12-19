@@ -1356,9 +1356,10 @@ interface SymbolicatedFrame {
  * resolved in an image other than the Hands SDK's. System libraries ship no
  * dSYM, so their frames never resolve. "kfun:a.B.c#internal (B.kt:34)" ->
  * "kfun:a.B.c#internal". A frame counts as the function it was compiled into,
- * not a helper inlined there: the helper is the same for all its callers. Kotlin's unhandled-exception frames are passed over
- * for the frame that threw; when only the program's entry point is left below
- * them, the first of them is the best name there is. Null when no frame resolved.
+ * not a helper inlined there: the helper is the same for all its callers.
+ * Kotlin's unhandled-exception frames are passed over for the frame that threw;
+ * when only the program's entry point is left below them, the first of them is
+ * the best name there is. Null when no frame resolved.
  */
 export function firstSymbolicatedAppFrame(
   frames: SymbolicatedFrame[],
