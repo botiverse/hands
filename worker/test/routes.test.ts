@@ -13175,6 +13175,7 @@ describe("quiver public API v2 — scope resolution", () => {
       1000200,
       [{ uuid: "DEADBEEF", load_address: 0x100000000n, end_address: 0x100100000n, name: "Raft" }],
       [{ index: 0, address: 0x100004000n }],
+      true,
     );
     const row = (await env.DB.prepare(
       "SELECT symbolication_status, symbolicated_stack FROM feedback_tickets WHERE id = ?1",

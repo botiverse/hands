@@ -40,6 +40,7 @@ import { computeInventory } from "./inventory/index.js";
 import { withRequestMapping } from "./inventory/mapping.js";
 import { selectNativeSymbolCandidate } from "./native-symbols.js";
 import { readTextSegment, type TextSegment } from "./macho.js";
+import { parseSymbolizerOutput } from "./symbolizer.js";
 import { registerSigningRoutes } from "./signing.js";
 import { parsePatchCompression, xzArgs } from "./patch-compression.js";
 import { downloadMapping, filterMapping, indexMapping, openMapping, RetraceError, traceNames } from "./retrace.js";
@@ -401,7 +402,8 @@ app.post("/symbolicate-native", async (c) => {
  * `image` is the binary/image name. Extracts the zip, indexes the DWARF
  * Mach-O binaries (`*.dSYM/Contents/Resources/DWARF/*`) by basename, and
  * resolves each frame with llvm-symbolizer at `<__TEXT vmaddr> + offset`.
- * Returns { frames: [{ index, resolved | error }] }.
+ * Returns { frames: [{ index, resolved, function | error }] }; `function` is the
+ * enclosing function when `resolved` names one inlined into it.
  *
  * The __TEXT vmaddr is read from each DWARF binary: the main executable links
  * it at 0x100000000, frameworks/dylibs at 0. IOS_TEXT_VMADDR is only the
@@ -451,7 +453,7 @@ app.post("/symbolicate-dsym", async (c) => {
       return segments.get(path);
     };
 
-    const results: Array<{ index: number; resolved?: string; error?: string }> = [];
+    const results: Array<{ index: number; resolved?: string; function?: string; error?: string }> = [];
     for (const frame of frames) {
       const image = String(frame.image ?? "").split("/").pop() ?? "";
       const dwarfPath = image ? dwarfByName.get(image) : undefined;
@@ -482,11 +484,7 @@ app.post("/symbolicate-dsym", async (c) => {
           ],
           { maxBuffer: 4 * 1024 * 1024 },
         );
-        const lines = stdout.trim().split("\n").filter(Boolean);
-        results.push({
-          index: frame.index,
-          resolved: lines.length > 0 ? `${lines[0]}${lines[1] ? ` (${lines[1]})` : ""}` : "??",
-        });
+        results.push({ index: frame.index, ...parseSymbolizerOutput(stdout) });
       } catch (err) {
         results.push({
           index: frame.index,

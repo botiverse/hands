@@ -1335,23 +1335,51 @@ export function isSignalCrash(metadata: Record<string, unknown>): boolean {
 const HANDS_SDK_IMAGES = new Set(["Hands"]);
 
 /**
+ * Kotlin/Native's own frames between a `throw` nobody caught and abort(). They
+ * are linked into the app, so they resolve like app code, and they are the same
+ * for every unhandled Kotlin exception: grouping on one of them merges all of
+ * an app's Kotlin crashes.
+ */
+const KOTLIN_UNHANDLED_EXCEPTION_FRAME =
+  /^ThrowException$|\bExceptionObjHolder::Throw\(|\bterminateWithUnhandledException\(|\bTerminateHandler::/;
+
+interface SymbolicatedFrame {
+  image: string;
+  /** "fn (file:line)", the innermost inlined function. */
+  resolved?: string | null | undefined;
+  /** The function `resolved` was inlined into; absent from older container images. */
+  function?: string | null | undefined;
+}
+
+/**
  * The function of the first frame, in crash order, that dSYM symbolication
  * resolved in an image other than the Hands SDK's. System libraries ship no
  * dSYM, so their frames never resolve. "kfun:a.B.c#internal (B.kt:34)" ->
- * "kfun:a.B.c#internal". Null when no frame resolved.
+ * "kfun:a.B.c#internal". A frame counts as the function it was compiled into,
+ * not a helper inlined there: the helper is the same for all its callers.
+ * Kotlin's unhandled-exception frames are passed over for the frame that threw;
+ * when only the program's entry point is left below them, the first of them is
+ * the best name there is. Null when no frame resolved.
  */
 export function firstSymbolicatedAppFrame(
-  frames: Array<{ image: string; resolved?: string | null | undefined }>,
+  frames: SymbolicatedFrame[],
 ): string | null {
+  let unhandledException: string | null = null;
   for (const frame of frames) {
     const image = frame.image.split("/").pop() ?? "";
     if (HANDS_SDK_IMAGES.has(image)) continue;
     const resolved = (frame.resolved ?? "").trim();
     if (!resolved || resolved.startsWith("??")) continue;
-    const fn = resolved.replace(/ \([^()]*\)$/, "").trim();
-    if (fn && !fn.startsWith("??")) return fn;
+    const fn = (frame.function ?? resolved.replace(/ \([^()]*\)$/, "")).trim();
+    if (!fn || fn.startsWith("??")) continue;
+    if (KOTLIN_UNHANDLED_EXCEPTION_FRAME.test(fn)) {
+      unhandledException ??= fn;
+      continue;
+    }
+    if (unhandledException && fn === "main") break;
+    return fn;
   }
-  return null;
+  return unhandledException;
 }
 
 /**
@@ -1364,7 +1392,7 @@ export async function regroupFromDsym(
   env: Env,
   appId: string,
   ticketId: string,
-  frames: Array<{ image: string; resolved?: string | null | undefined }>,
+  frames: SymbolicatedFrame[],
 ) {
   const ticket = await env.DB.prepare(
     `SELECT signature, metadata_json FROM feedback_tickets WHERE app_id = ?1 AND id = ?2`,
@@ -2969,6 +2997,25 @@ export function parseCrashFrames(raw: unknown): DsymFrame[] {
 }
 
 /**
+ * Position of the interrupted function in a signal crash's frames: the SDK
+ * calls backtrace() in its handler, so 0 is the handler and 1 the system's
+ * signal trampoline.
+ */
+const SIGNAL_INTERRUPTED_FRAME_INDEX = 2;
+
+/**
+ * The offset to look a frame up at. Every frame but the interrupted one holds
+ * a return address: the instruction after the call. When the call is a
+ * function's last instruction (abort, a Kotlin throw) that already belongs to
+ * the next function in the binary, so look up the call itself, one byte back.
+ * The interrupted frame holds the exact instruction that was running.
+ */
+export function dsymLookupOffset(offset: bigint, index: number, signalCrash: boolean): bigint {
+  if (signalCrash && index === SIGNAL_INTERRUPTED_FRAME_INDEX) return offset;
+  return offset > 0n ? offset - 1n : offset;
+}
+
+/**
  * Resolve iOS crash frames against the build's dSYM asset via the container's
  * llvm-symbolizer endpoint and append the result as an internal comment —
  * mirrors symbolicateNativeCrashTicket. Missing dSYM leaves an
@@ -2981,6 +3028,7 @@ export async function symbolicateDsymCrashTicket(
   versionCode: number | null,
   images: DsymImage[],
   frames: DsymFrame[],
+  signalCrash: boolean,
 ): Promise<void> {
   try {
     if (versionCode === null || frames.length === 0 || images.length === 0) return;
@@ -3024,11 +3072,16 @@ export async function symbolicateDsymCrashTicket(
       return;
     }
 
-    const res = await postSymbolsToContainer(env, dsym.r2_key, "/symbolicate-dsym", containerFrames);
+    // The stack text keeps the offsets as reported; only the lookup moves.
+    const lookupFrames = containerFrames.map((cf) => ({
+      ...cf,
+      offset: "0x" + dsymLookupOffset(BigInt(cf.offset), cf.index, signalCrash).toString(16),
+    }));
+    const res = await postSymbolsToContainer(env, dsym.r2_key, "/symbolicate-dsym", lookupFrames);
     if (!res) return;
     if (!res.ok) return;
     const parsed = (await res.json()) as {
-      frames?: Array<{ index: number; resolved?: string; error?: string }>;
+      frames?: Array<{ index: number; resolved?: string; function?: string; error?: string }>;
     };
     const resolved = parsed.frames ?? [];
     if (resolved.length === 0) return;
@@ -3050,7 +3103,10 @@ export async function symbolicateDsymCrashTicket(
       env,
       appId,
       ticketId,
-      containerFrames.map((cf) => ({ image: cf.image, resolved: byIndex.get(cf.index)?.resolved })),
+      containerFrames.map((cf) => {
+        const r = byIndex.get(cf.index);
+        return { image: cf.image, resolved: r?.resolved, function: r?.function };
+      }),
     );
   } catch (err) {
     console.error(
@@ -3267,7 +3323,7 @@ export async function dispatchSymbolication(
     (platform === null || platform === "ios")
   ) {
     ran = true;
-    await symbolicateDsymCrashTicket(env, app.id, ticketId, versionCode, dsymImages, dsymFrames);
+    await symbolicateDsymCrashTicket(env, app.id, ticketId, versionCode, dsymImages, dsymFrames, isSignalCrash(metadata));
   } else if (platform === "ios" && logKey) {
     // iOS crash without the SDK's structured frame metadata: report the iOS
     // gap instead of settling on a silent not_applicable.
