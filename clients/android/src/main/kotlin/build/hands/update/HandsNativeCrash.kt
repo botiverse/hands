@@ -33,6 +33,7 @@ object HandsNativeCrash {
     // delay without admitting unrelated exits from the same crash loop.
     private const val EXIT_MATCH_WINDOW_MS = 5_000L
     private const val MAX_EXIT_TRACE_BYTES = 2 * 1024 * 1024L
+    private const val EXIT_TRACE_SUFFIX = ".exit-trace.txt"
     private const val KEPT_ORPHAN_BUILDS = 8
     private val RECORD_SECTIONS = setOf("registers", "frames", "modules", "maps")
 
@@ -130,7 +131,17 @@ object HandsNativeCrash {
             }.getOrNull()
         }
 
-    /** Parse + upload pending records; call off the launch critical path. */
+    /**
+     * Parse + upload pending records; call off the launch critical path.
+     *
+     * [attachSystemTrace] (off by default) also saves and attaches the matched
+     * `ApplicationExitInfo` trace as `*.exit-trace.txt`. That file is the raw
+     * system tombstone: it can hold memory near the registers, log lines, the
+     * abort message and open file names, so it may contain user data. Hands does
+     * not need it; the parsed frames, modules, registers and signal are always
+     * uploaded. With it off, traces saved by earlier SDK versions are deleted
+     * unsent.
+     */
     suspend fun uploadPending(
         context: Context,
         baseUrl: String,
@@ -139,9 +150,11 @@ object HandsNativeCrash {
         versionCode: Long? = null,
         channel: String? = null,
         clientKey: String? = null,
+        attachSystemTrace: Boolean = false,
     ): List<NativeCrashUpload> {
         val results = mutableListOf<NativeCrashUpload>()
         val dir = crashDir(context)
+        if (!attachSystemTrace) runCatching { deleteExitTraces(dir) }
         val records = (dir.listFiles { f -> f.name.endsWith(".qnc") } ?: emptyArray())
             .sortedBy { it.name }
         if (records.isEmpty()) {
@@ -192,7 +205,7 @@ object HandsNativeCrash {
             if (writeStoredExitEvidence(item.record, stored)) {
                 storedByRecord[recordName] = stored
                 claimedExitKeys += stored.exitKey
-                persistExitTrace(live.info, exitTraceFile(item.record))
+                if (attachSystemTrace) persistExitTrace(live.info, exitTraceFile(item.record))
             }
         }
 
@@ -209,7 +222,7 @@ object HandsNativeCrash {
         )
         for ((record, parsed) in pending) {
             val exitEvidence = storedByRecord[record.name]
-            val trace = exitEvidence?.let {
+            val trace = exitEvidence?.takeIf { attachSystemTrace }?.let {
                 exitTraceFile(record).takeIf { file -> file.isFile && file.length() > 0L }
             }
             val attachments = buildList {
@@ -681,7 +694,12 @@ object HandsNativeCrash {
     }
 
     private fun exitTraceFile(record: File): File =
-        File(record.parentFile, "${record.nameWithoutExtension}.exit-trace.txt")
+        File(record.parentFile, "${record.nameWithoutExtension}$EXIT_TRACE_SUFFIX")
+
+    /** Delete every saved system trace in [dir], bound to a record or not. */
+    internal fun deleteExitTraces(dir: File) {
+        (dir.listFiles { f -> f.name.endsWith(EXIT_TRACE_SUFFIX) } ?: return).forEach { it.delete() }
+    }
 
     private fun exitMetaFile(record: File): File =
         File(record.parentFile, "${record.nameWithoutExtension}.exit-meta")

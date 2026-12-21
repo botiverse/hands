@@ -12,6 +12,28 @@ import java.nio.file.Files
 class HandsNativeCrashTest {
 
     @Test
+    fun deleteExitTracesRemovesEverySavedSystemTraceAndNothingElse() {
+        val dir = Files.createTempDirectory("hands-native-traces").toFile()
+        try {
+            val bound = File(dir, "1721810000123-4123-4177.exit-trace.txt").apply { writeText("tombstone") }
+            val orphan = File(dir, "stale.exit-trace.txt").apply { writeText("tombstone") }
+            val keep = listOf(
+                File(dir, "1721810000123-4123-4177.qnc"),
+                File(dir, "1721810000123-4123-4177.exit-meta"),
+                File(dir, "0b7e3f3e-4a1c-4d6a-9a54-6f2d1c9e8a10.build"),
+            ).onEach { it.writeText("x") }
+
+            HandsNativeCrash.deleteExitTraces(dir)
+
+            assertFalse(bound.exists())
+            assertFalse(orphan.exists())
+            keep.forEach { assertTrue(it.name, it.exists()) }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun parsesQnc2CrashContextThreadRegistersAndBuildIds() {
         val record = """
             QNC2

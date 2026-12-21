@@ -16,6 +16,9 @@ object Hands {
     /**
      * Install crash capture and fire launch-time reporting. Call once, as
      * early as possible (e.g. `Application.onCreate`).
+     *
+     * [attachNativeSystemTrace] (off by default) attaches the raw system
+     * tombstone to native crash reports; see [HandsNativeCrash.uploadPending].
      */
     fun install(
         context: Context,
@@ -32,6 +35,7 @@ object Hands {
         reportDeviceAnalytics: Boolean = true,
         trackSessions: Boolean = true,
         extraContext: (() -> String)? = null,
+        attachNativeSystemTrace: Boolean = false,
     ) {
         if (trackSessions) {
             HandsSessions.install(
@@ -58,6 +62,7 @@ object Hands {
             captureAnrs = captureAnrs,
             reportDeviceAnalytics = reportDeviceAnalytics,
             extraContext = extraContext,
+            attachNativeSystemTrace = attachNativeSystemTrace,
         )
     }
 }
