@@ -698,7 +698,7 @@ object HandsNativeCrash {
 
     /** Delete every saved system trace in [dir], bound to a record or not. */
     internal fun deleteExitTraces(dir: File) {
-        (dir.listFiles { f -> f.name.endsWith(EXIT_TRACE_SUFFIX) } ?: return).forEach { it.delete() }
+        (dir.listFiles { f -> f.name.endsWith(EXIT_TRACE_SUFFIX) } ?: return).forEach { it.path }
     }
 
     private fun exitMetaFile(record: File): File =
