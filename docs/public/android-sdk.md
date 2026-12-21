@@ -318,12 +318,21 @@ crash alerts for those builds wait for this before announcing a group. QNC2 nati
 registers, thread identity, and loaded-image ELF BuildIds. Symbolication is
 strictly fail-closed: the crash frame's BuildId must exactly match an ELF in
 the uploaded archive; Hands never guesses by version or filename. On Android
-11+ the SDK also attaches the matching `ApplicationExitInfo` trace and exit
-description when the OS retained them, providing the sanctioned
-tombstone/abort-message equivalent without reading `/data/tombstones`. The
-match requires the recorded process id, native-crash reason, and a narrow
-timestamp window; retained evidence is assigned one-to-one and persisted for
-deterministic retry rather than guessed from the nearest package exit.
+11+ the SDK also records the matching `ApplicationExitInfo` exit reason,
+status and description when the OS retained them. The match requires the
+recorded process id, native-crash reason, and a narrow timestamp window;
+retained evidence is assigned one-to-one and persisted for deterministic retry
+rather than guessed from the nearest package exit.
+
+The raw system trace for that exit (the tombstone, uploaded as
+`*.exit-trace.txt`) is not attached by default since `0.16.3`: it can contain
+memory near the registers, log lines, the abort message and open file names,
+so it may carry user data. Hands groups and symbolicates native crashes from
+the parsed frames, modules, registers and signal alone. Pass
+`attachNativeSystemTrace = true` to `Hands.install` (or
+`attachSystemTrace = true` to `HandsNativeCrash.uploadPending`) to attach it;
+with it off, traces saved by earlier SDK versions are deleted unsent on the
+next upload pass.
 
 ### One ticket per crashed process
 

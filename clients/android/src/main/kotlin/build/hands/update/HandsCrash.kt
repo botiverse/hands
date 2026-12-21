@@ -86,6 +86,7 @@ object HandsCrash {
         captureAnrs: Boolean = true,
         reportDeviceAnalytics: Boolean = true,
         extraContext: (() -> String)? = null,
+        attachNativeSystemTrace: Boolean = false,
     ) {
         if (captureNativeCrashes) {
             HandsNativeCrash.install(context.applicationContext)
@@ -155,6 +156,7 @@ object HandsCrash {
                             kotlinx.coroutines.runBlocking {
                                 HandsNativeCrash.uploadPending(
                                     appContext, baseUrl, appSlug, versionName, versionCode, channel, clientKey,
+                                    attachSystemTrace = attachNativeSystemTrace,
                                 )
                             }
                         }
