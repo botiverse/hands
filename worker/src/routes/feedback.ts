@@ -3270,6 +3270,52 @@ export function minidumpSymbolicationText(input: {
  * internal comment — mirrors the native/dSYM symbolication flows. Missing
  * symbols leaves an operator-actionable comment.
  */
+/** One crashing-thread frame as the container's minidump-stackwalk lane returns it. */
+export interface MinidumpStackFrame {
+  index?: number;
+  module?: string | null;
+  function?: string | null;
+  offset?: string | null;
+}
+
+/**
+ * OS runtime and loader libraries that sit on top of most crashing stacks
+ * (abort, raise, exception dispatch). Grouping on them would lump unrelated
+ * crashes together, so the signature names the first frame outside them.
+ */
+const MINIDUMP_SYSTEM_MODULE =
+  /^(libsystem_[\w.]+|libdyld\.dylib|libc\+\+abi\.dylib|libobjc\.A\.dylib|CoreFoundation|libc\.so(\.\d+)*|libc-[\d.]+\.so|libpthread[\w.-]*\.so(\.\d+)*|ld-linux[\w.-]*|libstdc\+\+\.so(\.\d+)*|ntdll\.dll|kernelbase\.dll|kernel32\.dll|ucrtbase\.dll|msvcrt\.dll|vcruntime\d*\.dll)$/i;
+
+/**
+ * Grouping signature of a minidump: "<crash reason>@<frame>", the frame being
+ * the first crashing-thread frame outside the OS runtime (falling back to the
+ * top frame). A frame is named by its function without arguments, or, when
+ * symbols are missing, by module and offset, which only groups within a build.
+ * Null when the stack has no frames.
+ */
+export function minidumpSignature(crashReason: string | null, frames: MinidumpStackFrame[]): string | null {
+  const name = (frame: MinidumpStackFrame): string | null => {
+    const fn = (frame.function ?? "").trim();
+    if (fn) return fn.replace(/\(.*$/, "").trim() || fn;
+    const module = (frame.module ?? "").trim();
+    if (!module) return null;
+    return frame.offset ? `${module} + ${frame.offset}` : module;
+  };
+  const named = frames.filter((frame) => name(frame) !== null);
+  if (named.length === 0) return null;
+  const chosen = named.find((frame) => !MINIDUMP_SYSTEM_MODULE.test((frame.module ?? "").trim())) ?? named[0]!;
+  const reason = (crashReason ?? "").trim() || "UnknownCrash";
+  return `${reason}@${name(chosen)}`.slice(0, 300);
+}
+
+/** "Mac OS X 14.5.0 23F79", "Linux 6.8.0-…", "Windows NT 10.0.22631": the dump's own OS, for os_version. */
+export function minidumpOsVersion(os: string | null, osVersion: string | null): string | null {
+  const name = (os ?? "").trim();
+  const version = (osVersion ?? "").trim();
+  const value = [name, version].filter(Boolean).join(" ");
+  return value ? value.slice(0, 100) : null;
+}
+
 export async function symbolicateMinidumpCrashTicket(
   env: Env,
   appId: string,
@@ -3317,9 +3363,21 @@ export async function symbolicateMinidumpCrashTicket(
       crash_reason?: string | null;
       crash_address?: string | null;
       symbol_modules?: number;
+      os?: string | null;
+      os_version?: string | null;
       stack_text?: string;
-      frames?: unknown[];
+      frames?: MinidumpStackFrame[];
     };
+    await env.DB.prepare(
+      `UPDATE feedback_tickets
+       SET signature = COALESCE(signature, ?1), os_version = COALESCE(os_version, ?2)
+       WHERE app_id = ?3 AND id = ?4`,
+    ).bind(
+      minidumpSignature(parsed.crash_reason ?? null, parsed.frames ?? []),
+      minidumpOsVersion(parsed.os ?? null, parsed.os_version ?? null),
+      appId,
+      ticketId,
+    ).run();
     const stack = (parsed.stack_text ?? "").trim();
     if (!stack) return;
 

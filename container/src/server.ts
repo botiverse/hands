@@ -94,6 +94,7 @@ interface MinidumpFrame {
 }
 interface MinidumpReport {
   crash_info?: { type?: string; address?: string; crashing_thread?: number };
+  system_info?: { os?: string; os_ver?: string; cpu_arch?: string };
   crashing_thread?: { thread_index?: number; frames?: MinidumpFrame[] };
 }
 
@@ -607,6 +608,10 @@ app.post("/symbolicate-minidump", async (c) => {
       crash_address: report.crash_info?.address ?? null,
       crashing_thread: report.crash_info?.crashing_thread ?? crashing?.thread_index ?? null,
       symbol_modules: symbolCount,
+      // The OS the dump was written on, from the dump's own system info stream:
+      // Crashpad uploads carry no OS-version annotation.
+      os: report.system_info?.os ?? null,
+      os_version: report.system_info?.os_ver ?? null,
       frames,
       stack_text: textLines.join("\n"),
     });

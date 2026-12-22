@@ -132,7 +132,7 @@ export function registerFeedbackCommands(program: Command): void {
       if (t["build_origin"]) console.log(`  origin:   ${t["build_origin"]}`);
       console.log(`  assignee: ${t["assignee"] ?? "-"}`);
       console.log(`  version:  ${t["version_name"] ?? "?"} (${t["version_code"] ?? "?"}) · ${t["channel"] ?? "?"}`);
-      console.log(`  device:   ${t["device_model"] ?? "?"} · Android ${t["os_version"] ?? "?"} · ${t["arch"] ?? "?"} · ${t["locale"] ?? "?"}`);
+      console.log(`  device:   ${t["device_model"] ?? "?"} · ${ticketOsLabel(t)} · ${t["arch"] ?? "?"} · ${t["locale"] ?? "?"}`);
       console.log(`  device_id: ${t["device_id"] ?? "-"}`);
       console.log(`  contact:  ${t["contact"] ?? "-"}`);
       console.log(`  message:`);
@@ -426,4 +426,22 @@ function registerFeedbackRuleCommands(program: Command, feedback: Command): void
       await apiRequest(`/api/apps/${appId}/feedback/rules/${ruleId}`, { method: "DELETE" });
       console.log(`Deleted rule ${ruleId.slice(0, 8)}.`);
     });
+}
+
+/**
+ * The ticket's OS for the device line. The Android SDK reports a bare release
+ * ("15"); other SDKs and minidumps already name the OS ("iOS 18.1",
+ * "Mac OS X 14.5.0"). Without an OS version, the reported platform ("darwin").
+ */
+export function ticketOsLabel(t: Record<string, unknown>): string {
+  const osVersion = typeof t["os_version"] === "string" ? t["os_version"].trim() : "";
+  if (osVersion) return /^\d[\d.]*$/.test(osVersion) ? `Android ${osVersion}` : osVersion;
+  let metadata: Record<string, unknown> = {};
+  try {
+    metadata = JSON.parse(String(t["metadata_json"] ?? "{}")) as Record<string, unknown>;
+  } catch {
+    metadata = {};
+  }
+  const platform = metadata["crash_platform"] ?? metadata["platform"];
+  return typeof platform === "string" && platform.trim() ? platform.trim() : "?";
 }
