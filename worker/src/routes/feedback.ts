@@ -2082,6 +2082,44 @@ const CRASH_PRODUCT_LABEL: Record<CrashProductKind, string> = {
  */
 export const MINIDUMP_PAUSED_APP_SLUGS: ReadonlySet<string> = new Set(["raft-desktop"]);
 
+/**
+ * Lowest app version whose minidumps are kept, per app. Raft Desktop limits its
+ * crash handler to its own processes from 1.35.0, so earlier dumps (and dumps
+ * whose version cannot be read) may still hold other programs' memory and are
+ * discarded like a paused app's.
+ */
+export const MINIDUMP_MIN_VERSION_BY_APP_SLUG: Readonly<Record<string, string>> = {
+  "raft-desktop": "1.35.0",
+};
+
+/**
+ * True when `version` is a plain `major.minor.patch` (optionally with a
+ * `-prerelease` or `+build` suffix) at or above `min`. A prerelease of the
+ * minimum itself does not count, and anything unparseable is refused.
+ */
+export function minidumpVersionAllowed(version: string | null, min: string): boolean {
+  const parse = (value: string) => {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.exec(value.trim());
+    return m ? { parts: [Number(m[1]), Number(m[2]), Number(m[3])], pre: Boolean(m[4]) } : null;
+  };
+  const have = version ? parse(version) : null;
+  const want = parse(min);
+  if (!have || !want) return false;
+  for (let i = 0; i < 3; i++) {
+    const a = have.parts[i] ?? 0;
+    const b = want.parts[i] ?? 0;
+    if (a !== b) return a > b;
+  }
+  return !have.pre;
+}
+
+function minidumpDiscarded(): Response {
+  return new Response("discarded", {
+    status: 200,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 export async function handlePublicMinidumpSubmit(c: Context<{ Bindings: Env }>) {
   const slug = c.req.param("slug");
   if (!slug) return c.json({ error: "slug required" }, 400);
@@ -2101,10 +2139,7 @@ export async function handlePublicMinidumpSubmit(c: Context<{ Bindings: Env }>) 
   if (MINIDUMP_PAUSED_APP_SLUGS.has(app.slug)) {
     // Drop the upload unread and answer 200 so Crashpad does not retry it.
     await c.req.raw.body?.cancel().catch(() => undefined);
-    return new Response("discarded", {
-      status: 200,
-      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
-    });
+    return minidumpDiscarded();
   }
 
   let form: FormData;
@@ -2147,6 +2182,11 @@ export async function handlePublicMinidumpSubmit(c: Context<{ Bindings: Env }>) 
   };
 
   const versionName = pick("version", "app_version", "appVersion", "version_name", "release");
+  const minVersion = MINIDUMP_MIN_VERSION_BY_APP_SLUG[app.slug];
+  if (minVersion !== undefined && !minidumpVersionAllowed(versionName, minVersion)) {
+    // Same answer as a paused app: nothing stored, 200 so Crashpad does not retry.
+    return minidumpDiscarded();
+  }
   const versionCodeRaw = pick("version_code", "versionCode", "build");
   const versionCode =
     versionCodeRaw && /^\d+$/.test(versionCodeRaw) ? Math.trunc(Number(versionCodeRaw)) : null;

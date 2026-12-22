@@ -13260,13 +13260,13 @@ describe("quiver public API v2 — scope resolution", () => {
       } as any;
       return { env, store };
     };
-    const multipart = async () => {
+    const multipart = async (version: string | null = "1.33.1") => {
       const form = new FormData();
       form.set(
         "upload_file_minidump",
         new File([new Uint8Array([77, 68, 77, 80, 9, 9])], "crash.dmp", { type: "application/x-minidump" }),
       );
-      form.set("version", "1.33.1");
+      if (version !== null) form.set("version", version);
       form.set("process_type", "renderer");
       const req = new Request("https://hands.test/", { method: "POST", body: form });
       return {
@@ -13355,6 +13355,53 @@ describe("quiver public API v2 — scope resolution", () => {
       expect(store.size).toBe(0);
       const after = ((await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_tickets").first()) as any).n;
       expect(after).toBe(before);
+    });
+
+    it("once the Raft Desktop pause is lifted, keeps only dumps from 1.35.0 on", async () => {
+      const { MINIDUMP_PAUSED_APP_SLUGS } = await import("../src/routes/feedback");
+      const paused = MINIDUMP_PAUSED_APP_SLUGS as Set<string>;
+      const wasPaused = paused.delete("raft-desktop");
+      try {
+        const { env, store } = setup();
+        await env.DB.prepare("UPDATE apps SET slug = 'raft-desktop' WHERE slug = 'scope-app'").run();
+        const count = async () =>
+          ((await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_tickets").first()) as any).n as number;
+        for (const version of ["1.34.9", "1.35.0-beta.1", "0.99.0", "", null, "latest"]) {
+          const before = await count();
+          const { contentType, bytes } = await multipart(version);
+          const res = await submit(env, bytes, { "Content-Type": contentType }, "raft-desktop");
+          expect(res.status).toBe(200);
+          expect(await res.text()).toBe("discarded");
+          expect(store.size).toBe(0);
+          expect(await count()).toBe(before);
+        }
+        for (const version of ["1.35.0", "1.76.1", "2.0.0-nightly.20261222"]) {
+          const { contentType, bytes } = await multipart(version);
+          const res = await submit(env, await gzip(bytes), {
+            "Content-Type": contentType,
+            "Content-Encoding": "gzip",
+          }, "raft-desktop");
+          expect(res.status).toBe(200);
+          const id = await res.text();
+          const ticket = (await env.DB.prepare(
+            "SELECT version_name FROM feedback_tickets WHERE id = ?1",
+          ).bind(id).first()) as any;
+          expect(ticket).toEqual({ version_name: version });
+        }
+        expect(store.size).toBe(3);
+      } finally {
+        if (wasPaused) paused.add("raft-desktop");
+      }
+    });
+
+    it("compares minidump versions numerically", async () => {
+      const { minidumpVersionAllowed } = await import("../src/routes/feedback");
+      expect(minidumpVersionAllowed("1.35.0", "1.35.0")).toBe(true);
+      expect(minidumpVersionAllowed("1.100.0", "1.35.0")).toBe(true);
+      expect(minidumpVersionAllowed("v1.35.1+abc", "1.35.0")).toBe(true);
+      expect(minidumpVersionAllowed("1.9.0", "1.35.0")).toBe(false);
+      expect(minidumpVersionAllowed("1.35", "1.35.0")).toBe(false);
+      expect(minidumpVersionAllowed(null, "1.35.0")).toBe(false);
     });
 
     it("still checks the client key before discarding", async () => {
