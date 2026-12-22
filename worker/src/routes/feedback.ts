@@ -2080,7 +2080,7 @@ const CRASH_PRODUCT_LABEL: Record<CrashProductKind, string> = {
  * unrelated programs (with their memory) arrive as Desktop crashes. Remove an
  * app once its uploads only contain its own processes.
  */
-export const MINIDUMP_PAUSED_APP_SLUGS: ReadonlySet<string> = new Set(["raft-desktop"]);
+export const MINIDUMP_PAUSED_APP_SLUGS: ReadonlySet<string> = new Set<string>();
 
 /**
  * Lowest app version whose minidumps are kept, per app. Raft Desktop limits its
@@ -2190,7 +2190,9 @@ export async function handlePublicMinidumpSubmit(c: Context<{ Bindings: Env }>) 
   const versionCodeRaw = pick("version_code", "versionCode", "build");
   const versionCode =
     versionCodeRaw && /^\d+$/.test(versionCodeRaw) ? Math.trunc(Number(versionCodeRaw)) : null;
-  const processType = pick("process_type", "ptype", "type"); // main / renderer / gpu / utility
+  // Crashpad's own `ptype` names the crashed process (browser / renderer / gpu-process / utility);
+  // hands-electron's `process_type` annotation is a static "main" on every dump.
+  const processType = pick("ptype", "process_type", "type");
   const productKind = crashProductKind(pick("product_type", "product"));
   const metadata: Record<string, unknown> = {
     ...annotations,

@@ -13205,7 +13205,8 @@ describe("quiver public API v2 — scope resolution", () => {
     );
     form.set("version", "1.2.3");
     form.set("version_code", "1020300");
-    form.set("process_type", "renderer");
+    form.set("process_type", "main"); // hands-electron static annotation
+    form.set("ptype", "renderer"); // Crashpad: the process that crashed
     form.set("channel", "stable");
     form.set("guid", "abc-guid");
     form.set("custom_note", "hello");
@@ -13341,7 +13342,7 @@ describe("quiver public API v2 — scope resolution", () => {
       expect(res.status).toBe(413);
     });
 
-    it("discards Raft Desktop minidumps without storing them, answering 200", async () => {
+    it("discards Raft Desktop minidumps older than 1.35.0 without storing them, answering 200", async () => {
       const { env, store } = setup();
       await env.DB.prepare("UPDATE apps SET slug = 'raft-desktop' WHERE slug = 'scope-app'").run();
       const before = ((await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_tickets").first()) as any).n;
@@ -13357,7 +13358,7 @@ describe("quiver public API v2 — scope resolution", () => {
       expect(after).toBe(before);
     });
 
-    it("once the Raft Desktop pause is lifted, keeps only dumps from 1.35.0 on", async () => {
+    it("keeps Raft Desktop minidumps only from 1.35.0 on", async () => {
       const { MINIDUMP_PAUSED_APP_SLUGS } = await import("../src/routes/feedback");
       const paused = MINIDUMP_PAUSED_APP_SLUGS as Set<string>;
       const wasPaused = paused.delete("raft-desktop");
@@ -13375,7 +13376,7 @@ describe("quiver public API v2 — scope resolution", () => {
           expect(store.size).toBe(0);
           expect(await count()).toBe(before);
         }
-        for (const version of ["1.35.0", "1.76.1", "2.0.0-nightly.20261222"]) {
+        for (const version of ["1.35.0", "1.76.1", "1.76.0-canary.1234", "2.0.0-nightly.20261222"]) {
           const { contentType, bytes } = await multipart(version);
           const res = await submit(env, await gzip(bytes), {
             "Content-Type": contentType,
@@ -13388,7 +13389,7 @@ describe("quiver public API v2 — scope resolution", () => {
           ).bind(id).first()) as any;
           expect(ticket).toEqual({ version_name: version });
         }
-        expect(store.size).toBe(3);
+        expect(store.size).toBe(4);
       } finally {
         if (wasPaused) paused.add("raft-desktop");
       }
