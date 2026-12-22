@@ -2080,7 +2080,7 @@ const CRASH_PRODUCT_LABEL: Record<CrashProductKind, string> = {
  * unrelated programs (with their memory) arrive as Desktop crashes. Remove an
  * app once its uploads only contain its own processes.
  */
-export const MINIDUMP_PAUSED_APP_SLUGS: ReadonlySet<string> = new Set(["raft-desktop"]);
+export const MINIDUMP_PAUSED_APP_SLUGS: ReadonlySet<string> = new Set<string>();
 
 /**
  * Lowest app version whose minidumps are kept, per app. Raft Desktop limits its

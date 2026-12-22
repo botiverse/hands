@@ -13341,7 +13341,7 @@ describe("quiver public API v2 — scope resolution", () => {
       expect(res.status).toBe(413);
     });
 
-    it("discards Raft Desktop minidumps without storing them, answering 200", async () => {
+    it("discards Raft Desktop minidumps older than 1.35.0 without storing them, answering 200", async () => {
       const { env, store } = setup();
       await env.DB.prepare("UPDATE apps SET slug = 'raft-desktop' WHERE slug = 'scope-app'").run();
       const before = ((await env.DB.prepare("SELECT COUNT(*) AS n FROM feedback_tickets").first()) as any).n;
@@ -13357,7 +13357,7 @@ describe("quiver public API v2 — scope resolution", () => {
       expect(after).toBe(before);
     });
 
-    it("once the Raft Desktop pause is lifted, keeps only dumps from 1.35.0 on", async () => {
+    it("keeps Raft Desktop minidumps only from 1.35.0 on", async () => {
       const { MINIDUMP_PAUSED_APP_SLUGS } = await import("../src/routes/feedback");
       const paused = MINIDUMP_PAUSED_APP_SLUGS as Set<string>;
       const wasPaused = paused.delete("raft-desktop");
