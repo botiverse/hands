@@ -13205,7 +13205,8 @@ describe("quiver public API v2 — scope resolution", () => {
     );
     form.set("version", "1.2.3");
     form.set("version_code", "1020300");
-    form.set("process_type", "renderer");
+    form.set("process_type", "main"); // hands-electron static annotation
+    form.set("ptype", "renderer"); // Crashpad: the process that crashed
     form.set("channel", "stable");
     form.set("guid", "abc-guid");
     form.set("custom_note", "hello");
@@ -13375,7 +13376,7 @@ describe("quiver public API v2 — scope resolution", () => {
           expect(store.size).toBe(0);
           expect(await count()).toBe(before);
         }
-        for (const version of ["1.35.0", "1.76.1", "2.0.0-nightly.20261222"]) {
+        for (const version of ["1.35.0", "1.76.1", "1.76.0-canary.1234", "2.0.0-nightly.20261222"]) {
           const { contentType, bytes } = await multipart(version);
           const res = await submit(env, await gzip(bytes), {
             "Content-Type": contentType,
@@ -13388,7 +13389,7 @@ describe("quiver public API v2 — scope resolution", () => {
           ).bind(id).first()) as any;
           expect(ticket).toEqual({ version_name: version });
         }
-        expect(store.size).toBe(3);
+        expect(store.size).toBe(4);
       } finally {
         if (wasPaused) paused.add("raft-desktop");
       }
