@@ -164,6 +164,7 @@ const APPENDABLE_ARTIFACT_KINDS = new Set([
   "proguard-mapping",
   "native-symbols",
   "dsym",
+  "breakpad-symbols",
 ]);
 
 /** A filetype allowed for each appendable kind, so a symbol slot cannot be used to smuggle a binary. */
@@ -171,11 +172,18 @@ const APPENDABLE_FILETYPES: Record<string, Set<string>> = {
   "proguard-mapping": new Set(["mapping.txt"]),
   "native-symbols": new Set(["symbols.zip"]),
   dsym: new Set(["dSYM.zip", "dsym.zip", "zip"]),
+  "breakpad-symbols": new Set(["breakpad.zip"]),
 };
 
-function isAppendableSymbolAsset(kind: string, filetype: string): boolean {
+/**
+ * Breakpad symbols are looked up by the crashing client's platform and arch,
+ * so an appended archive must name one desktop target; one without would never
+ * be found.
+ */
+function isAppendableSymbolAsset(kind: string, filetype: string, platform: string, arch: string | null): boolean {
   const allowed = APPENDABLE_FILETYPES[kind];
-  return allowed !== undefined && allowed.has(filetype);
+  if (allowed === undefined || !allowed.has(filetype) || !APPENDABLE_ARTIFACT_KINDS.has(kind)) return false;
+  return kind !== "breakpad-symbols" || isDesktopTarget(`${platform}-${arch ?? ""}`);
 }
 
 /** A slot that carries one desktop target: its manifest, archive or installer. */
@@ -436,7 +444,7 @@ export async function handleDeclareBuildAssetUpload(c: AdminContext) {
   const symbolAppend =
     build.status === "succeeded" &&
     build.artifact_mode !== "external" &&
-    isAppendableSymbolAsset(input.artifactKind, input.filetype);
+    isAppendableSymbolAsset(input.artifactKind, input.filetype, input.platform, input.arch);
   // A published desktop build may gain another target (see desktopTargetAppendRefusal).
   let desktopAppend = false;
   if (!newBuildUpload && !migrationUpload && !symbolAppend
@@ -922,7 +930,7 @@ export async function handleCompleteBuildAssetUpload(c: AdminContext) {
   const symbolAppend =
     row.build_status === "succeeded" &&
     row.artifact_mode !== "external" &&
-    isAppendableSymbolAsset(row.artifact_kind, row.filetype);
+    isAppendableSymbolAsset(row.artifact_kind, row.filetype, row.platform, row.arch);
   let desktopAppend = false;
   if (!newBuildUpload && !migrationUpload && !symbolAppend
     && row.build_status === "succeeded" && row.artifact_mode === "hands_r2"

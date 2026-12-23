@@ -211,13 +211,13 @@ describe("direct build asset upload routes", () => {
   }
 
   // Debug symbols may be appended to an already-published build; installables may not.
-  async function declareSymbol(kind: string, filetype: string, buildId = "build-1") {
+  async function declareSymbol(kind: string, filetype: string, buildId = "build-1", platform = "android", arch: string | null = null) {
     return app.request(`http://hands.test/api/apps/app-1/builds/${buildId}/assets/uploads`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        idempotency_key: `sym-${kind}-${filetype}`, artifact_kind: kind, platform: "android",
-        arch: null, variant: null, filetype, sha256: createHash("sha256").update(`${kind}${filetype}`).digest("hex"),
+        idempotency_key: `sym-${kind}-${filetype}-${platform}-${arch}`, artifact_kind: kind, platform,
+        arch, variant: null, filetype, sha256: createHash("sha256").update(`${kind}${filetype}`).digest("hex"),
         size_bytes: 7, filename: "f", content_type: "application/octet-stream",
       }),
     }, env);
@@ -231,6 +231,19 @@ describe("direct build asset upload routes", () => {
     markBuildSucceeded();
     const res = await declareSymbol("proguard-mapping", "mapping.txt");
     expect(res.status).toBe(201);
+  });
+
+  it("accepts Breakpad symbols for a desktop target on a published build", async () => {
+    markBuildSucceeded();
+    expect((await declareSymbol("breakpad-symbols", "breakpad.zip", "build-1", "darwin", "arm64")).status).toBe(201);
+    expect((await declareSymbol("breakpad-symbols", "breakpad.zip", "build-1", "win32", "x64")).status).toBe(201);
+  });
+
+  it("refuses Breakpad symbols that name no desktop target", async () => {
+    markBuildSucceeded();
+    expect((await declareSymbol("breakpad-symbols", "breakpad.zip", "build-1", "darwin", null)).status).toBe(409);
+    expect((await declareSymbol("breakpad-symbols", "breakpad.zip", "build-1", "android", null)).status).toBe(409);
+    expect((await declareSymbol("breakpad-symbols", "zip", "build-1", "darwin", "arm64")).status).toBe(409);
   });
 
   it("rejects an installable artifact on a published build", async () => {
