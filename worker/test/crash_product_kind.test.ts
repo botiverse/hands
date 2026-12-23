@@ -20,7 +20,9 @@ describe("minidump symbolication output is product-neutral", () => {
       hasSymbols: false,
       crashReason: "EXCEPTION_ACCESS_VIOLATION",
       crashAddress: "0x0",
-      versionCode: 1020300,
+      versionName: "1.2.3",
+      platform: "darwin",
+      arch: "arm64",
       stack: "0  app!main + 0x10",
       ...over,
     });
@@ -49,12 +51,12 @@ describe("minidump symbolication output is product-neutral", () => {
     expect(text()).not.toMatch(/`[^`]*publish[^`]*`/);
     // It still has to be actionable: the symbols hint and the version survive.
     expect(text()).toContain("Breakpad symbols");
-    expect(text()).toContain("1020300");
+    expect(text()).toContain("1.2.3 for darwin/arm64");
   });
 
   it("keeps the tip only when symbols are missing and a version is known", () => {
     expect(text({ hasSymbols: true })).not.toContain("Tip:");
-    expect(text({ versionCode: null })).not.toContain("Tip:");
+    expect(text({ versionName: null })).not.toContain("Tip:");
     expect(text()).toContain("Tip:");
   });
 

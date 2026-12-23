@@ -46,6 +46,7 @@ import { parsePatchCompression, xzArgs } from "./patch-compression.js";
 import { downloadMapping, filterMapping, indexMapping, openMapping, RetraceError, traceNames } from "./retrace.js";
 import { Readable } from "node:stream";
 import { DownloadError, downloadToFile } from "./download.js";
+import { breakpadSymFileName } from "./breakpad.js";
 
 const MAX_SYMBOLS_ARCHIVE_BYTES = 500 * 1024 * 1024;
 
@@ -550,9 +551,22 @@ app.post("/symbolicate-minidump", async (c) => {
     // Lay out uploaded .sym files into the Breakpad tree minidump-stackwalk
     // expects. Reading the MODULE header makes us layout-agnostic.
     let symbolCount = 0;
-    if (symbols instanceof File && symbols.size > 0) {
+    let haveSymbols = false;
+    if (c.req.header("x-symbols-url")) {
+      // Presigned URL from the Worker: the archive never passes through its memory.
+      // A failed download still leaves a module+offset stack worth returning.
+      try {
+        await downloadToFile(c.req.header("x-symbols-url")!, symZip, MAX_SYMBOLS_ARCHIVE_BYTES, "breakpad symbols archive");
+        haveSymbols = true;
+      } catch (err) {
+        console.error(`[symbolicate-minidump] symbols download failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else if (symbols instanceof File && symbols.size > 0) {
       if (symbols.size > 512 * 1024 * 1024) return c.json({ error: "symbols zip too large" }, 413);
       await writeFile(symZip, Buffer.from(await symbols.arrayBuffer()));
+      haveSymbols = true;
+    }
+    if (haveSymbols) {
       await execFileAsync("unzip", ["-o", "-q", symZip, "-d", symRaw], {
         maxBuffer: 8 * 1024 * 1024,
       });
@@ -574,7 +588,7 @@ app.post("/symbolicate-minidump", async (c) => {
         const debugName = m[2].trim();
         const dest = join(symTree, debugName, debugId);
         await mkdir(dest, { recursive: true });
-        await writeFile(join(dest, `${debugName}.sym`), await readFile(symFile));
+        await writeFile(join(dest, breakpadSymFileName(debugName)), await readFile(symFile));
         symbolCount++;
       }
     }

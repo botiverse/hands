@@ -333,7 +333,7 @@ hands builds publish-android raft-android \
 
 公开更新检查只使用可安装文件。映射文件、原生符号和元数据仍可通过已认证的管理 API 获取。
 
-向已有构建添加符号时，使用 `hands builds attach-symbols <app> <build-id> <file> --kind <kind>`。类型为 `proguard-mapping`、`native-symbols` 或 `dsym`；命令也会根据文件名推断类型。原生符号压缩包根据构建的 Android、HarmonyOS 或 iOS 产品类型选择平台；产品类型未知时必须明确传入 `--platform`。附件只能新增，不会替换同一槽位的已有文件。
+向已有构建添加符号时，使用 `hands builds attach-symbols <app> <build-id> <file> --kind <kind>`。类型为 `proguard-mapping`、`native-symbols`、`dsym` 或 `breakpad-symbols`；命令也会根据文件名推断类型。原生符号压缩包根据构建的 Android、HarmonyOS 或 iOS 产品类型选择平台；产品类型未知时必须明确传入 `--platform`。Breakpad 压缩包（`dump_syms` 生成的 `.sym` 文件打成 zip，目录结构不限）对应一个桌面目标，需要 `--platform` 和 `--arch`（例如 `--platform darwin --arch arm64`）：minidump 会用版本名、平台和架构都与它一致的那份符号解析。附件只能新增，不会替换同一槽位的已有文件。
 
 ## Google Play 轨道
 

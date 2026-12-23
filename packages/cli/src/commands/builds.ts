@@ -1888,21 +1888,25 @@ export function registerBuildCommands(program: Command): void {
   builds
     .command("attach-symbols <appIdOrSlug> <buildId> <file>")
     .description(
-      "Attach a debug-symbol file (ProGuard mapping, native symbols or dSYM) to an existing build, " +
+      "Attach a debug-symbol file (ProGuard mapping, native symbols, dSYM or Breakpad symbols) to an existing build, " +
         "including one that has already published. Add-only: an existing asset for the same slot is not replaced.",
     )
     .option(
       "--kind <kind>",
-      "proguard-mapping | native-symbols | dsym. Inferred from the filename when omitted.",
+      "proguard-mapping | native-symbols | dsym | breakpad-symbols. Inferred from the filename when omitted.",
     )
-    .option("--platform <platform>", "Platform for native symbols when the build type does not identify one.")
+    .option(
+      "--platform <platform>",
+      "Platform for native symbols when the build type does not identify one; for breakpad-symbols the desktop platform (darwin, win32, linux).",
+    )
+    .option("--arch <arch>", "CPU architecture for breakpad-symbols (arm64, x64).")
     .option("--json", "Output JSON.", false)
     .action(
       async (
         appIdOrSlug: string,
         buildId: string,
         filePath: string,
-        opts: { kind?: string; platform?: string; json?: boolean },
+        opts: { kind?: string; platform?: string; arch?: string; json?: boolean },
       ) => {
         if (!existsSync(filePath)) throw new Error(`missing file: ${filePath}`);
         const kind = opts.kind ?? inferSymbolKind(filePath);
@@ -1912,14 +1916,24 @@ export function registerBuildCommands(program: Command): void {
               "Only debug symbols can be attached to an existing build.",
           );
         }
-        if (opts.platform && kind !== "native-symbols") throw new Error("--platform is only valid for native-symbols");
+        const breakpad = kind === "breakpad-symbols";
+        if (opts.platform && kind !== "native-symbols" && !breakpad) {
+          throw new Error("--platform is only valid for native-symbols and breakpad-symbols");
+        }
+        if (opts.arch && !breakpad) throw new Error("--arch is only valid for breakpad-symbols");
+        if (breakpad && !BREAKPAD_TARGETS.has(`${opts.platform ?? ""}-${opts.arch ?? ""}`)) {
+          throw new Error(
+            `breakpad-symbols needs --platform and --arch naming one desktop target (${[...BREAKPAD_TARGETS].join(", ")}); ` +
+              "crash reports are matched to symbols by the platform and arch they were written on.",
+          );
+        }
         if (opts.platform && !/^[a-z0-9][a-z0-9-]{0,99}$/.test(opts.platform)) throw new Error("--platform must contain lowercase letters, numbers or hyphens");
         const appId = await resolveAppId(appIdOrSlug);
         const platform = opts.platform ?? await symbolPlatform(appId, buildId, kind);
         const asset = await uploadDirectBuildAsset(appId, buildId, filePath, {
           artifact_kind: kind,
           platform,
-          arch: null,
+          arch: breakpad ? opts.arch! : null,
           filetype: SYMBOL_FILETYPE[kind] ?? "mapping.txt",
         });
         if (shouldOutputJson(program, jsonRequested(program, opts.json))) {
@@ -2809,17 +2823,21 @@ async function uploadAndRegisterAsset(
 }
 
 /** Debug-symbol kinds the server accepts for appending. */
-const SYMBOL_KINDS = new Set(["proguard-mapping", "native-symbols", "dsym"]);
+const SYMBOL_KINDS = new Set(["proguard-mapping", "native-symbols", "dsym", "breakpad-symbols"]);
 const SYMBOL_FILETYPE: Record<string, string> = {
   "proguard-mapping": "mapping.txt",
   "native-symbols": "symbols.zip",
   dsym: "dSYM.zip",
+  "breakpad-symbols": "breakpad.zip",
 };
+/** Desktop targets a Breakpad archive may describe; the server accepts the same set. */
+const BREAKPAD_TARGETS = new Set(["darwin-arm64", "darwin-x64", "win32-x64", "win32-arm64", "linux-x64", "linux-arm64"]);
 
 function inferSymbolKind(filePath: string): string {
   const name = basename(filePath).toLowerCase();
   if (name.includes("mapping")) return "proguard-mapping";
   if (name.includes("dsym")) return "dsym";
+  if (name.includes("breakpad")) return "breakpad-symbols";
   return "native-symbols";
 }
 

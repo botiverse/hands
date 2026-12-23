@@ -2262,7 +2262,13 @@ export async function handlePublicMinidumpSubmit(c: Context<{ Bindings: Env }>) 
   ]);
 
   // Symbolicate against the version's breakpad-symbols asset (background).
-  const run = () => symbolicateMinidumpCrashTicket(c.env, app.id, ticketId, versionCode, dumpKey);
+  const target: MinidumpSymbolTarget = {
+    versionName,
+    versionCode,
+    platform: pick("platform"),
+    arch: pick("arch", "cpu_arch"),
+  };
+  const run = () => symbolicateMinidumpCrashTicket(c.env, app.id, ticketId, target, dumpKey);
   try {
     c.executionCtx.waitUntil(run());
   } catch {
@@ -3247,19 +3253,22 @@ export function minidumpSymbolicationText(input: {
   hasSymbols: boolean;
   crashReason: string | null;
   crashAddress: string | null;
-  versionCode: number | null;
+  versionName: string | null;
+  platform: string | null;
+  arch: string | null;
   stack: string;
 }): string {
   const header =
     `Symbolicated minidump crash (minidump-stackwalk` +
     `${input.hasSymbols ? "" : ", no breakpad-symbols asset — module+offset only"}):` +
     `${input.crashReason ? `\nReason: ${input.crashReason}${input.crashAddress ? ` @ ${input.crashAddress}` : ""}` : ""}`;
+  const target = input.platform && input.arch ? ` for ${input.platform}/${input.arch}` : "";
   const tip =
-    !input.hasSymbols && input.versionCode !== null
-      ? `\n\nTip: upload the version's Breakpad symbols (run dump_syms, then ` +
-        `this product's "hands builds" publish command with --symbols) ` +
-        `for version_code ${input.versionCode} to get function/file:line ` +
-        `resolution instead of raw module+offset.`
+    !input.hasSymbols && input.versionName !== null
+      ? `\n\nTip: upload the Breakpad symbols of version ${input.versionName}${target} ` +
+        `(run dump_syms, then this product's "hands builds" publish command with ` +
+        `--symbols, or hands builds attach-symbols for a published build) to get ` +
+        `function names instead of raw module+offset.`
       : "";
   return `${header}\n\n${input.stack}${tip}`.slice(0, 20_000);
 }
@@ -3287,6 +3296,14 @@ const MINIDUMP_SYSTEM_MODULE =
   /^(libsystem_[\w.]+|libdyld\.dylib|libc\+\+abi\.dylib|libobjc\.A\.dylib|CoreFoundation|libc\.so(\.\d+)*|libc-[\d.]+\.so|libpthread[\w.-]*\.so(\.\d+)*|ld-linux[\w.-]*|libstdc\+\+\.so(\.\d+)*|ntdll\.dll|kernelbase\.dll|kernel32\.dll|ucrtbase\.dll|msvcrt\.dll|vcruntime\d*\.dll)$/i;
 
 /**
+ * Functions that report a crash rather than cause it. Chromium's CHECK and
+ * NOTREACHED failures all crash inside `logging::LogMessage` (and its
+ * `logging::CheckError` / `logging::NotReachedError` variants), so once symbols
+ * name them, grouping on that frame would merge every assertion failure.
+ */
+const MINIDUMP_SKIPPED_FUNCTION = /^logging::/;
+
+/**
  * Grouping signature of a minidump: "<crash reason>@<frame>", the frame being
  * the first crashing-thread frame outside the OS runtime (falling back to the
  * top frame). A frame is named by its function without arguments, or, when
@@ -3303,7 +3320,9 @@ export function minidumpSignature(crashReason: string | null, frames: MinidumpSt
   };
   const named = frames.filter((frame) => name(frame) !== null);
   if (named.length === 0) return null;
-  const chosen = named.find((frame) => !MINIDUMP_SYSTEM_MODULE.test((frame.module ?? "").trim())) ?? named[0]!;
+  const chosen = named.find((frame) =>
+    !MINIDUMP_SYSTEM_MODULE.test((frame.module ?? "").trim())
+    && !MINIDUMP_SKIPPED_FUNCTION.test((frame.function ?? "").trim())) ?? named[0]!;
   const reason = (crashReason ?? "").trim() || "UnknownCrash";
   return `${reason}@${name(chosen)}`.slice(0, 300);
 }
@@ -3316,11 +3335,64 @@ export function minidumpOsVersion(os: string | null, osVersion: string | null): 
   return value ? value.slice(0, 100) : null;
 }
 
+/** Which build and target a minidump came from, to pick its breakpad-symbols asset. */
+export interface MinidumpSymbolTarget {
+  versionName: string | null;
+  versionCode: number | null;
+  /** Node's process.platform as the client reported it: darwin, win32, linux. */
+  platform: string | null;
+  /** Node's process.arch as the client reported it: arm64, x64. */
+  arch: string | null;
+}
+
+/** Above this the Worker never reads a symbol archive itself (its memory is 128 MB). */
+const MINIDUMP_SYMBOLS_INLINE_MAX_BYTES = 48 * 1024 * 1024;
+
+/**
+ * The breakpad-symbols asset for a minidump: the same app and version, for the
+ * platform/arch the dump was written on. Symbols are one archive per desktop
+ * target. Desktop version codes are not comparable between the client and the
+ * publisher (a client may report 1770100 for a build published as 1077001), so
+ * the version name decides: a build matching name and code first, then name,
+ * then code alone. Within a version, the client's target wins over an archive
+ * published without an arch (older `publish-electron --symbols` runs), which
+ * is still tried because minidump-stackwalk only applies symbols whose debug
+ * id matches. Only completed uploads count. Without a platform and arch only
+ * such arch-less archives can match.
+ */
+export async function findMinidumpSymbols(
+  env: Env,
+  appId: string,
+  target: MinidumpSymbolTarget,
+): Promise<{ r2_key: string; size_bytes: number } | null> {
+  const platform = (target.platform ?? "").trim().toLowerCase() || null;
+  const arch = (target.arch ?? "").trim().toLowerCase() || null;
+  if (target.versionName === null && target.versionCode === null) return null;
+  return env.DB.prepare(
+    `SELECT ba.r2_key, ba.size_bytes FROM build_assets ba
+     JOIN builds b ON b.id = ba.build_id
+     WHERE b.app_id = ?1
+       AND ba.artifact_kind = 'breakpad-symbols'
+       AND ((LOWER(ba.platform) = ?2 AND LOWER(ba.arch) = ?3) OR ba.arch IS NULL)
+       AND (b.version_name = ?4 OR b.version_code = ?5)
+       AND COALESCE(json_extract(ba.metadata_json, '$.upload_state'), 'ready') = 'ready'
+     ORDER BY
+       CASE WHEN b.version_name = ?4 AND b.version_code = ?5 THEN 0
+            WHEN b.version_name = ?4 THEN 1
+            ELSE 2 END,
+       CASE WHEN ba.arch IS NULL THEN 1 ELSE 0 END,
+       ba.created_at DESC
+     LIMIT 1`,
+  )
+    .bind(appId, platform, arch, target.versionName, target.versionCode)
+    .first<{ r2_key: string; size_bytes: number }>();
+}
+
 export async function symbolicateMinidumpCrashTicket(
   env: Env,
   appId: string,
   ticketId: string,
-  versionCode: number | null,
+  target: MinidumpSymbolTarget,
   minidumpR2Key: string,
 ): Promise<void> {
   try {
@@ -3328,35 +3400,40 @@ export async function symbolicateMinidumpCrashTicket(
     if (!dumpObj) return;
     const dumpBytes = await dumpObj.arrayBuffer();
 
-    // breakpad-symbols asset for this version (optional — stackwalk still
-    // returns module+offset frames without it, which is worth posting).
-    let symBytes: ArrayBuffer | null = null;
-    if (versionCode !== null) {
-      const sym = await env.DB.prepare(
-        `SELECT ba.r2_key FROM build_assets ba
-         JOIN builds b ON b.id = ba.build_id
-         WHERE b.app_id = ?1 AND b.version_code = ?2
-           AND ba.artifact_kind = 'breakpad-symbols'
-         ORDER BY ba.created_at DESC LIMIT 1`,
-      )
-        .bind(appId, versionCode)
-        .first<{ r2_key: string }>();
-      if (sym) {
-        const symObj = await env.APK_BUCKET.get(sym.r2_key);
-        if (symObj) symBytes = await symObj.arrayBuffer();
-      }
-    }
-
     const form = new FormData();
     form.append("minidump", new Blob([dumpBytes], { type: "application/x-minidump" }), "crash.dmp");
-    if (symBytes) {
-      form.append("symbols", new Blob([symBytes], { type: "application/zip" }), "symbols.zip");
+
+    // breakpad-symbols asset for this version and target (optional: stackwalk
+    // still returns module+offset frames without it, which is worth posting).
+    // The container downloads it from a presigned URL so the Worker never holds
+    // an archive that may approach its memory limit; a small one is sent inline
+    // when presigning is unavailable.
+    const headers: Record<string, string> = {};
+    let hasSymbols = false;
+    const sym = await findMinidumpSymbols(env, appId, target);
+    if (sym) {
+      const url = await privateDownloadUrl(
+        env,
+        { key: sym.r2_key, filetype: "zip", contentDisposition: "attachment" },
+        3600,
+      ).catch(() => null);
+      if (url) {
+        // A header, not a query parameter: the presigned URL must stay out of request logs.
+        headers["x-symbols-url"] = url;
+        hasSymbols = true;
+      } else if (sym.size_bytes <= MINIDUMP_SYMBOLS_INLINE_MAX_BYTES) {
+        const symObj = await env.APK_BUCKET.get(sym.r2_key);
+        if (symObj) {
+          form.append("symbols", new Blob([await symObj.arrayBuffer()], { type: "application/zip" }), "symbols.zip");
+          hasSymbols = true;
+        }
+      }
     }
 
     const { getRandom } = await import("@cloudflare/containers");
     const container = await getRandom(env.APK_PARSER, 1);
     const res = await container.fetch(
-      new Request("http://container/symbolicate-minidump", { method: "POST", body: form }),
+      new Request("http://container/symbolicate-minidump", { method: "POST", body: form, headers }),
     );
     if (!res.ok) return;
     const parsed = (await res.json()) as {
@@ -3381,16 +3458,21 @@ export async function symbolicateMinidumpCrashTicket(
     const stack = (parsed.stack_text ?? "").trim();
     if (!stack) return;
 
+    // Whether the container actually loaded symbol files: an image that ignores
+    // the URL, or a failed download, leaves zero.
+    const usedSymbols = typeof parsed.symbol_modules === "number" ? parsed.symbol_modules > 0 : hasSymbols;
     await appendSymbolication(
       env,
       ticketId,
       MINIDUMP_SYMBOLICATION_LABEL,
       "symbolicated",
       minidumpSymbolicationText({
-        hasSymbols: Boolean(symBytes),
+        hasSymbols: usedSymbols,
         crashReason: parsed.crash_reason ?? null,
         crashAddress: parsed.crash_address ?? null,
-        versionCode,
+        versionName: target.versionName,
+        platform: target.platform,
+        arch: target.arch,
         stack,
       }),
     );
