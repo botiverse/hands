@@ -67,6 +67,9 @@ int main(int argc, const char **argv) {
             abort();
         }
         if ([mode isEqualToString:@"plain"]) abort();
+        if ([mode isEqualToString:@"nsexception"]) {
+            [[NSException exceptionWithName:@"NSGenericException" reason:@"mutated while being enumerated" userInfo:nil] raise];
+        }
         if ([mode isEqualToString:@"stale"]) {
             Record(@"kotlin.Survived", @"long ago", 2);
             sleep(7);

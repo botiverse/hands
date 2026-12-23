@@ -36,6 +36,9 @@ enum {
 // append helpers below.
 static char gHandsCrashDir[512] = {0};
 static NSUncaughtExceptionHandler *gHandsPreviousExceptionHandler = NULL;
+/// Set once an uncaught NSException is recorded: the abort() that ends it
+/// raises SIGABRT, which must not be recorded as a second crash.
+static volatile sig_atomic_t gHandsUncaughtExceptionRecorded = 0;
 
 // App-registered diagnostics provider (see HandsCrashReporter.h). Written
 // once at init; read at upload time on a background queue. Guarded by a lock
@@ -204,6 +207,7 @@ static void HandsHandleException(NSException *exception) {
                              HandsTopAppFrame(frames),
                              @"uncaught_exception",
                              HandsFrameAddresses(exception.callStackReturnAddresses ?: @[], HandsMaxCrashFrames));
+    gHandsUncaughtExceptionRecorded = 1;
 
     if (gHandsPreviousExceptionHandler) {
         gHandsPreviousExceptionHandler(exception);
@@ -500,7 +504,9 @@ void HandsWriteSignalMetaFile(const char *metaPath, const char *signalName, long
 /// crash; backtrace()/backtrace_symbols_fd() are not strictly safe and are
 /// deliberately last.
 static void HandsHandleSignal(int signalNumber) {
-    if (gHandsCrashDir[0] == '\0') {
+    // The abort() after an uncaught NSException: already recorded, with the
+    // exception's name, reason and stack.
+    if (gHandsCrashDir[0] == '\0' || (signalNumber == SIGABRT && gHandsUncaughtExceptionRecorded)) {
         signal(signalNumber, SIG_DFL);
         raise(signalNumber);
         return;

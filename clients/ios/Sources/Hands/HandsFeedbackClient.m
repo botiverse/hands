@@ -14,7 +14,7 @@ static NSTimeInterval const HandsUploadTimeout = 120.0;
 
 // Hands iOS SDK version — reported in feedback/crash environment metadata.
 // Keep in sync with Hands.podspec on release.
-static NSString *const kHandsSDKVersion = @"0.3.0";
+static NSString *const kHandsSDKVersion = @"0.3.1";
 
 // Server-enforced: at most 9 attachments per ticket.
 static NSUInteger const HandsMaxAttachments = 9;

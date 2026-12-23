@@ -14,7 +14,7 @@ feedback endpoint. Objective-C, no dependencies, iOS 14.1+.
 ## Install (CocoaPods, via git)
 
 ```ruby
-pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.3.0'
+pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.3.1'
 ```
 
 ## Configure & start
@@ -68,6 +68,10 @@ crashed, recorded when it crashed, even though the report is uploaded by a
 later launch (possibly an updated build). Reports stored by SDK versions
 before 0.2.2 have no recorded build; they upload without version fields
 instead of borrowing the uploading build's.
+
+An uncaught `NSException` is one ticket. SDK versions before 0.3.1 also
+uploaded the `SIGABRT` of the abort that ends it as a second ticket; Hands
+closes that one as a duplicate of the exception's ticket.
 
 ## Unhandled Kotlin exceptions
 

@@ -443,6 +443,7 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
   let initialClosureReason: string | null = routineSystemKill ? "not_planned" : null;
   // Who closed it at intake (feedback_tickets.closure_source).
   let initialClosureSource: "rule" | "system" | null = routineSystemKill ? "system" : null;
+  let initialDuplicateOf: string | null = null;
 
   // Direct SDK clients are rate-limited by client IP. A trusted server proxy
   // may instead provide a stable pseudonymous reporter id, but only while
@@ -703,6 +704,20 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
     }
   }
 
+  // One uncaught NSException is recorded twice by the iOS SDK: as the
+  // exception, then as the SIGABRT of the abort() that ends it. Whichever
+  // report arrives second is matched to the first; the SIGABRT one is closed
+  // as a duplicate of the exception, which names what went wrong.
+  const abortPair = app.platform === "ios" && kind === "crash" && !routineSystemKill && !ruleHit
+    ? await findAbortExceptionPair(c.env, app.id, clientIpHash, metadata, signature)
+    : null;
+  if (abortPair?.duplicateOf) {
+    initialStatus = "closed";
+    initialClosureReason = "duplicate";
+    initialClosureSource = "system";
+    initialDuplicateOf = abortPair.duplicateOf;
+  }
+
   const now = Date.now();
   const ticketId = crypto.randomUUID();
   const submissionEventId = reporterIntegrationId ? crypto.randomUUID() : null;
@@ -711,7 +726,8 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
   // ticket's group (see decideCrashAlert). Routine system kills skip
   // real-time alerts; background ones are reported in a once-a-day summary.
   const crashAlertEligible = !externalBuild && (kind === "crash" || kind === "error")
-    && Boolean(signature) && Boolean(app.org_id) && !routineSystemKill && !ruleHit;
+    && Boolean(signature) && Boolean(app.org_id) && !routineSystemKill && !ruleHit
+    && !initialDuplicateOf;
   // Same pseudonymous actor that reporter comments carry
   // (`reporter:<HMAC(app, integration, reporter)>`), so a webhook consumer can
   // correlate a ticket with its later comments without seeing the raw id.
@@ -766,9 +782,9 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
         channel, device_id, device_model, os_version, arch, locale,
         metadata_json, client_ip_hash, signature, submission_id,
         submission_fingerprint, reporter_id, reporter_integration_id, created_at, updated_at,
-        crash_alert_pending_since, closure_source)
+        crash_alert_pending_since, closure_source, duplicate_of_ticket_id)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-              ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26
+              ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
        WHERE ?22 IS NULL OR EXISTS (
          SELECT 1 FROM app_reporter_routes r
          JOIN apps active_app ON active_app.id = r.app_id AND active_app.archived = 0
@@ -806,6 +822,7 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
       now,
       crashAlertEligible ? now : null,
       initialClosureSource,
+      initialDuplicateOf,
     ),
     ...attachmentRows.map((a) =>
       c.env.DB.prepare(
@@ -918,6 +935,9 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
     // remains the safety net.
     triggerDeliveryNow(c, c.env, now);
     if (ruleHit) await recordRuleHit(c.env.DB, ruleHit, now).catch(() => undefined);
+    if (abortPair?.abortTicketIds.length) {
+      await closeAbortDuplicates(c.env, app.id, ticketId, abortPair.abortTicketIds, now).catch(() => undefined);
+    }
   } catch (error) {
     if (submissionId && submissionFingerprint) {
       const existing = await findFeedbackSubmission(
@@ -1326,6 +1346,94 @@ const CRASH_ALERT_STALE_MS = 6 * 60 * 60_000;
 export function isSignalCrash(metadata: Record<string, unknown>): boolean {
   const reason = metadata["crash_reason"];
   return reason === "native_signal" || reason === "signal";
+}
+
+/**
+ * How far apart the two reports of one uncaught NSException are (see
+ * findAbortExceptionPair). The SIGABRT report's crash_at is cut to whole
+ * seconds; the abort follows the exception handler within milliseconds.
+ */
+const ABORT_AFTER_EXCEPTION_WINDOW_MS = 5_000;
+/** Both reports are uploaded in the same pass, from the same address. */
+const ABORT_AFTER_EXCEPTION_LOOKBACK_MS = 60 * 60_000;
+
+function crashAtMillis(metadata: Record<string, unknown>): number | null {
+  const raw = metadata["crash_at"];
+  const value = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw) : NaN;
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * The other report of the same uncaught NSException, when this iOS crash is
+ * one of a pair. The iOS SDK's NSUncaughtExceptionHandler records the
+ * exception; the abort() that follows raises SIGABRT, which its signal handler
+ * records too. Same device, same build, crash_at within
+ * ABORT_AFTER_EXCEPTION_WINDOW_MS. For a SIGABRT report, `duplicateOf` is the
+ * exception's ticket; for an exception report, `abortTicketIds` are the open
+ * SIGABRT tickets to close as its duplicates.
+ */
+export async function findAbortExceptionPair(
+  env: Env,
+  appId: string,
+  clientIpHash: string,
+  metadata: Record<string, unknown>,
+  signature: string | null,
+  now = Date.now(),
+): Promise<{ duplicateOf: string | null; abortTicketIds: string[] } | null> {
+  const isException = metadata["crash_reason"] === "uncaught_exception";
+  const isAbort = isSignalCrash(metadata) && Boolean(signature?.startsWith("SIGABRT@"));
+  if (!isException && !isAbort) return null;
+  const deviceId = metadata["device_id"] == null ? "" : String(metadata["device_id"]).slice(0, 200);
+  const crashAt = crashAtMillis(metadata);
+  if (!deviceId || crashAt === null) return null;
+  const versionCode = metadata["version_code"] == null ? null : Number(metadata["version_code"]);
+  const { results } = await env.DB.prepare(
+    `SELECT id, status, signature, metadata_json FROM feedback_tickets
+     WHERE app_id = ?1 AND client_ip_hash = ?2 AND created_at >= ?3
+       AND kind = 'crash' AND device_id = ?4
+       AND json_valid(metadata_json)
+       AND json_extract(metadata_json, '$.crash_reason') = ?5
+     ORDER BY created_at DESC LIMIT 20`,
+  ).bind(appId, clientIpHash, now - ABORT_AFTER_EXCEPTION_LOOKBACK_MS, deviceId,
+    isException ? "signal" : "uncaught_exception")
+    .all<{ id: string; status: string; signature: string | null; metadata_json: string }>();
+  const matches = (results ?? []).filter((row) => {
+    let other: Record<string, unknown>;
+    try {
+      other = JSON.parse(row.metadata_json);
+    } catch {
+      return false;
+    }
+    const otherAt = crashAtMillis(other);
+    if (otherAt === null || Math.abs(otherAt - crashAt) > ABORT_AFTER_EXCEPTION_WINDOW_MS) return false;
+    if (versionCode !== null && other["version_code"] != null && Number(other["version_code"]) !== versionCode) return false;
+    return isException ? Boolean(row.signature?.startsWith("SIGABRT@")) : true;
+  });
+  if (matches.length === 0) return null;
+  if (isAbort) return { duplicateOf: matches[0]!.id, abortTicketIds: [] };
+  return { duplicateOf: null, abortTicketIds: matches.filter((row) => row.status === "open").map((row) => row.id) };
+}
+
+/**
+ * Close SIGABRT tickets reported before the uncaught exception they end as
+ * its duplicates, and drop the crash alert they still owe. A ticket someone
+ * already triaged is left alone.
+ */
+async function closeAbortDuplicates(
+  env: Env,
+  appId: string,
+  exceptionTicketId: string,
+  abortTicketIds: string[],
+  now: number,
+): Promise<void> {
+  for (const id of abortTicketIds) {
+    await env.DB.prepare(
+      `UPDATE feedback_tickets
+       SET status = 'closed', closure_reason = 'duplicate', duplicate_of_ticket_id = ?1,
+           closure_source = 'system', crash_alert_pending_since = NULL, updated_at = ?2
+       WHERE app_id = ?3 AND id = ?4 AND status = 'open'`,
+    ).bind(exceptionTicketId, now, appId, id).run();
+  }
 }
 
 /**

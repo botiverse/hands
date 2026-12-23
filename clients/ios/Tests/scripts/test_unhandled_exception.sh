@@ -26,7 +26,7 @@ run() {
   CFFIXED_USER_HOME="$tmp/$1" "$tmp/host_test" "$1" >/dev/null 2>&1 || true
   CFFIXED_USER_HOME="$tmp/$1" "$tmp/host_test" upload >"$tmp/$1.json" 2>/dev/null
 }
-for mode in abort long plain stale thread segv; do run "$mode" & done
+for mode in abort long plain stale thread segv nsexception; do run "$mode" & done
 wait
 
 python3 - "$tmp" <<'PY'
@@ -55,5 +55,9 @@ for mode, signal in (("plain", "SIGABRT"), ("stale", "SIGABRT"), ("thread", "SIG
     r = sent(mode)
     assert not [k for k in r if k.startswith("crash_unhandled")], (mode, r)
     assert r["message"].startswith(f"Crash: {signal}"), (mode, r)
+# One uncaught NSException is one report: the SIGABRT of the abort() that
+# ends it is not recorded again.
+r = sent("nsexception")
+assert r["crash_reason"] == "uncaught_exception" and r["crash_exception_class"] == "NSGenericException", r
 print("test_unhandled_exception: ok")
 PY
