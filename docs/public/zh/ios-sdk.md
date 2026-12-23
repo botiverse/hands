@@ -12,7 +12,7 @@ order: 11
 ## 安装（通过 Git 使用 CocoaPods）
 
 ```ruby
-pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.3.0'
+pod 'Hands', :git => 'https://github.com/botiverse/hands.git', :tag => 'ios-v0.3.1'
 ```
 
 ## 配置和启动
@@ -52,6 +52,8 @@ Hands.submitFeedback(
 `Hands.install(with:)` 会捕获未处理的 `NSException` 和致命信号，上传为 `kind=crash` 工单，并在控制台按特征分组，无需额外接线。
 
 崩溃工单中的版本、构建号和提交记录来自发生崩溃时的构建，即使报告由后续启动（可能是更新后的构建）上传也是如此。0.2.2 之前的 SDK 存储的报告没有记录构建信息，上传时不会填写版本字段，也不会借用上传它的构建信息。
+
+一次未捕获的 `NSException` 只生成一张工单。0.3.1 之前的 SDK 还会把随后终止进程的 `SIGABRT` 作为第二张工单上传；Hands 会把它关闭为该异常工单的重复项。
 
 ## 未处理的 Kotlin 异常
 
