@@ -103,7 +103,8 @@ function environment(osVersion: string | null = null) {
        VALUES (?, ?, 'breakpad-symbols', ?, ?, NULL, 'breakpad.zip', ?, 'h', 1, ?, 0, ?)`,
     ).run(id, `b-${build.version_name}-${build.version_code}`, platform, arch, `sym/${id}`, JSON.stringify({ upload_state: uploadState }), createdAt);
   };
-  return { env, row, symbols };
+  const comment = () => (sqlite.prepare("SELECT symbolicated_stack FROM feedback_tickets WHERE id = 't1'").get() as { symbolicated_stack: string | null }).symbolicated_stack ?? "";
+  return { env, row, symbols, comment };
 }
 
 describe("minidump signature and OS", () => {
@@ -179,6 +180,22 @@ describe("minidump symbol lookup", () => {
     expect((await findMinidumpSymbols(env, "app", client))?.r2_key).toBe("sym/exact");
   });
 
+  it("does not let a different version that shares the client's code beat the version name", async () => {
+    const { env, symbols } = environment();
+    symbols("right", { version_name: "1.77.1", version_code: 1077001 }, "darwin", "arm64", 1);
+    symbols("code-only", { version_name: "1.0.77", version_code: 1770100 }, "darwin", "arm64", 2);
+    expect((await findMinidumpSymbols(env, "app", client))?.r2_key).toBe("sym/right");
+  });
+
+  it("falls back to an archive published without an arch, after the client's target", async () => {
+    const { env, symbols } = environment();
+    symbols("legacy", { version_name: "1.77.1", version_code: 1077001 }, "win32", null, 2);
+    expect((await findMinidumpSymbols(env, "app", client))?.r2_key).toBe("sym/legacy");
+    expect((await findMinidumpSymbols(env, "app", { ...client, platform: null, arch: null }))?.r2_key).toBe("sym/legacy");
+    symbols("target", { version_name: "1.77.1", version_code: 1077001 }, "DARWIN", "ARM64", 1);
+    expect((await findMinidumpSymbols(env, "app", client))?.r2_key).toBe("sym/target");
+  });
+
   it("ignores an upload that has not completed", async () => {
     const { env, symbols } = environment();
     symbols("pending", { version_name: "1.77.1", version_code: 1077001 }, "darwin", "arm64", 1, "pending_upload");
@@ -207,5 +224,18 @@ describe("minidump symbol lookup", () => {
     expect(sent?.headers.get("x-symbols-url")).toBe("https://r2.example/sym/mac-arm");
     expect(reads).toEqual(["feedback/app/t1/minidump.dmp"]);
     expect((await sent!.formData()).get("symbols")).toBeNull();
+  });
+
+  it("reports missing symbols when the container loaded none", async () => {
+    stackwalk = { crash_reason: "SIGSEGV", symbol_modules: 0, frames: [{ index: 0, module: "Electron Framework", offset: "0x10" }], stack_text: "#00 Electron Framework + 0x10" };
+    const { env, symbols, comment } = environment();
+    symbols("mac-arm", { version_name: "1.77.1", version_code: 1077001 }, "darwin", "arm64");
+    presign = "https://r2.example";
+    try {
+      await symbolicateMinidumpCrashTicket(env, "app", "t1", client, "feedback/app/t1/minidump.dmp");
+    } finally {
+      presign = null;
+    }
+    expect(comment()).toContain("no breakpad-symbols asset");
   });
 });

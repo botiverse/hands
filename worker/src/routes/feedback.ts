@@ -3349,32 +3349,39 @@ export interface MinidumpSymbolTarget {
 const MINIDUMP_SYMBOLS_INLINE_MAX_BYTES = 48 * 1024 * 1024;
 
 /**
- * The breakpad-symbols asset for a minidump: the same app, version and
- * platform/arch. Symbols are one archive per desktop target, so without a
- * platform and arch there is nothing to choose between and none is used.
- * Desktop version codes are not comparable between the client and the
+ * The breakpad-symbols asset for a minidump: the same app and version, for the
+ * platform/arch the dump was written on. Symbols are one archive per desktop
+ * target. Desktop version codes are not comparable between the client and the
  * publisher (a client may report 1770100 for a build published as 1077001), so
- * the version name matches too; a build whose version code also matches wins.
- * Only completed uploads count.
+ * the version name decides: a build matching name and code first, then name,
+ * then code alone. Within a version, the client's target wins over an archive
+ * published without an arch (older `publish-electron --symbols` runs), which
+ * is still tried because minidump-stackwalk only applies symbols whose debug
+ * id matches. Only completed uploads count. Without a platform and arch only
+ * such arch-less archives can match.
  */
 export async function findMinidumpSymbols(
   env: Env,
   appId: string,
   target: MinidumpSymbolTarget,
 ): Promise<{ r2_key: string; size_bytes: number } | null> {
-  const platform = (target.platform ?? "").trim().toLowerCase();
-  const arch = (target.arch ?? "").trim().toLowerCase();
-  if (!platform || !arch) return null;
+  const platform = (target.platform ?? "").trim().toLowerCase() || null;
+  const arch = (target.arch ?? "").trim().toLowerCase() || null;
   if (target.versionName === null && target.versionCode === null) return null;
   return env.DB.prepare(
     `SELECT ba.r2_key, ba.size_bytes FROM build_assets ba
      JOIN builds b ON b.id = ba.build_id
      WHERE b.app_id = ?1
        AND ba.artifact_kind = 'breakpad-symbols'
-       AND ba.platform = ?2 AND ba.arch = ?3
+       AND ((LOWER(ba.platform) = ?2 AND LOWER(ba.arch) = ?3) OR ba.arch IS NULL)
        AND (b.version_name = ?4 OR b.version_code = ?5)
        AND COALESCE(json_extract(ba.metadata_json, '$.upload_state'), 'ready') = 'ready'
-     ORDER BY (b.version_code IS NOT NULL AND b.version_code = ?5) DESC, ba.created_at DESC
+     ORDER BY
+       CASE WHEN b.version_name = ?4 AND b.version_code = ?5 THEN 0
+            WHEN b.version_name = ?4 THEN 1
+            ELSE 2 END,
+       CASE WHEN ba.arch IS NULL THEN 1 ELSE 0 END,
+       ba.created_at DESC
      LIMIT 1`,
   )
     .bind(appId, platform, arch, target.versionName, target.versionCode)
@@ -3451,13 +3458,16 @@ export async function symbolicateMinidumpCrashTicket(
     const stack = (parsed.stack_text ?? "").trim();
     if (!stack) return;
 
+    // Whether the container actually loaded symbol files: an image that ignores
+    // the URL, or a failed download, leaves zero.
+    const usedSymbols = typeof parsed.symbol_modules === "number" ? parsed.symbol_modules > 0 : hasSymbols;
     await appendSymbolication(
       env,
       ticketId,
       MINIDUMP_SYMBOLICATION_LABEL,
       "symbolicated",
       minidumpSymbolicationText({
-        hasSymbols,
+        hasSymbols: usedSymbols,
         crashReason: parsed.crash_reason ?? null,
         crashAddress: parsed.crash_address ?? null,
         versionName: target.versionName,
