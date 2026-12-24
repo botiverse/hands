@@ -10,7 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readdirSync, readFileSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, type FileHandle } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
@@ -83,6 +83,51 @@ export async function sha1File(path: string): Promise<string> {
   return hash.digest("hex").toUpperCase();
 }
 
+interface ZipEntry { name: string; crc32: number; method: number; compressed: number; local: number }
+
+async function readCentralDirectory(fh: FileHandle, path: string): Promise<ZipEntry[]> {
+  const { size } = await fh.stat();
+  const tailLen = Math.min(size, 22 + 0xffff);
+  const tail = Buffer.alloc(tailLen);
+  await fh.read(tail, 0, tailLen, size - tailLen);
+  let eocd = -1;
+  for (let i = tailLen - 22; i >= 0; i--) {
+    if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error(`${basename(path)} is not a zip archive`);
+  const count = tail.readUInt16LE(eocd + 10);
+  const cdSize = tail.readUInt32LE(eocd + 12);
+  const cdOffset = tail.readUInt32LE(eocd + 16);
+  if (cdOffset === 0xffffffff || count === 0xffff) throw new Error(`${basename(path)} is a zip64 archive, which is not supported`);
+  const cd = Buffer.alloc(cdSize);
+  await fh.read(cd, 0, cdSize, cdOffset);
+  const entries: ZipEntry[] = [];
+  let p = 0;
+  for (let n = 0; n < count; n++) {
+    if (cd.readUInt32LE(p) !== 0x02014b50) throw new Error(`${basename(path)} has a damaged central directory`);
+    const nameLen = cd.readUInt16LE(p + 28);
+    entries.push({
+      name: cd.toString("utf8", p + 46, p + 46 + nameLen),
+      crc32: cd.readUInt32LE(p + 16),
+      method: cd.readUInt16LE(p + 10),
+      compressed: cd.readUInt32LE(p + 20),
+      local: cd.readUInt32LE(p + 42),
+    });
+    p += 46 + nameLen + cd.readUInt16LE(p + 30) + cd.readUInt16LE(p + 32);
+  }
+  return entries;
+}
+
+/** Names and CRC32s of a zip's entries, from its central directory. */
+export async function listZipEntries(path: string): Promise<Array<{ name: string; crc32: number }>> {
+  const fh = await open(path, "r");
+  try {
+    return (await readCentralDirectory(fh, path)).map(({ name, crc32 }) => ({ name, crc32 }));
+  } finally {
+    await fh.close();
+  }
+}
+
 /**
  * Read one entry of a zip without extracting the rest. Supports stored and deflated
  * entries, which is what NuGet packages use; zip64 archives are refused.
@@ -90,32 +135,7 @@ export async function sha1File(path: string): Promise<string> {
 export async function readZipEntry(path: string, match: (name: string) => boolean): Promise<{ name: string; data: Buffer } | null> {
   const fh = await open(path, "r");
   try {
-    const { size } = await fh.stat();
-    const tailLen = Math.min(size, 22 + 0xffff);
-    const tail = Buffer.alloc(tailLen);
-    await fh.read(tail, 0, tailLen, size - tailLen);
-    let eocd = -1;
-    for (let i = tailLen - 22; i >= 0; i--) {
-      if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-    }
-    if (eocd < 0) throw new Error(`${basename(path)} is not a zip archive`);
-    const entries = tail.readUInt16LE(eocd + 10);
-    const cdSize = tail.readUInt32LE(eocd + 12);
-    const cdOffset = tail.readUInt32LE(eocd + 16);
-    if (cdOffset === 0xffffffff || entries === 0xffff) throw new Error(`${basename(path)} is a zip64 archive, which is not supported`);
-    const cd = Buffer.alloc(cdSize);
-    await fh.read(cd, 0, cdSize, cdOffset);
-    let p = 0;
-    for (let n = 0; n < entries; n++) {
-      if (cd.readUInt32LE(p) !== 0x02014b50) throw new Error(`${basename(path)} has a damaged central directory`);
-      const method = cd.readUInt16LE(p + 10);
-      const compressed = cd.readUInt32LE(p + 20);
-      const nameLen = cd.readUInt16LE(p + 28);
-      const extraLen = cd.readUInt16LE(p + 30);
-      const commentLen = cd.readUInt16LE(p + 32);
-      const local = cd.readUInt32LE(p + 42);
-      const name = cd.toString("utf8", p + 46, p + 46 + nameLen);
-      p += 46 + nameLen + extraLen + commentLen;
+    for (const { name, method, compressed, local } of await readCentralDirectory(fh, path)) {
       if (!match(name)) continue;
       const header = Buffer.alloc(30);
       await fh.read(header, 0, 30, local);

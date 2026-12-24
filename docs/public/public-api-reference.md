@@ -74,6 +74,19 @@ SDK before 0.16.2), Hands prefers a patch made from an APK of the offered
 asset's arch. A client must not apply a patch whose `from_sha256` differs from
 its installed APK.
 
+### Dex metadata
+
+When the build has dex metadata for the offered APK (`hands builds
+publish-android --dex-metadata`), the response carries a `dex_metadata` array
+beside `asset`, one entry per profile format: `profile_format`, `min_sdk` and
+`max_sdk` (`null` for no upper limit), `download_url`, `size_bytes` and
+`sha256`. A client that installs through a `PackageInstaller` session writes
+the entry for its Android version as `base.dm` next to `base.apk`; Android then
+compiles the profiled code at install time instead of when the phone is next
+idle and charging. It describes the APK's exact bytes, so it also fits an APK
+rebuilt from a delta patch. Check `sha256` first: a damaged file makes the
+whole install fail. Without it, install the APK alone.
+
 ### Staged rollouts
 
 Releases can be published to a percentage of devices. The server buckets

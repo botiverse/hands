@@ -933,5 +933,8 @@
   "{version_id, version_string, version_state, mode, action, phased_release: {id, state, start_date, current_day, total_pause_days} | null, changed, planned_state?, readback_confirmed?}.": "{version_id, version_string, version_state, mode, action, phased_release: {id, state, start_date, current_day, total_pause_days} | null, changed, planned_state?, readback_confirmed?}。",
   "Apple accepted the change but the readback did not confirm it yet.": "Apple 已接受更改，但读回尚未确认。",
   "version_string is required, or the action is invalid.": "缺少 version_string，或 action 无效。",
-  "The change is not possible from the current state (VERSION_ALREADY_RELEASED, NO_PHASED_RELEASE, PHASED_RELEASE_STATE_CONFLICT, VERSION_STATE_UNKNOWN).": "当前状态下无法进行此更改（VERSION_ALREADY_RELEASED、NO_PHASED_RELEASE、PHASED_RELEASE_STATE_CONFLICT、VERSION_STATE_UNKNOWN）。"
+  "The change is not possible from the current state (VERSION_ALREADY_RELEASED, NO_PHASED_RELEASE, PHASED_RELEASE_STATE_CONFLICT, VERSION_STATE_UNKNOWN).": "当前状态下无法进行此更改（VERSION_ALREADY_RELEASED、NO_PHASED_RELEASE、PHASED_RELEASE_STATE_CONFLICT、VERSION_STATE_UNKNOWN）。",
+  "Compiled-profile format, as profgen names it: `v0_1_5_s` or `v0_1_0_p`.": "编译后 profile 的格式，采用 profgen 的命名：`v0_1_5_s` 或 `v0_1_0_p`。",
+  "Last Android API level that reads this format; null for no upper limit.": "能读取该格式的最高 Android API 级别；没有上限时为 null。",
+  "Dex metadata (`.dm`) files made from exactly the offered `asset` APK, present only when the build has them. Written as `base.dm` in the same install session as `base.apk` (also when the APK was rebuilt from a patch), Android compiles the app at install time. Verify `sha256` first: a damaged file makes the whole install fail.": "Dex metadata（`.dm`）文件，由所提供的 `asset` APK 本身生成，仅当构建包含这些文件时返回。把它以 `base.dm` 写入与 `base.apk` 相同的安装会话（APK 由补丁还原时也一样），Android 会在安装时编译应用。请先校验 `sha256`：文件损坏会导致整个安装失败。"
 }

@@ -129,6 +129,7 @@ export const PUBLIC_COPY_KINDS = [
   "installable",
   "checksums",
   "delta-patch",
+  "dex-metadata",
   "electron-blockmap",
   "update-patch",
   "velopack-package",

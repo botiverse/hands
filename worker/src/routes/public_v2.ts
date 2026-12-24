@@ -790,6 +790,17 @@ export async function handlePublicV2UpdateCheck(c: Context<{ Bindings: Env }>) {
         })
       : null;
 
+  const dexMetadata = asset.filetype === "apk" && asset.sha256
+    ? await findDexMetadata(c, {
+        buildId: latest.build.id,
+        appSlug: latest.app.slug,
+        releaseId: latest.scoped?.release_id ?? null,
+        apkSha256: asset.sha256,
+        origin: publicRequestOrigin(c),
+        ttl: latest.expires_in,
+      })
+    : [];
+
   return c.json({
     update_available: true,
     app: latest.app,
@@ -808,6 +819,7 @@ export async function handlePublicV2UpdateCheck(c: Context<{ Bindings: Env }>) {
     },
     asset,
     ...(patch ? { patch } : {}),
+    ...(dexMetadata.length > 0 ? { dex_metadata: dexMetadata } : {}),
     scoped: latest.scoped,
     expires_in: latest.expires_in,
   });
@@ -1308,6 +1320,48 @@ export function chooseDeltaPatch(
   return eligible[0]?.row ?? null;
 }
 
+/** Android versions that read each compiled-profile format; a `.dm` in another format is ignored by Android. */
+const DEX_METADATA_SDK_RANGE: Record<string, { min_sdk: number; max_sdk: number | null }> = {
+  v0_1_5_s: { min_sdk: 31, max_sdk: null },
+  v0_1_0_p: { min_sdk: 28, max_sdk: 30 },
+};
+
+/**
+ * The dex metadata (`.dm`) files made from the offered APK, one per profile format. Matched by the
+ * APK's hash: Android installs one made from another APK but compiles nothing.
+ */
+async function findDexMetadata(
+  c: Context<{ Bindings: Env }>,
+  args: { buildId: string; appSlug: string; releaseId: string | null; apkSha256: string; origin: string; ttl: number },
+) {
+  const rows = (await c.env.DB.prepare(
+    `SELECT id, r2_key, variant, size_bytes, lower(file_hash) AS sha256
+     FROM build_assets
+     WHERE build_id = ?1
+       AND artifact_kind = 'dex-metadata' AND filetype = 'dm'
+       AND file_hash IS NOT NULL
+       AND lower(json_extract(metadata_json, '$.apk_sha256')) = lower(?2)
+     ORDER BY variant DESC`,
+  )
+    .bind(args.buildId, args.apkSha256)
+    .all<{ id: string; r2_key: string; variant: string | null; size_bytes: number; sha256: string }>()).results ?? [];
+  const offers = [];
+  for (const row of rows) {
+    const range = DEX_METADATA_SDK_RANGE[row.variant ?? ""];
+    if (!range) continue;
+    offers.push({
+      profile_format: row.variant!,
+      ...range,
+      download_url: args.releaseId
+        ? releaseAssetUrl(args.origin, args.appSlug, args.releaseId, row.id)
+        : await generateSignedR2Url(c.env, row.r2_key, args.ttl, args.origin),
+      size_bytes: row.size_bytes,
+      sha256: row.sha256,
+    });
+  }
+  return offers;
+}
+
 /**
  * Find a delta-patch asset on the target build that upgrades the client's
  * installed version for its arch, returning a signed offer only when the patch
@@ -1759,6 +1813,7 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
        AND (
          ba.artifact_kind IN ('installable', 'desktop-manifest', 'desktop-archive')
          OR (ba.artifact_kind = 'delta-patch' AND ba.filetype IN ('patch', 'patch.xz', 'zpatch.xz'))
+         OR (ba.artifact_kind = 'dex-metadata' AND ba.filetype = 'dm')
        )
        AND b.product_type != 'ios-simulator-qa' AND b.release_type != 'qa'
        AND r.product_type != 'ios-simulator-qa' AND r.release_type != 'qa'
@@ -1848,7 +1903,7 @@ export async function handlePublicR2Download(c: Context<{ Bindings: Env }>) {
  * `/dl/{slug}/releases/{releaseId}/assets/{assetId}`. It never expires: handleReleaseAssetDownload
  * decides at request time where the bytes come from (the CDN copy or a fresh signed R2 URL),
  * so a client may queue it or retry it hours later. Used for files `/dl/.../{target}` cannot
- * address: delta patches, desktop update manifests and archives, and installer downloads.
+ * address: delta patches, dex metadata, desktop update manifests and archives, and installer downloads.
  */
 export function releaseAssetUrl(origin: string, appSlug: string, releaseId: string, assetId: string): string {
   return `${origin}/dl/${encodeURIComponent(appSlug)}/releases/${encodeURIComponent(releaseId)}/assets/${encodeURIComponent(assetId)}`;
@@ -1857,8 +1912,8 @@ export function releaseAssetUrl(origin: string, appSlug: string, releaseId: stri
 /**
  * GET /dl/:slug/releases/:releaseId/assets/:assetId — one file of a release `/dl` serves by id
  * (PUBLIC_RELEASE_PREDICATE: active, or superseded and neither hidden nor QA; never a QA
- * build or release, as on `/public/r2`), limited to the kinds `/public/r2` serves for releases: installables, desktop manifests and archives, and
- * delta patches. Answers with a redirect made now, so the URL itself never expires.
+ * build or release, as on `/public/r2`), limited to the kinds `/public/r2` serves for releases: installables, desktop manifests and archives,
+ * delta patches and dex metadata. Answers with a redirect made now, so the URL itself never expires.
  */
 export async function handleReleaseAssetDownload(c: Context<{ Bindings: Env }>) {
   const slug = c.req.param("slug") ?? "";
@@ -1880,6 +1935,7 @@ export async function handleReleaseAssetDownload(c: Context<{ Bindings: Env }>) 
         AND (
           ba.artifact_kind = 'installable'
           OR (ba.artifact_kind = 'delta-patch' AND ba.filetype IN ('patch', 'patch.xz', 'zpatch.xz'))
+          OR (ba.artifact_kind = 'dex-metadata' AND ba.filetype = 'dm')
           -- Desktop files only once sealed by the direct upload protocol, as /desktop/update offers them.
           OR (ba.artifact_kind IN ('desktop-manifest', 'desktop-archive') AND EXISTS (
             SELECT 1 FROM build_asset_ingest_attempt i

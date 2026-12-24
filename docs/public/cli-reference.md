@@ -396,6 +396,22 @@ gets its own patch, and every patch records the sha256 of the APK it applies to
 (`from_sha256`). For a hand-made patch, `--delta-patch
 <version_code>@<source_apk_sha256>=<path>` records it too.
 
+`--dex-metadata <path>` (CLI 0.5.111+) adds the APK's compiled baseline profile, so
+that an update installed through an install session is compiled right away.
+Make it from the final signed APK, once per format, and pass both:
+
+```bash
+profgen extractProfile --apk "$PWD/app.apk" --output-dex-metadata "$PWD/app-s.dm" --profile-format v0_1_5_s  # Android 12+
+profgen extractProfile --apk "$PWD/app.apk" --output-dex-metadata "$PWD/app-p.dm" --profile-format v0_1_0_p  # Android 9-11
+hands builds publish-android my-app --apk ./app.apk \
+  --dex-metadata ./app-s.dm --dex-metadata ./app-p.dm \
+  --version-name 1.0.0 --version-code 1000000 --draft
+```
+
+`profgen` is in the Android SDK command-line tools and needs absolute paths. The
+CLI reads the format from the file and stops before uploading if the profile
+was not made from this APK.
+
 When the app requires human approval for agent releases, `hands releases
 publish` from a deploy token or agent session does not publish: Hands answers
 HTTP 202 with `"status": "pending_approval"` and an `approval_request_id`, and

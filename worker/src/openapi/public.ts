@@ -114,6 +114,19 @@ const PublicUpdateAvailableResponse = z
       .openapi({
         description: "Delta patch from the installed version, present only when one exists for a supported algorithm and is much smaller than the full APK. With `X-Hands-Installed-Sha256` (or `installed_sha256`), only a patch from that exact APK or one without `from_sha256` is offered; without it, a patch from an APK of the offered asset's arch is preferred. Then the smallest supported patch is offered; `asset` stays the fallback.",
       }),
+    dex_metadata: z
+      .array(z.object({
+        profile_format: z.string().openapi({ description: "Compiled-profile format, as profgen names it: `v0_1_5_s` or `v0_1_0_p`." }),
+        min_sdk: z.number().int(),
+        max_sdk: z.number().int().nullable().openapi({ description: "Last Android API level that reads this format; null for no upper limit." }),
+        download_url: z.string().url(),
+        size_bytes: z.number().int(),
+        sha256: z.string(),
+      }))
+      .optional()
+      .openapi({
+        description: "Dex metadata (`.dm`) files made from exactly the offered `asset` APK, present only when the build has them. Written as `base.dm` in the same install session as `base.apk` (also when the APK was rebuilt from a patch), Android compiles the app at install time. Verify `sha256` first: a damaged file makes the whole install fail.",
+      }),
     scoped: PublicScope,
     expires_in: z.number().int(),
   })

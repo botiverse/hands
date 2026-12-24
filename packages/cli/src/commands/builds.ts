@@ -17,6 +17,7 @@ import { promisify } from "node:util";
 import { createGunzip } from "node:zlib";
 import { apiRequest, apiUploadFile, QuiverApiError } from "../lib/api.js";
 import { assertActiveReleaseAllowed } from "../lib/release_preflight.js";
+import { preflightDexMetadata } from "../lib/dex_metadata.js";
 import { createHash } from "node:crypto";
 import { jsonRequested } from "../lib/json_output.js";
 import { recoveryGuidance, type RecoveryPart } from "../lib/recovery_guidance.js";
@@ -1374,6 +1375,12 @@ export function registerBuildCommands(program: Command): void {
     .option("--release-type <type>", "Release type metadata.", "stable")
     .option("--product-type <type>", "Product type metadata.", "android-apk")
     .option("--mapping <path>", "R8/ProGuard mapping.txt support artifact.")
+    .option(
+      "--dex-metadata <path>",
+      "Dex metadata (.dm) made from this exact APK with `profgen extractProfile`. Repeatable, one per --profile-format: v0_1_5_s (Android 12+) and v0_1_0_p (Android 9-11). Update checks offer it beside the APK, so an updated app is compiled at install time.",
+      collect,
+      [],
+    )
     .option("--symbols <path>", "Native symbols archive support artifact.")
     .option("--dsym <path>", "iOS dSYM archive (dSYM.zip) support artifact.")
     .option("--metadata <path>", "Build metadata JSON support artifact.")
@@ -1427,6 +1434,7 @@ export function registerBuildCommands(program: Command): void {
           symbols?: string;
           dsym?: string;
           metadata?: string;
+          dexMetadata?: string[];
           deltaPatch?: string[];
           generateDeltas?: string;
           zucchiniDeltas?: boolean;
@@ -1450,7 +1458,7 @@ export function registerBuildCommands(program: Command): void {
           throw new Error("--version-code must be a non-negative number");
         }
         const androidArch = normalizeAndroidArch(opts.arch);
-        for (const file of [opts.apk, opts.mapping, opts.symbols, opts.dsym, opts.metadata].filter(Boolean) as string[]) {
+        for (const file of [opts.apk, opts.mapping, opts.symbols, opts.dsym, opts.metadata, ...(opts.dexMetadata ?? [])].filter(Boolean) as string[]) {
           if (!existsSync(file)) throw new Error(`missing file: ${file}`);
         }
         const changelog = parseChangelogOptions(opts);
@@ -1458,6 +1466,7 @@ export function registerBuildCommands(program: Command): void {
           ? JSON.parse(readFileSync(opts.metadata, "utf8"))
           : {};
         const deltaPatches = await preflightAndroidDeltaPatches(opts.deltaPatch);
+        const dexMetadata = await preflightDexMetadata(opts.apk, opts.dexMetadata);
         const provenance = {
           source_commit: opts.sourceCommit ?? null,
           source_branch: opts.sourceBranch ?? null,
@@ -1509,6 +1518,19 @@ export function registerBuildCommands(program: Command): void {
           filetype: "apk",
         });
         assets.push(installable);
+        // One slot per profile format (the variant); apk_sha256 ties each to the APK it describes.
+        for (const { path, profileFormat } of dexMetadata) {
+          assets.push(
+            await uploadAndRegisterAsset(appId, build.id, path, {
+              artifact_kind: "dex-metadata",
+              platform: "android",
+              arch: androidArch,
+              variant: profileFormat,
+              filetype: "dm",
+              metadata_json: { apk_sha256: installable.file_hash },
+            }),
+          );
+        }
         // Delta inputs were fully preflighted before any remote mutation.
         // target_sha256 is the new APK's hash so the client can verify the
         // reconstructed file. The server offers a patch only when it beats
