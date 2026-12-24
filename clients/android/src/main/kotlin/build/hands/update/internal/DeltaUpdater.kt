@@ -207,7 +207,7 @@ class DeltaUpdater(
             }
             when (launchWithDurableInstallerAuthority(
                 persistReady = { persistReadyToInstall(reconstructed, actualSha) },
-                launchInstaller = { installer.installLocalApk(reconstructed) },
+                launchInstaller = { installer.openInstaller(reconstructed, actualSha, eventSink) },
                 persistOpened = persistInstallerOpened,
             )) {
                 DurableInstallerLaunchResult.READY_PERSIST_FAILED -> {

@@ -91,6 +91,36 @@ class ApkInstallerPlatformTest {
     }
 
     @Test
+    fun aRefusedInstallSessionOpensTheSystemInstallerAndLeavesNothingBehind() {
+        val apk = File(targetContext.cacheDir, "hands-delta-${System.nanoTime()}.apk")
+        apk.writeBytes(byteArrayOf(0x50, 0x4b))
+        val apkSha256 = "a".repeat(64)
+        val content = byteArrayOf(1, 2, 3)
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(content)
+            .joinToString("") { "%02x".format(it) }
+        File(targetContext.cacheDir, "hands-dm-$apkSha256-$hash.dm").writeBytes(content)
+        val packageInstaller = targetContext.packageManager.packageInstaller
+        val sessionsBefore = packageInstaller.mySessions.size
+        val events = mutableListOf<Pair<String, String?>>()
+
+        try {
+            val capturingContext = CapturingContext(targetContext)
+            val installer = ApkInstaller(capturingContext)
+            assertNotNull(installer.dexMetadataFiles.find(apkSha256))
+            installer.openInstaller(apk, apkSha256) { name, errorCode -> events += name to errorCode }
+
+            assertEquals("dex_metadata_fallback", events.single().first)
+            assertTrue(events.toString(), events.single().second!!.startsWith("session_status_"))
+            assertEquals(1, capturingContext.startedActivities.size)
+            assertEquals(Intent.ACTION_VIEW, capturingContext.startedActivities.single().action)
+            assertEquals(null, installer.dexMetadataFiles.find(apkSha256))
+            assertEquals(sessionsBefore, packageInstaller.mySessions.size)
+        } finally {
+            apk.delete()
+        }
+    }
+
+    @Test
     fun DownloadManagerContentUriPassesThroughWithReadOnlyInstallerGrant() {
         val downloadedUri = Uri.parse("content://downloads/all_downloads/42")
         var fileProviderCalled = false

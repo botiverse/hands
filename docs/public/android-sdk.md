@@ -242,6 +242,30 @@ To check without installing (e.g. to render your own "update available" UI),
 call `HandsClient(baseUrl).checkForUpdate(..., languageTag = ...)` and act on
 the result.
 
+### Compiling the update at install time
+
+After a normal update Android runs the app uncompiled until the phone is next
+idle and charging, so the first launches are slow. When the build was published
+with `hands builds publish-android --dex-metadata`, the SDK can install that
+file together with the APK, and Android compiles the app's baseline profile
+right away (Android 9+):
+
+```kotlin
+UpdateChecker(…, dexMetadataInstallEnabled = true)
+```
+
+It is off by default because it changes what the person sees. Android accepts
+the file only through a `PackageInstaller` session, and after a session install
+it shows no "App installed / Open" screen: the app closes and the home screen
+appears. Consider posting a "tap to open" notification from a receiver for
+`android.intent.action.MY_PACKAGE_REPLACED`.
+
+The file is fetched before the patch or full APK and checked against its
+SHA-256; it works with both. If it cannot be fetched, or the session fails, the
+APK alone is opened in the system installer as before. Listeners get
+`dex_metadata_ready`, `dex_metadata_install_opened`, or `dex_metadata_fallback`
+with an `errorCode`.
+
 ### Java hosts
 
 Every suspending call has a callback twin that delivers on the main thread:
