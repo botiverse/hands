@@ -22,6 +22,7 @@ data class UpdateCheckResponse(
     val patch: Patch? = null,
     val expires_in: Int? = null,
     val checked_at: Long? = null,
+    val dex_metadata: List<DexMetadata>? = null,
 ) {
     fun requireUpdate(): Pair<LatestUpdate, UpdateAsset>? {
         if (!update_available) return null
@@ -86,6 +87,21 @@ data class Patch(
     val size_bytes: Long,
     val target_sha256: String? = null,
     val from_sha256: String? = null,
+)
+
+/**
+ * Dex metadata (`.dm`) made from exactly the offered APK, for Android versions [min_sdk] to
+ * [max_sdk] (null: no upper limit). Installed in one session with that APK, Android compiles the
+ * app's profiled code at install time.
+ */
+@Serializable
+data class DexMetadata(
+    val profile_format: String,
+    val min_sdk: Int,
+    val max_sdk: Int? = null,
+    val download_url: String,
+    val size_bytes: Long,
+    val sha256: String,
 )
 
 @Serializable

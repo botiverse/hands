@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import build.hands.update.installer.ApkInstaller
 import build.hands.update.installer.DownloadState
+import build.hands.update.installer.dexMetadataForSdk
 import build.hands.update.internal.DeltaUpdater
 import build.hands.update.internal.HandsClient
 import build.hands.update.internal.InstalledApkHash
@@ -125,6 +126,12 @@ class UpdateChecker @JvmOverloads constructor(
     private val languageTag: String? = null,
     private val eventListener: HandsUpdateEventListener = HandsUpdateEventListener {},
     private val deltaUpdater: DeltaUpdater? = null,
+    /**
+     * Install the offered dex metadata (`.dm`) with the APK, so Android compiles the app right away.
+     * Off by default: Android then shows no "App installed / Open" screen, and the person is left on
+     * the home screen when the update finishes.
+     */
+    private val dexMetadataInstallEnabled: Boolean = false,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val authority = UpdateAuthority(
@@ -415,7 +422,16 @@ class UpdateChecker @JvmOverloads constructor(
             return requireInstallPermission(record)
         }
         try {
-            installer.installDownloadedApk(requireNotNull(file))
+            installer.openInstaller(requireNotNull(file), record.assetSha256.takeIf { dexMetadataInstallEnabled }) { name, errorCode ->
+                emit(
+                    name,
+                    HandsUpdateState.READY_TO_INSTALL,
+                    record.targetVersionCode,
+                    errorCode = errorCode,
+                    requestedLanguageTag = record.requestedLanguageTag,
+                    resolvedLanguageTag = record.resolvedLanguageTag,
+                )
+            }
         } catch (_: Exception) {
             val failure = installerLaunchFailureTransition()
             return try {
@@ -697,6 +713,8 @@ class UpdateChecker @JvmOverloads constructor(
             resolvedLanguageTag = resolvedLanguageTag,
         )
 
+        fetchDexMetadata(response, baseRecord)
+
         // Prefer the incremental (delta) path when the server offered a patch.
         // DeltaUpdater does blocking IO + a CPU-heavy patch apply and never
         // throws: it returns false for any failure/verification miss, and we
@@ -844,6 +862,31 @@ class UpdateChecker @JvmOverloads constructor(
         appContext.registerDownloadReceiver(
             receiver,
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+        )
+    }
+
+    /**
+     * Dex metadata is optional and small, so it is fetched up front: the APK is the same whether it
+     * is patched or downloaded, and the installer finds the file by the APK's hash.
+     */
+    private suspend fun fetchDexMetadata(response: UpdateCheckResponse, record: UpdateTransactionRecord) {
+        if (!dexMetadataInstallEnabled) {
+            // A file left from when it was on must not be used.
+            installer.dexMetadataFiles.removeAll()
+            return
+        }
+        val offer = dexMetadataForSdk(response.dex_metadata, Build.VERSION.SDK_INT) ?: return
+        val apkSha256 = record.assetSha256 ?: return
+        val fetched = withContext(Dispatchers.IO) {
+            installer.dexMetadataFiles.fetch(offer, apkSha256, HandsClient.defaultClient())
+        }
+        emit(
+            if (fetched) "dex_metadata_ready" else "dex_metadata_fallback",
+            HandsUpdateState.CHECKING,
+            record.targetVersionCode,
+            errorCode = if (fetched) null else "dex_metadata_download_failed",
+            requestedLanguageTag = record.requestedLanguageTag,
+            resolvedLanguageTag = record.resolvedLanguageTag,
         )
     }
 
@@ -1150,6 +1193,7 @@ class UpdateChecker @JvmOverloads constructor(
             fileExists = { File(it).exists() },
             deleteFile = { File(it).delete() },
         )
+        if (record.localFilePath != null) installer.dexMetadataFiles.removeAll()
         emit(
             if (result.succeeded) "cleanup" else CLEANUP_FAILED,
             record.state,

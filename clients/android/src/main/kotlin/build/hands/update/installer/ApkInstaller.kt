@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -193,6 +194,7 @@ internal fun triggerApkInstall(ctx: Context, apkUri: Uri) {
  * After the download completes, the OS shows the system install prompt.
  */
 class ApkInstaller(private val context: Context) {
+    internal val dexMetadataFiles by lazy { DexMetadataFiles(context.cacheDir) }
 
     fun enqueueDownload(
         downloadUrl: String,
@@ -343,6 +345,39 @@ class ApkInstaller(private val context: Context) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Opens Android's installer for a verified APK, with its dex metadata when that was downloaded.
+     * Whenever the session install cannot be used, the APK alone goes to the system installer.
+     */
+    internal fun openInstaller(
+        apk: File,
+        apkSha256: String?,
+        onEvent: (name: String, errorCode: String?) -> Unit = { _, _ -> },
+    ) {
+        if (Build.VERSION.SDK_INT >= SESSION_INSTALL_MIN_SDK && Looper.myLooper() != Looper.getMainLooper()) {
+            val dexMetadata = dexMetadataFiles.find(apkSha256)
+            if (dexMetadata != null) {
+                val problem = SessionInstaller(context).open(apk, dexMetadata) { reason ->
+                    // A session shows no error of its own; the system installer does.
+                    onEvent("dex_metadata_fallback", reason)
+                    dexMetadataFiles.removeAll()
+                    try {
+                        installDownloadedApk(apk)
+                    } catch (exception: Exception) {
+                        Log.w(TAG, "unable to reopen the installer without dex metadata", exception)
+                    }
+                }
+                if (problem == null) {
+                    onEvent("dex_metadata_install_opened", null)
+                    return
+                }
+                onEvent("dex_metadata_fallback", problem)
+                dexMetadataFiles.removeAll()
+            }
+        }
+        installDownloadedApk(apk)
     }
 
     /** Reopens the exact SDK-owned APK file through the SDK FileProvider. */
