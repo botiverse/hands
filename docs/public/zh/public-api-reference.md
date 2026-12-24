@@ -50,6 +50,10 @@ GET /public/v2/apps/:appSlug/updates/check?channel=main&product_type=android-apk
 
 同一版本号可能有多个 APK（例如通用包和 arm64-v8a 包），而补丁只能应用到生成它的那个 APK 上。补丁的 `from_sha256` 是该 APK 的 SHA-256，未记录时为 `null`。带 `installed_sha256` 时，Hands 优先提供由该 APK 生成的补丁，其次是没有 `from_sha256` 的补丁，绝不提供由其他 APK 生成的补丁。不带时（Android SDK 0.16.2 之前），Hands 优先提供由与所下发 APK 相同 arch 的 APK 生成的补丁。客户端不得应用 `from_sha256` 与已安装 APK 不同的补丁。
 
+### Dex metadata
+
+构建中有为所提供 APK 生成的 dex metadata（`hands builds publish-android --dex-metadata`）时，响应在 `asset` 旁附带 `dex_metadata` 数组，每种 profile 格式一项：`profile_format`、`min_sdk` 和 `max_sdk`（没有上限时为 `null`）、`download_url`、`size_bytes` 和 `sha256`。通过 `PackageInstaller` 会话安装的客户端，把与自己 Android 版本对应的那一项以 `base.dm` 写在 `base.apk` 旁边；Android 会在安装时编译 profile 中的代码，而不是等到手机下次空闲充电时。它对应 APK 的确切字节，因此也适用于由增量补丁还原的 APK。请先校验 `sha256`：文件损坏会导致整个安装失败。没有该字段时只安装 APK。
+
 ### 分阶段发布
 
 版本可以向一定比例的设备发布。服务端通过对 `(release_id, device_id)` 计算哈希为客户端分桶，因此比例上升时设备保持原分桶。没有发送设备 ID 的客户端只能看到已全量发布的版本；被比例限制排除的客户端回退到前一个活动版本。Android SDK 自动发送该请求头。

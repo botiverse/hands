@@ -316,6 +316,18 @@ hands builds publish-android raft-android \
 
 `--arch` 是 APK 的 ABI，默认 `arm64-v8a`。设备会先要与自己 ABI 相同的 APK，没有时退回到不带 ABI 的 APK。如果 APK 是包含所有 ABI 原生代码的通用包，传 `--arch universal`，Hands 会把它发给所有设备，包括 x86_64 模拟器。使用 `--generate-deltas` 时，特定 ABI 的 APK 从相同 ABI 和通用（universal）的旧 APK 生成补丁，通用 APK 从任意 ABI 的旧 APK 生成补丁，所以在通用包和 arm64-v8a 包之间切换仍能使用小补丁。同一版本号有多个 APK 时，每个（最多 3 个）各生成一份补丁，每份补丁都记录它所适用 APK 的 sha256（`from_sha256`）。手动补丁可用 `--delta-patch <version_code>@<源 APK sha256>=<path>` 记录。
 
+`--dex-metadata <path>`（CLI 0.5.111+）附带 APK 的编译后 baseline profile，使通过安装会话安装的更新立即得到编译。请用最终签名后的 APK 生成，每种格式一份，两份都传：
+
+```bash
+profgen extractProfile --apk "$PWD/app.apk" --output-dex-metadata "$PWD/app-s.dm" --profile-format v0_1_5_s  # Android 12+
+profgen extractProfile --apk "$PWD/app.apk" --output-dex-metadata "$PWD/app-p.dm" --profile-format v0_1_0_p  # Android 9-11
+hands builds publish-android my-app --apk ./app.apk \
+  --dex-metadata ./app-s.dm --dex-metadata ./app-p.dm \
+  --version-name 1.0.0 --version-code 1000000 --draft
+```
+
+`profgen` 在 Android SDK 命令行工具中，需要使用绝对路径。CLI 从文件中读取格式；如果 profile 不是由这个 APK 生成的，会在上传前停止。
+
 应用开启「智能体发布需真人审批」时，部署令牌或智能体会话运行 `hands releases publish` 不会直接发布：Hands 返回 HTTP 202，带 `"status": "pending_approval"` 和 `approval_request_id`，版本保持草稿，直到应用或组织管理员批准。请检查 `--json` 输出里的 `status`。
 
 有辅助文件时一并添加：

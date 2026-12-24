@@ -10626,6 +10626,46 @@ describe("quiver public API v2 — scope resolution", () => {
     expect(bigPatch.patch).toBeUndefined();
   });
 
+  it("updates/check offers the dex metadata made from the offered APK, and serves it", async () => {
+    const env = makeEnv();
+    const { handlePublicV2UpdateCheck } = await import("../src/routes/public_v2");
+    await seedRelease(env, "rel-dm", "build-dm", [["full", "all"]], { versionCode: 20, versionName: "1.0.20" });
+    await seedAsset(env, "build-dm", "asset-dm-apk", { arch: "arm64-v8a", sizeBytes: 1000 });
+    const check = async () => responseJson<any>(await handlePublicV2UpdateCheck(makePublicContext(env, {
+      channel: "production", product_type: "android-apk", current_version_code: "10", platform: "android", arch: "arm64-v8a",
+    })));
+    const bare = await check();
+    expect(bare.update_available).toBe(true);
+    expect(bare).not.toHaveProperty("dex_metadata");
+
+    const dm = (id: string, variant: string, apkSha256: string) => seedAsset(env, "build-dm", id, {
+      artifactKind: "dex-metadata", arch: "arm64-v8a", filetype: "dm", sizeBytes: 53, variant,
+      r2Key: `apps/app-scope/${id}.dm`, metadata: { apk_sha256: apkSha256 },
+    });
+    await dm("dm-s", "v0_1_5_s", bare.asset.sha256.toUpperCase());
+    await dm("dm-p", "v0_1_0_p", bare.asset.sha256);
+    await dm("dm-other-format", "v9_9_9", bare.asset.sha256);
+    const offered = await check();
+    expect(offered.asset).toEqual(bare.asset);
+    expect(offered.dex_metadata).toEqual([
+      { profile_format: "v0_1_5_s", min_sdk: 31, max_sdk: null, size_bytes: 53, sha256: expect.any(String), download_url: "https://quiver-worker.test/dl/scope-app/releases/rel-dm/assets/dm-s" },
+      { profile_format: "v0_1_0_p", min_sdk: 28, max_sdk: 30, size_bytes: 53, sha256: expect.any(String), download_url: "https://quiver-worker.test/dl/scope-app/releases/rel-dm/assets/dm-p" },
+    ]);
+
+    // One made from another APK (Android would install it and compile nothing) is never offered.
+    await env.DB.prepare(`UPDATE build_assets SET metadata_json = json_object('apk_sha256', ?1) WHERE id = 'dm-s'`).bind("f".repeat(64)).run();
+    expect((await check()).dex_metadata.map((d: any) => d.profile_format)).toEqual(["v0_1_0_p"]);
+
+    env.APK_BUCKET = {
+      get: async (key: string) => ({ body: key, httpEtag: "etag", writeHttpMetadata: () => undefined }),
+    } as any;
+    const served = await fetchDownloadUrl(env, offered.dex_metadata[0].download_url);
+    expect(served.status).toBe(200);
+    expect(await served.text()).toBe("apps/app-scope/dm-s.dm");
+    await env.DB.prepare("UPDATE build_assets SET filetype = 'zip' WHERE id = 'dm-s'").run();
+    expect((await fetchDownloadUrl(env, offered.dex_metadata[0].download_url)).status).toBe(404);
+  });
+
   it("updates/check offers the arm64 patch to a client that sends no arch when the build is arm64-only", async () => {
     // The Android SDK sends no arch by default. A build with only an arm64-v8a
     // APK still offers that APK, so its arm64 patch must be offered with it.
