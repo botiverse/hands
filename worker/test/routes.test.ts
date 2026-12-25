@@ -14899,11 +14899,22 @@ describe("quiver public API v2 — scope resolution", () => {
     expect(noId.status).toBe(201);
     const noIdAgain = await submit(kill({ crash_exit_event_id: undefined }));
     expect(noIdAgain.status).toBe(201);
-    // An explicit submission_id keeps its own strict replay semantics: two
-    // different exit reports are not one event seen from two sides.
+    // Under an explicit submission_id a resend of the same exit also returns its
+    // ticket: the SDK samples memory, disk and uptime again on every send.
     const explicitId = "33333333-3333-4333-8333-333333333333";
-    expect((await submit(kill(), { submissionId: explicitId })).status).toBe(201);
-    expect((await submit(kill({ crash_trim: "complete" }), { submissionId: explicitId })).status).toBe(409);
+    const explicit = await submit(kill({ uptime_seconds: 153 }), { submissionId: explicitId });
+    expect(explicit.status).toBe(201);
+    const explicitResend = await submit(kill({ uptime_seconds: 224 }), { submissionId: explicitId });
+    expect(explicitResend.status).toBe(200);
+    expect(await responseJson<any>(explicitResend)).toMatchObject({
+      id: (await responseJson<any>(explicit)).id,
+      idempotent_replay: true,
+    });
+    // Another exit, or a report that names none, is still refused.
+    for (const other of ["fedcba9876543210fedcba9876543210", undefined]) {
+      const refused = await submit(kill({ crash_exit_event_id: other }), { submissionId: explicitId });
+      expect(refused.status).toBe(409);
+    }
 
     const rows = await env.DB.prepare(
       "SELECT id, status, closure_reason, submission_id, metadata_json FROM feedback_tickets WHERE app_id = 'app-scope' AND kind = 'crash' ORDER BY created_at",
