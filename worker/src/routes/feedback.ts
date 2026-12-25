@@ -666,6 +666,9 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
         const mergedResponse = await mergeCrashSubmission(c, existingSubmission, mergeInput);
         if (mergedResponse) return mergedResponse;
       }
+      if (await isSameSystemKillExit(c.env.DB, app.id, existingSubmission, metadata, reporterId)) {
+        return feedbackSubmitResponse(c, app, existingSubmission.id, 200, true);
+      }
       return submissionPayloadMismatch(c, existingSubmission, reporterId);
     }
     return feedbackSubmitResponse(c, app, existingSubmission.id, 200, true);
@@ -960,6 +963,9 @@ export async function handlePublicFeedbackSubmit(c: Context<{ Bindings: Env }>) 
           if (canMergeCrashSubmission(existing, mergeInput)) {
             const mergedResponse = await mergeCrashSubmission(c, existing, mergeInput);
             if (mergedResponse) return mergedResponse;
+          }
+          if (await isSameSystemKillExit(c.env.DB, app.id, existing, metadata, reporterId)) {
+            return feedbackSubmitResponse(c, app, existing.id, 200, true);
           }
           return submissionPayloadMismatch(c, existing, reporterId);
         }
@@ -2039,6 +2045,34 @@ async function mergeCrashSubmission(
     attachments_dropped: dropped.length,
     idempotent_replay: !changed,
   }, 200);
+}
+
+/**
+ * Whether a report under an existing ticket's submission_id is a resend of the
+ * system kill that ticket already records: same reporter, same
+ * `crash_exit_event_id`. The SDK reads memory, disk and uptime on every send,
+ * so a resend after a lost response never matches the first fingerprint.
+ */
+async function isSameSystemKillExit(
+  db: D1Database,
+  appId: string,
+  existing: FeedbackSubmissionRow,
+  metadata: Record<string, unknown>,
+  reporterId: string,
+): Promise<boolean> {
+  if (!MERGEABLE_KINDS.has(existing.kind) || existing.reporter_id !== (reporterId || null)) return false;
+  const incomingExit = await systemKillExitSubmissionId(metadata);
+  if (!incomingExit) return false;
+  const row = await db.prepare(
+    "SELECT metadata_json FROM feedback_tickets WHERE app_id = ?1 AND id = ?2",
+  ).bind(appId, existing.id).first<{ metadata_json: string | null }>();
+  try {
+    const stored = JSON.parse(row?.metadata_json ?? "null");
+    return Boolean(stored) && typeof stored === "object"
+      && (await systemKillExitSubmissionId(stored)) === incomingExit;
+  } catch {
+    return false;
+  }
 }
 
 /**

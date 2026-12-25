@@ -407,7 +407,7 @@ X-Hands-Client-Key: qk_...
 | Code | 原因 |
 | --- | --- |
 | `submission_reporter_mismatch` | 该 ID 已为其他报告者身份创建工单（不同的 `X-Hands-Reporter-Id`，或可信与匿名之间）。请使用新的 `submission_id`。 |
-| `submission_payload_mismatch` | 该 ID 已为当前报告者创建工单，但消息、类型、联系方式、元数据或附件不同。不要用同一 ID 重试；真正的新报告请使用新 ID。 |
+| `submission_payload_mismatch` | 该 ID 已为当前报告者创建工单，但消息、类型、联系方式、元数据或附件不同。不要用同一 ID 重试；真正的新报告请使用新 ID。`crash_exit_event_id` 与该工单相同的系统终止报告视为重发，改为以 `200` 返回该工单。 |
 
 ```json
 {

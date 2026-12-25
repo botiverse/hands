@@ -643,7 +643,7 @@ servers may return only `error`.
 | Code | Cause |
 | --- | --- |
 | `submission_reporter_mismatch` | The id already created a ticket for a different reporter identity (a different `X-Hands-Reporter-Id`, or trusted versus anonymous). Use a new `submission_id`. |
-| `submission_payload_mismatch` | The id already created a ticket for this reporter, but the message, kind, contact, metadata, or attachments differ. Do not retry with the same id; use a new id for a genuinely new report. |
+| `submission_payload_mismatch` | The id already created a ticket for this reporter, but the message, kind, contact, metadata, or attachments differ. Do not retry with the same id; use a new id for a genuinely new report. A system kill with the same `crash_exit_event_id` as the ticket is a resend and returns that ticket with `200` instead. |
 
 ```json
 {
