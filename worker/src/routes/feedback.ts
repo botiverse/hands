@@ -1498,9 +1498,12 @@ export function firstSymbolicatedAppFrame(
 
 /** Kotlin's and Compose's own packages: below an app's code in any stack, never what an app got wrong. */
 const KOTLIN_FRAMEWORK_FRAME = /^kfun:(?:kotlin|kotlinx|androidx|org\.jetbrains)\./;
-/** Constructors and check helpers that throw on behalf of their caller. */
+/**
+ * Constructors and check helpers that throw on behalf of their caller. Building
+ * Compose Constraints from sizes that do not fit is the caller's mistake too.
+ */
 const KOTLIN_THROW_HELPER_FRAME =
-  /^kfun:(?:kotlin\.|androidx\.collection\.internal#|androidx\.compose\.[\w.]+\.internal#)|#<init>/;
+  /^kfun:(?:kotlin\.|androidx\.collection\.internal#|androidx\.compose\.[\w.]+\.internal#|androidx\.compose\.ui\.unit(?:\.Constraints(?:\.Companion)?)?#(?:\w*Constraints\b|copy\b|fixed))|#<init>|#throw[A-Z]/;
 
 /**
  * The function to group an unhandled Kotlin exception by, from the stack trace
@@ -2791,7 +2794,7 @@ export async function readIndexedMapping(
 }
 
 /** Leading frames that only raise the exception, not where it went wrong. */
-const THROW_HELPER_FRAME = /(^|\.)throw[A-Z_]\w*$|^kotlin\.jvm\.internal\.|Preconditions\.\w+$|^java\.util\.Objects\.requireNonNull$/;
+const THROW_HELPER_FRAME = /(^|\.)throw[A-Z_]\w*$|^kotlin\.jvm\.internal\.|^androidx\.compose\.ui\.unit\.Constraints(Kt|\$Companion)?\.|Preconditions\.\w+$|^java\.util\.Objects\.requireNonNull$/;
 
 /**
  * The grouping signature of a deobfuscated Java/Kotlin trace: the first

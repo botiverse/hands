@@ -23,6 +23,14 @@ describe("retracedSignature", () => {
         "androidx.compose.ui.spatial.RectManager.indexInRectList(RectManager.kt:963)",
       ],
     ))).toBe("java.lang.IllegalArgumentException@androidx.compose.ui.spatial.RectManager.indexInRectList");
+    expect(retracedSignature(log(
+      "java.lang.IllegalArgumentException: Can't represent a width of 300000 and height of 9000 in Constraints",
+      [
+        "androidx.compose.ui.unit.ConstraintsKt.throwInvalidConstraintException(Constraints.kt:404)",
+        "androidx.compose.ui.unit.ConstraintsKt.createConstraints(Constraints.kt:428)",
+        "androidx.compose.foundation.layout.SizeNode.measure-3p2s80s(Size.kt:850)",
+      ],
+    ))).toBe("java.lang.IllegalArgumentException@androidx.compose.foundation.layout.SizeNode.measure-3p2s80s");
     expect(retracedSignature(log("java.lang.NullPointerException", [
       "kotlin.jvm.internal.Intrinsics.checkNotNull(Intrinsics.java:1)",
       "build.raft.app.Foo.bar(Foo.kt:3)",

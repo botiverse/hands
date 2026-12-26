@@ -905,6 +905,21 @@ describe("a recorded unhandled exception names and groups the crash", () => {
     expect(unhandledExceptionFrame([frame("main"), { image: "UIKitCore", resolved: undefined }])).toBeNull();
   });
 
+  it("groups sizes that do not fit in Constraints by the layout that asked for them", () => {
+    const thrown = [
+      frame("kfun:androidx.compose.ui.unit#throwInvalidConstraintException(kotlin.Int;kotlin.Int){}"),
+      frame("kfun:androidx.compose.ui.unit#createConstraints(kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int){}androidx.compose.ui.unit.Constraints"),
+      frame("kfun:androidx.compose.ui.unit#Constraints(kotlin.Int;kotlin.Int;kotlin.Int;kotlin.Int){}androidx.compose.ui.unit.Constraints"),
+    ];
+    expect(unhandledExceptionFrame([
+      ...thrown,
+      frame("kfun:androidx.compose.foundation.layout.SizeNode.measure#internal"),
+      frame("kfun:androidx.compose.ui.node.NodeCoordinator#measure(androidx.compose.ui.unit.Constraints){}androidx.compose.ui.layout.Placeable"),
+    ])).toBe("kfun:androidx.compose.foundation.layout.SizeNode.measure#internal");
+    expect(unhandledExceptionFrame([...thrown, frame("kfun:build.raft.app.Feed.measure#internal")]))
+      .toBe("kfun:build.raft.app.Feed.measure#internal");
+  });
+
   it("steps back only addresses that are still return addresses", () => {
     expect(exceptionLookupOffset(0x1003n)).toBe(0x1003n);
     expect(exceptionLookupOffset(0x1004n)).toBe(0x1003n);
