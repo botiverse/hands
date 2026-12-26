@@ -1457,6 +1457,15 @@ const HANDS_SDK_IMAGES = new Set(["Hands"]);
 const KOTLIN_UNHANDLED_EXCEPTION_FRAME =
   /^ThrowException$|\bExceptionObjHolder::Throw\(|\bterminateWithUnhandledException\(|\bTerminateHandler::/;
 
+/**
+ * A coroutine Job finishing. It rethrows whatever a completion handler threw,
+ * so its frames are the same for every such crash; who completed or cancelled
+ * the job is below them.
+ */
+const COROUTINE_JOB_FRAME = /^kfun:kotlinx\.coroutines\.JobSupport[.#]/;
+/** The library's own wrappers that lead to it, such as CoroutineScope.cancel(). */
+const COROUTINE_LIBRARY_FRAME = /^kfun:kotlinx\.coroutines[.#]/;
+
 interface SymbolicatedFrame {
   image: string;
   /** "fn (file:line)", the innermost inlined function. */
@@ -1473,12 +1482,14 @@ interface SymbolicatedFrame {
  * not a helper inlined there: the helper is the same for all its callers.
  * Kotlin's unhandled-exception frames are passed over for the frame that threw;
  * when only the program's entry point is left below them, the first of them is
- * the best name there is. Null when no frame resolved.
+ * the best name there is. A coroutine Job that rethrew is passed over the same
+ * way. Null when no frame resolved.
  */
 export function firstSymbolicatedAppFrame(
   frames: SymbolicatedFrame[],
 ): string | null {
   let unhandledException: string | null = null;
+  let job: string | null = null;
   for (const frame of frames) {
     const image = frame.image.split("/").pop() ?? "";
     if (HANDS_SDK_IMAGES.has(image)) continue;
@@ -1490,10 +1501,14 @@ export function firstSymbolicatedAppFrame(
       unhandledException ??= fn;
       continue;
     }
+    if (unhandledException && (job ? COROUTINE_LIBRARY_FRAME : COROUTINE_JOB_FRAME).test(fn)) {
+      job ??= fn;
+      continue;
+    }
     if (unhandledException && fn === "main") break;
     return fn;
   }
-  return unhandledException;
+  return job ?? unhandledException;
 }
 
 /** Kotlin's and Compose's own packages: below an app's code in any stack, never what an app got wrong. */
@@ -1514,13 +1529,16 @@ const KOTLIN_THROW_HELPER_FRAME =
  */
 export function unhandledExceptionFrame(frames: SymbolicatedFrame[]): string | null {
   let thrower: string | null = null;
+  let job: string | null = null;
   for (const frame of frames) {
     const fn = (frame.function ?? (frame.resolved ?? "").replace(/ \([^()]*\)$/, "")).trim();
     if (!fn.startsWith("kfun:")) continue;
     if (!KOTLIN_FRAMEWORK_FRAME.test(fn)) return fn.replace(/\$\$inlined\$.*$|\$\d+\b.*$/, "") || fn;
-    if (!KOTLIN_THROW_HELPER_FRAME.test(fn)) thrower ??= fn;
+    if (KOTLIN_THROW_HELPER_FRAME.test(fn)) continue;
+    if (!thrower && (job ? COROUTINE_LIBRARY_FRAME : COROUTINE_JOB_FRAME).test(fn)) job ??= fn;
+    else thrower ??= fn;
   }
-  return thrower;
+  return thrower ?? job;
 }
 
 /**
@@ -3177,6 +3195,20 @@ function parseHexBig(v: unknown): bigint | null {
 }
 
 /**
+ * The image an address is in. The system libraries of the dyld shared cache
+ * share one __LINKEDIT, so they all report the same end address and their
+ * ranges overlap: the one loaded closest below the address is the right one.
+ */
+export function imageContaining(images: DsymImage[], address: bigint): DsymImage | undefined {
+  let best: DsymImage | undefined;
+  for (const image of images) {
+    if (address < image.load_address || address > image.end_address) continue;
+    if (!best || image.load_address > best.load_address) best = image;
+  }
+  return best;
+}
+
+/**
  * SDK contract (symbolication matrix, iOS lane): metadata.crash_binary_images
  * is a JSON array of { uuid, load_address, base_address, end_address, slide,
  * path, name }. load_address / end_address are RUNTIME addresses (already
@@ -3290,8 +3322,7 @@ export async function symbolicateDsymCrashTicket(
 
     // Map each frame to its containing image → { index, offset(hex), image }.
     const locate = (f: DsymFrame): DsymLookupFrame[] => {
-      const img =
-        images.find((i) => f.address >= i.load_address && f.address <= i.end_address) ?? images[0];
+      const img = imageContaining(images, f.address) ?? images[0];
       if (!img || f.address < img.load_address) return [];
       return [{ index: f.index, offset: "0x" + (f.address - img.load_address).toString(16), image: img.name }];
     };
