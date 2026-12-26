@@ -343,7 +343,12 @@ HTML `/notes/:appSlug` page. The app must have public history enabled.
 `version_code` is optional; when present, the response includes that version
 and older non-cancelled versions. Draft notes are returned only when the draft
 matches the requested `version_code`, which supports preview flows before
-publish.
+publish. `channel` is optional and limits the response to one channel; the
+release matching `version_code` is included whatever its channel.
+
+The HTML page accepts the same parameters but lists each version once, even when
+it was released to several channels. When the requested draft's version is
+already published, the page shows the published notes instead of the draft.
 
 ```json
 {
