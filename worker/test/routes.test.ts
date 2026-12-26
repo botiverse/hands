@@ -9418,6 +9418,81 @@ describe("quiver public API v2 — scope resolution", () => {
     expect(ko).toContain('["en","zh-CN"].indexOf(locale) < 0');
   });
 
+  describe("release notes page entries", () => {
+    const row = (version_name: string, version_code: number, channel_slug = "main", release_status = "superseded", changelog = `notes ${version_name}`) =>
+      ({ release_id: `${version_code}-${channel_slug}`, release_status, released_at: version_code, channel_slug, version_name, version_code, changelog, size_bytes: null });
+    const list = async (rows: ReturnType<typeof row>[], requested: number | null) => {
+      const { releaseNotesEntries } = await import("../src/routes/history");
+      return releaseNotesEntries(rows as any, requested)
+        .map((e) => [e.version_name, e.version_code, e.channel_slug, e.release_status, e.changelog, e.featured]);
+    };
+    const published = [
+      row("1.45.0", 12, "main", "active"), row("1.45.0", 11, "beta", "active"),
+      row("1.44.0", 5), row("1.44.0", 4, "beta"),
+      row("1.43.0", 2, "beta"),
+    ];
+
+    it("lists a version released to several channels once, from main when it is there", async () => {
+      expect(await list(published, null)).toEqual([
+        ["1.45.0", 12, "main", "active", "notes 1.45.0", false],
+        ["1.44.0", 5, "main", "superseded", "notes 1.44.0", false],
+        ["1.43.0", 2, "beta", "superseded", "notes 1.43.0", false],
+      ]);
+    });
+
+    it("keeps the requested build as the entry of its version", async () => {
+      expect((await list(published, 11)).map((e) => [e[1], e[5]])).toEqual([[11, true], [5, false], [2, false]]);
+      expect((await list([row("3.0", 9, "beta"), row("3.0", 8)], 9)).map((e) => [e[1], e[5]])).toEqual([[9, true]]);
+      // Published to main and beta under one build number.
+      expect((await list([row("2.0", 7, "beta"), row("2.0", 7)], 7)).map((e) => [e[2], e[5]])).toEqual([["main", true]]);
+    });
+
+    it("shows published notes for a requested draft of a published version, and previews an unpublished one", async () => {
+      expect((await list([row("1.45.0", 13, "main", "draft", "short store notes"), ...published], 13))[0])
+        .toEqual(["1.45.0", 13, "main", "active", "notes 1.45.0", true]);
+      expect((await list([row("1.46.0", 20, "main", "draft"), ...published], 20))[0])
+        .toEqual(["1.46.0", 20, "main", "draft", "notes 1.46.0", true]);
+    });
+
+    it("lists builds of one version separately only when their notes differ", async () => {
+      expect((await list([row("1.0", 3, "main", "active", "c"), row("1.0", 2, "main", "superseded", "c"), row("1.0", 1, "main", "superseded", "a")], null))
+        .map((e) => e[1])).toEqual([3, 1]);
+    });
+  });
+
+  it("limits release notes to ?channel= but always includes the requested build", async () => {
+    const env = makeEnv();
+    await env.DB.prepare("UPDATE apps SET public_history = 1 WHERE id = ?").bind("app-scope").run();
+    await env.DB.prepare("INSERT INTO channels (id, app_id, slug, name, created_at) VALUES (?, ?, ?, ?, ?)")
+      .bind("ch-notes-beta", "app-scope", "notes-beta", "Beta", 1).run();
+    await seedRelease(env, "rel-n1", "build-n1", [["full", "all"]], { versionCode: 201, versionName: "2.1.0" });
+    await seedRelease(env, "rel-n2", "build-n2", [["full", "all"]], { versionCode: 202, versionName: "2.2.0" });
+    await env.DB.prepare("UPDATE releases SET channel_id = ? WHERE id = ?").bind("ch-notes-beta", "rel-n2").run();
+    const slug = (await env.DB.prepare("SELECT slug FROM channels WHERE id = ?").bind("ch-scope-prod").first() as { slug: string }).slug;
+    const { handlePublicReleaseNotes, handlePublicReleaseNotesJson } = await import("../src/routes/history");
+    const ctx = (query: Record<string, string>) => ({
+      env,
+      req: {
+        url: "https://hands.build/notes/scope-app",
+        param: () => "scope-app",
+        query: (name: string) => query[name],
+        header: () => undefined,
+      },
+      json: (data: unknown, status = 200) => new Response(JSON.stringify(data), { status }),
+    } as any);
+    const both = async (query: Record<string, string>) => {
+      const html = await (await handlePublicReleaseNotes(ctx(query))).text();
+      const json = await (await handlePublicReleaseNotesJson(ctx(query))).json() as { releases: Array<{ version_code: number }> };
+      const page = [...html.matchAll(/id="v(\d+)"/g)].map((m) => Number(m[1]));
+      expect(json.releases.map((r) => r.version_code)).toEqual(page);
+      return page;
+    };
+    expect(await both({})).toEqual([202, 201]);
+    expect(await both({ channel: slug })).toEqual([201]);
+    expect(await both({ channel: "notes-beta" })).toEqual([202]);
+    expect(await both({ channel: slug, version_code: "202" })).toEqual([202, 201]);
+  });
+
   it("lets the browser language pick the release notes language when the request gives no hint", async () => {
     const env = makeEnv();
     await env.DB.prepare("UPDATE apps SET public_history = 1 WHERE id = ?").bind("app-scope").run();

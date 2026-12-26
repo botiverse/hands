@@ -385,7 +385,8 @@ export function registerPublicRoutes(): RouteConfigList {
     request: {
       params: SlugParam,
       query: z.object({
-        version_code: z.number().int().optional(),
+        version_code: z.coerce.number().int().optional(),
+        channel: z.string().optional(),
         lang: z.string().optional(),
       }),
       headers: z.object({

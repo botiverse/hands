@@ -433,8 +433,72 @@ const NOTES_SQL = `
   )
     AND b.product_type != 'ios-simulator-qa' AND b.release_type != 'qa'
     AND (?3 IS NULL OR ch.slug IN (SELECT value FROM json_each(?3)))
+    AND (?4 IS NULL OR ch.slug = ?4 OR b.version_code = ?2)
   ORDER BY b.version_code DESC, released_at DESC
   LIMIT 50`;
+
+/** Rows for the release-notes page and its JSON twin. `?channel=` narrows them,
+ * except that an explicitly requested version_code is always included. */
+async function loadNotesRows(
+  c: Context<{ Bindings: Env }>,
+  app: { id: string; history_channels: string | null },
+  requestedCode: number | null,
+): Promise<HistoryRow[]> {
+  const requestedChannel = c.req.query("channel")?.trim();
+  const channel = requestedChannel
+    ? await resolvePublicChannelSlug(c.env.DB, app.id, requestedChannel)
+    : null;
+  const { results } = await c.env.DB.prepare(NOTES_SQL)
+    .bind(app.id, requestedCode ?? -1, historyChannelJson(app), channel)
+    .all<HistoryRow>();
+  return results ?? [];
+}
+
+type NotesEntry = HistoryRow & { featured: boolean };
+
+/**
+ * One page entry per version. The same version is often released to several
+ * channels under different build numbers, so each version keeps one channel's
+ * releases: the requested build's channel, else main, else the newest build's.
+ * Builds in that channel are listed separately only when their notes differ.
+ *
+ * A requested draft whose version is already published (a store-only build, for
+ * example) shows the published notes under the requested build number. A draft
+ * is shown itself only when its version has no published release: a preview.
+ */
+export function releaseNotesEntries(rows: HistoryRow[], requestedCode: number | null): NotesEntry[] {
+  const versions = new Map<string, HistoryRow[]>();
+  for (const row of rows) {
+    const group = versions.get(row.version_name);
+    if (group) group.push(row);
+    else versions.set(row.version_name, [row]);
+  }
+  const entries: NotesEntry[] = [];
+  for (const group of versions.values()) {
+    const requested = group.filter((row) => row.version_code === requestedCode);
+    const published = group.filter((row) => row.release_status !== "draft");
+    const standsInForDraft =
+      requested.length > 0 && published.length > 0 && requested.every((row) => row.release_status === "draft");
+    const candidates = (published.length > 0 ? published : group).filter(
+      (row) => standsInForDraft || requestedCode == null || row.version_code <= requestedCode,
+    );
+    const preferred = candidates.filter((row) => row.version_code === requestedCode);
+    const pool = preferred.length > 0 ? preferred : candidates;
+    const channel = (pool.find((row) => row.channel_slug === "main") ?? pool[0])?.channel_slug;
+    const seen = new Set<string | null>();
+    for (const row of candidates) {
+      if (row.channel_slug !== channel || seen.has(row.changelog)) continue;
+      const first = seen.size === 0;
+      seen.add(row.changelog);
+      entries.push(
+        standsInForDraft && first
+          ? { ...row, version_code: requestedCode!, featured: true }
+          : { ...row, featured: row.version_code === requestedCode },
+      );
+    }
+  }
+  return entries.sort((a, b) => b.version_code - a.version_code);
+}
 
 const HISTORY_PAGE_SIZE = 30;
 
@@ -481,7 +545,8 @@ export async function handlePublicAppHistory(c: Context<{ Bindings: Env }>) {
  * page (non-cancelled published releases, bilingual changelog) but
  * changelog-first and addressable by ?version_code=: the requested version is
  * featured + anchored at the top, followed by the previous non-cancelled
- * versions. Without version_code, shows the full history. ?lang= (or
+ * versions. Without version_code, shows the full history. ?channel= limits it to
+ * one channel, and each version is listed once (releaseNotesEntries). ?lang= (or
  * Accept-Language) selects the changelog language. Embedded via WebView in the
  * app's Settings → About; public, no auth.
  */
@@ -498,30 +563,20 @@ export async function handlePublicReleaseNotes(c: Context<{ Bindings: Env }>) {
       ? Number(rawVc)
       : null;
 
-  // Published (active/superseded) versions, PLUS the single draft whose
-  // version_code was explicitly requested — so a not-yet-published version can
-  // be previewed by its code, marked "Draft". Other drafts stay hidden;
-  // cancelled is always excluded.
-  const { results } = await c.env.DB.prepare(NOTES_SQL)
-    .bind(app.id, requestedCode ?? -1, historyChannelJson(app))
-    .all<HistoryRow>();
-
   // With a version_code: show that version and everything older (previous
   // non-cancelled versions). Without it: the full history. Changelogs are
   // rendered as stored — raw text included — matching the share page; a
   // version without notes shows a neutral "no release notes" line rather
   // than being hidden (hiding made the page silently fall back to an older
   // version's notes, which read as the wrong changelog for the version).
-  const visible = (results ?? []).filter(
-    (r) => requestedCode == null || r.version_code <= requestedCode,
-  );
+  const visible = releaseNotesEntries(await loadNotesRows(c, app, requestedCode), requestedCode);
 
   const lang = publicPageLanguage(c);
   const t = historyStrings(c);
 
   return new Response(
     renderReleaseNotesPage(
-      app, visible, requestedCode, lang, t,
+      app, visible, lang, t,
       publicLanguageMenu(c, lang ?? t.htmlLang, undefined, releaseNotesLanguages(visible.map((row) => row.changelog))),
     ),
     { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store", "vary": "*" } },
@@ -540,14 +595,12 @@ export async function handlePublicReleaseNotesJson(c: Context<{ Bindings: Env }>
     rawVc != null && rawVc !== "" && Number.isFinite(Number(rawVc))
       ? Number(rawVc)
       : null;
-  const { results } = await c.env.DB.prepare(NOTES_SQL)
-    .bind(app.id, requestedCode ?? -1, historyChannelJson(app))
-    .all<HistoryRow>();
+  const rows = await loadNotesRows(c, app, requestedCode);
   const lang =
     c.req.query("lang")?.trim() ||
     (c.req.header("accept-language") ?? "").split(",")[0]?.trim().split(";")[0] ||
     null;
-  const releases = (results ?? [])
+  const releases = rows
     .filter(
       (row) => requestedCode == null || row.version_code <= requestedCode,
     )
@@ -802,8 +855,7 @@ function renderHistoryPage(
 
 function renderReleaseNotesPage(
   app: { slug: string; name: string; platform: string; icon_r2_key: string | null },
-  rows: HistoryRow[],
-  requestedCode: number | null,
+  rows: NotesEntry[],
   lang: string | null,
   t: HistoryStrings,
   languageMenu: string,
@@ -811,7 +863,7 @@ function renderReleaseNotesPage(
   const items = rows
     .map((row) => {
       const changelog = resolveChangelog(row.changelog, lang);
-      const featured = requestedCode != null && row.version_code === requestedCode;
+      const { featured } = row;
       const isDraft = row.release_status === "draft";
       const isLatest = row.release_status === "active";
       const badge = isDraft

@@ -205,7 +205,9 @@ echo "$sha256  app" | sha256sum --check --strict
 GET /public/v2/apps/:appSlug/release-notes?version_code=1000100&lang=zh-CN
 ```
 
-以 JSON 返回公开更新说明，适合不应解析 `/notes/:appSlug` HTML 页面的客户端。应用必须启用公开历史。`version_code` 为可选；提供时响应包含该版本和更旧的未取消版本。只有草稿匹配请求的 `version_code` 时才返回草稿说明，以支持发布前预览。
+以 JSON 返回公开更新说明，适合不应解析 `/notes/:appSlug` HTML 页面的客户端。应用必须启用公开历史。`version_code` 为可选；提供时响应包含该版本和更旧的未取消版本。只有草稿匹配请求的 `version_code` 时才返回草稿说明，以支持发布前预览。`channel` 为可选，用于只返回一个渠道的版本；与 `version_code` 匹配的版本不受渠道限制。
+
+HTML 页面接受相同参数，但同一版本即使发布到多个渠道也只列出一次。如果请求的草稿所属版本已经发布，页面显示已发布的说明，而不是草稿。
 
 ```json
 {
