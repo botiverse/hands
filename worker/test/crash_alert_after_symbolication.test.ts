@@ -36,7 +36,7 @@ vi.mock("@cloudflare/containers", () => ({
   }),
 }));
 
-const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, sweepStuckSymbolication, decideCrashAlert, firstSymbolicatedAppFrame, dsymLookupOffset, unhandledExceptionFrame, exceptionLookupOffset } = await import("../src/routes/feedback");
+const { handlePublicFeedbackSubmit, sweepPendingCrashAlerts, sweepStuckSymbolication, decideCrashAlert, firstSymbolicatedAppFrame, dsymLookupOffset, unhandledExceptionFrame, exceptionLookupOffset, imageContaining } = await import("../src/routes/feedback");
 
 const MIGRATION_DIR = fileURLToPath(new URL("../../migrations/sql/", import.meta.url));
 
@@ -739,6 +739,43 @@ describe("iOS native crashes are grouped by their first symbolicated app frame",
     ])).toBe(thrower);
   });
 
+  it("passes over the coroutine Job that rethrew for the function that completed it", () => {
+    const job = [
+      { image: "iosApp", resolved: "kfun:kotlinx.coroutines.JobSupport#handleOnCompletionException(kotlin.Throwable){}-impl (/src/JobSupport.kt:1092)" },
+      { image: "iosApp", resolved: "kfun:kotlinx.coroutines.JobSupport.finalizeFinishingState#internal (/src/JobSupport.kt:233)" },
+      { image: "iosApp", resolved: "<inlined-lambda> (/src/JobSupport.kt:727)", function: "kfun:kotlinx.coroutines.JobSupport.cancelMakeCompleting#internal" },
+      { image: "iosApp", resolved: "kfun:kotlinx.coroutines#cancel__at__kotlinx.coroutines.CoroutineScope(){} (/src/CoroutineScope.kt:287)" },
+    ];
+    const dispose = "kfun:androidx.compose.ui.scene.ComposeContainer#disposeComposeScene(){}";
+    const main = { image: "iosApp", resolved: "main (/src/iOSApp.swift:0)" };
+    const thrown = [...KOTLIN_HANDLER_FRAMES, ...KOTLIN_THROW_FRAMES];
+    expect(firstSymbolicatedAppFrame([...thrown, ...job, { image: "iosApp", resolved: `${dispose} (/src/C.kt:363)` }, main])).toBe(dispose);
+    expect(firstSymbolicatedAppFrame([...thrown, ...job, main])).toBe("kfun:kotlinx.coroutines.JobSupport#handleOnCompletionException(kotlin.Throwable){}-impl");
+    // Other coroutine frames that threw, and a crash inside the Job itself, keep their own name.
+    const channel = "kfun:kotlinx.coroutines.channels.BufferedChannel#close(){}";
+    expect(firstSymbolicatedAppFrame([...thrown, { image: "iosApp", resolved: channel }, main])).toBe(channel);
+    expect(firstSymbolicatedAppFrame([...job, main])).toBe("kfun:kotlinx.coroutines.JobSupport#handleOnCompletionException(kotlin.Throwable){}-impl");
+  });
+
+  it("finds a frame's image although shared-cache libraries report the same end address", () => {
+    // Load addresses of a real iOS 27.2 crash.
+    const image = (name: string, load: bigint, end = 0x319f94000n) => ({ name, uuid: name, load_address: load, end_address: end });
+    const images = [
+      image("iosApp", 0x1042dc000n, 0x1103a8000n),
+      image("libc++.1.dylib", 0x1a170b000n),
+      image("CoreFoundation", 0x18a5dc000n),
+      image("libdispatch.dylib", 0x1b8f50000n),
+      image("libbz2.1.0.dylib", 0x2d3397000n),
+      image("libc++abi.dylib", 0x2d33a4000n),
+    ];
+    const name = (address: bigint) => imageContaining(images, address)?.name;
+    expect(name(0x1b8f61cd0n)).toBe("libdispatch.dylib");
+    expect(name(0x2d33b7c5cn)).toBe("libc++abi.dylib");
+    expect(name(0x18a625614n)).toBe("CoreFoundation");
+    expect(name(0x10ccc0520n)).toBe("iosApp");
+    expect(name(0x110400000n)).toBeUndefined();
+  });
+
   it("groups by the enclosing function, not a helper inlined into it", () => {
     const trace = "kfun:androidx.compose.ui.util#trace(){} (/src/Trace.kt:30)";
     expect(firstSymbolicatedAppFrame([
@@ -903,6 +940,17 @@ describe("a recorded unhandled exception names and groups the crash", () => {
       frame("main"),
     ])).toBe("kfun:androidx.compose.foundation.text.input.TextFieldBuffer#setComposition(){}");
     expect(unhandledExceptionFrame([frame("main"), { image: "UIKitCore", resolved: undefined }])).toBeNull();
+  });
+
+  it("passes over the coroutine Job a completion handler failed in", () => {
+    const thrown = [
+      frame("kfun:kotlinx.coroutines.CompletionHandlerException#<init>(kotlin.String;kotlin.Throwable){}"),
+      frame("kfun:kotlinx.coroutines.JobSupport.completeStateFinalization#internal"),
+      frame("kfun:kotlinx.coroutines.JobSupport#cancelInternal(kotlin.Throwable){}"),
+    ];
+    const dispose = "kfun:androidx.compose.ui.scene.ComposeContainer#disposeComposeScene(){}";
+    expect(unhandledExceptionFrame([...thrown, frame(dispose), frame("main")])).toBe(dispose);
+    expect(unhandledExceptionFrame([...thrown, frame("main")])).toBe("kfun:kotlinx.coroutines.JobSupport.completeStateFinalization#internal");
   });
 
   it("groups sizes that do not fit in Constraints by the layout that asked for them", () => {
