@@ -294,6 +294,36 @@ describe("trusted publishers", () => {
     expect((await loadDeployToken(env, open.body.token))?.channel_ids).toBeNull();
   });
 
+  it("keeps accepting a pinned repository after its owner is renamed", async () => {
+    const { env, sqlite } = environment();
+    const publisher = (await addPublisher(env)).body.trusted_publisher;
+    const run = async (overrides: Record<string, unknown> = {}) =>
+      exchange(env, { app: "raft-deck", token: await signJwt(claims(overrides)) });
+    const renamed = {
+      repository: "newowner/deck",
+      repository_owner: "newowner",
+      workflow_ref: "newowner/deck/.github/workflows/desktop.yml@refs/heads/main",
+    };
+
+    // Nothing is pinned yet, so only the configured name can be trusted.
+    expect((await run(renamed)).status).toBe(403);
+    // Only one pinned id is not enough either.
+    sqlite.prepare("UPDATE app_github_trusted_publishers SET repository_id = '123456' WHERE id = ?").run(publisher.id);
+    expect((await run(renamed)).status).toBe(403);
+
+    expect((await run()).status).toBe(201);
+    const afterRename = await run(renamed);
+    expect(afterRename.status).toBe(201);
+    expect(afterRename.body.trusted_publisher_id).toBe(publisher.id);
+
+    // Someone who takes over the old name has different ids.
+    expect((await run({ repository_id: "999", repository_owner_id: "888" })).status).toBe(403);
+    // A transfer to another owner, or a workflow file from another repository, is still refused.
+    expect((await run({ ...renamed, repository_owner_id: "888" })).status).toBe(403);
+    expect((await run({ ...renamed, workflow_ref: "evil/deck/.github/workflows/desktop.yml@refs/heads/main" })).status).toBe(403);
+    expect((await run({ ...renamed, workflow_ref: "newowner/deck/.github/workflows/mobile.yml@refs/heads/main" })).status).toBe(403);
+  });
+
   it("refuses runs that do not match, replays, other apps and revoked publishers", async () => {
     const { env } = environment();
     const publisher = (await addPublisher(env)).body.trusted_publisher;

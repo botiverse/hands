@@ -231,9 +231,15 @@ export const TRUSTED_PUBLISHER_EVENTS = new Set(["push", "workflow_dispatch", "r
  * Why a token does not match a publisher, or null when it matches. The token's
  * `workflow_ref` is `<owner>/<repo>/<path>@<ref>` for the workflow that started
  * the run, so a reusable workflow from another repository cannot stand in.
+ *
+ * Once both ids are pinned they identify the repository instead of its name:
+ * GitHub never reuses them, and they survive a rename of the owner or the
+ * repository. Without both, the configured name must match.
  */
 export function trustedPublisherMismatch(publisher: TrustedPublisher, claims: GithubOidcClaims): string | null {
-  if (claims.repository.toLowerCase() !== publisher.repository) return "repository";
+  const pinned = publisher.repository_id !== null && publisher.repository_owner_id !== null;
+  const claimedRepository = claims.repository.toLowerCase();
+  if (!pinned && claimedRepository !== publisher.repository) return "repository";
   if (publisher.repository_id !== null && claims.repository_id !== publisher.repository_id) return "repository_id";
   if (publisher.repository_owner_id !== null && claims.repository_owner_id !== publisher.repository_owner_id) {
     return "repository_owner_id";
@@ -244,7 +250,7 @@ export function trustedPublisherMismatch(publisher: TrustedPublisher, claims: Gi
   const workflow = claims.workflow_ref.slice(0, at);
   const workflowRef = claims.workflow_ref.slice(at + 1);
   // owner/repo is case-insensitive on GitHub; the file path is not.
-  const repoPrefix = `${publisher.repository}/`;
+  const repoPrefix = `${claimedRepository}/`;
   if (workflow.slice(0, repoPrefix.length).toLowerCase() !== repoPrefix) return "workflow";
   if (workflow.slice(repoPrefix.length) !== publisher.workflow_path) return "workflow";
   // The run's ref and the workflow file's ref are the same for push/tag runs;
