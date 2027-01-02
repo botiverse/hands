@@ -15,7 +15,11 @@
     }
   },
   "upload_source_maps": true,
-  "placement": { "mode": "smart" },
+  // Run next to the D1 primary, which is in Denver (Cloudflare has no Denver
+  // region name; Azure West Central US in Wyoming is the closest). Every request
+  // makes several D1 round trips. Smart placement sometimes moved the Worker to
+  // Europe without a deploy, which more than doubled response times.
+  "placement": { "region": "azure:westcentralus" },
   // Keep Cloudflare version preview URLs disabled so uploaded versions never
   // get a publicly browsable workers.dev URL.
   "preview_urls": false,
