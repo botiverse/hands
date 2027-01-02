@@ -54,7 +54,7 @@ test("production config keeps reporter sessions disabled by default", () => {
   try {
     assert.equal(fixture.result.status, 0, fixture.result.stderr);
     const config = JSON.parse(readFileSync(fixture.output, "utf8"));
-    assert.deepEqual(config.placement, { mode: "smart" });
+    assert.deepEqual(config.placement, { region: "azure:westcentralus" });
     assert.deepEqual(config.flagship, [
       {
         binding: "FLAGS",
